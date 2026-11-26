@@ -11,6 +11,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -161,9 +162,14 @@ class ChapterEvaluationTests(unittest.TestCase):
         pages = [{"source_id": "new-actual-source", "source_sha256": "1" * 64, "page_number": number,
                   "page_sha256": "3" * 64 if number == 34 else None, "in_scope": number == 34}
                  for number in range(1, 101)]
+        page_bytes = (self.reference_root / "page-0034.txt").read_bytes()
+        unit_rows = [{"schema_version": 1, "unit_id": "unit-fixture", "source_id": "new-actual-source",
+                      "source_sha256": "1" * 64, "page_number": 34, "page_sha256": "3" * 64,
+                      "start_byte": 0, "end_byte": len(page_bytes),
+                      "excerpt_sha256": evaluation.sha256(page_bytes), "issue_codes": [], "status": "confirmed"}]
         records = {"atoms": atoms, "evidence": list(evidence.values()),
                    "concepts": self.candidate["native_concepts"], "issues": self.candidate["native_issues"],
-                    "note-blocks": blocks, "notes": notes, "pages": pages,
+                    "note-blocks": blocks, "notes": notes, "pages": pages, "units": unit_rows,
                     "source-locations": [{"schema_version": 1, "run_id": "run-synthetic",
                         "source_id": "new-actual-source", "source_sha256": "1" * 64, "page_number": 34,
                         "page_sha256": "3" * 64, "status": "review_pending", "units_failed": 0, "units_pending": 0,
@@ -266,7 +272,7 @@ class ChapterEvaluationTests(unittest.TestCase):
     def test_known_precise_strategy_versions_use_full_native_evaluation(self):
         path = self.notes_root / "处理范围.json"
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["summary"]["request_strategy_version"], 2)
-        for version in (2, 3, 4, 5):
+        for version in (2, 3, 4, 5, 6):
             with self.subTest(version=version):
                 self.write_native_export(request_strategy_version=version)
                 scope = json.loads(path.read_text(encoding="utf-8"))
@@ -285,16 +291,16 @@ class ChapterEvaluationTests(unittest.TestCase):
                 self.assertEqual(report["native_export"]["actual_counts"]["atoms"], 3)
                 self.assertEqual(report["inventory"]["unknown"]["preserved_unresolved_ids"], ["U1"])
                 self.assertEqual(report["inventory"]["visual"]["preserved_unresolved_ids"], ["V1"])
-                self.assertEqual(len(report["native_export"]["files"]), 11)
+                self.assertEqual(len(report["native_export"]["files"]), 12)
                 for pin in report["native_export"]["files"]:
                     data = (self.notes_root / pin["path"]).read_bytes()
                     self.assertEqual((pin["bytes"], pin["sha256"]), (len(data), evaluation.sha256(data)))
 
     def test_nonprecise_unknown_or_noninteger_native_strategy_versions_are_rejected(self):
-        for version in (1, 0, -1, 6, 99, None, "2", "3", "4", "5", 2.0, 3.0, 4.0, 5.0, True, False, [], {}):
+        for version in (1, 0, -1, 7, 99, None, "2", "3", "4", "5", "6", 2.0, 3.0, 4.0, 5.0, 6.0, True, False, [], {}):
             with self.subTest(version=version):
                 self.write_native_export(request_strategy_version=version)
-                with self.assertRaisesRegex(evaluation.EvaluationError, "precise request strategy 2, 3, 4 or 5"):
+                with self.assertRaisesRegex(evaluation.EvaluationError, "precise request strategy 2, 3, 4, 5 or 6"):
                     self.score()
 
     def test_missing_native_strategy_version_is_rejected_after_repinning(self):
@@ -303,7 +309,7 @@ class ChapterEvaluationTests(unittest.TestCase):
         del scope["summary"]["request_strategy_version"]
         path.write_text(json.dumps(scope, ensure_ascii=False), encoding="utf-8")
         self.refresh_native_pins()
-        with self.assertRaisesRegex(evaluation.EvaluationError, "precise request strategy 2, 3, 4 or 5"):
+        with self.assertRaisesRegex(evaluation.EvaluationError, "precise request strategy 2, 3, 4, 5 or 6"):
             self.score()
 
     def test_wrong_fact_with_correct_quote_and_self_report_fails(self):
@@ -548,7 +554,8 @@ class ChapterEvaluationTests(unittest.TestCase):
         snapshot = report["native_export"]
         self.assertEqual(snapshot["atom_ids"], ["C1", "C2", "C3"])
         self.assertEqual(snapshot["actual_counts"]["atoms"], 3)
-        self.assertEqual(len(snapshot["files"]), 11)
+        self.assertEqual(len(snapshot["files"]), 12)
+        self.assertIn(".noetome-index/units.ndjson", [pin["path"] for pin in snapshot["files"]])
         for pin in snapshot["files"]:
             data = (self.notes_root / pin["path"]).read_bytes()
             self.assertEqual((pin["bytes"], pin["sha256"]), (len(data), evaluation.sha256(data)))
@@ -995,7 +1002,9 @@ class ChapterEvaluationTests(unittest.TestCase):
             evaluation.apply_errata(self.reference, errata)
 
     def test_public_loader_rejects_forged_reference_and_cli_writes_failure_report(self):
-        reference_path, errata_path = self.root / "forged.json", self.root / "errata.json"
+        forged = self.root / "forged"
+        forged.mkdir()
+        reference_path, errata_path = forged / "forged.json", forged / "errata.json"
         reference_path.write_text(json.dumps(self.reference), encoding="utf-8")
         errata_path.write_text(json.dumps(self.errata), encoding="utf-8")
         with self.assertRaisesRegex(evaluation.EvaluationError, "fixed reference SHA mismatch"):
@@ -1003,14 +1012,156 @@ class ChapterEvaluationTests(unittest.TestCase):
         output = self.root / "report.json"
         with contextlib.redirect_stdout(io.StringIO()):
             code = evaluation.main(["--reference", str(reference_path), "--errata", str(errata_path),
-                                    "--candidate", str(self.root / "unused-candidate.json"),
-                                    "--review", str(self.root / "unused-review.json"),
+                                    "--candidate", str(forged / "unused-candidate.json"),
+                                    "--review", str(forged / "unused-review.json"),
                                     "--notes-root", str(self.notes_root), "--output", str(output)])
         self.assertEqual(code, 2)
         report = json.loads(output.read_text(encoding="utf-8"))
         self.assertEqual(report["status"], "invalid_input")
         self.assertFalse(report["gate_passed"])
         self.assertFalse(report["scientific_pass_claim"])
+
+    def cli(self, directory, output):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code = evaluation.main(["--reference", str(directory / "forged.json"),
+                                    "--errata", str(directory / "errata.json"),
+                                    "--candidate", str(directory / "candidate.json"),
+                                    "--review", str(directory / "review.json"),
+                                    "--notes-root", str(self.notes_root), "--output", str(output)])
+        return code, stderr.getvalue()
+
+    def rewrite_units(self, mutate):
+        path = self.notes_root / ".noetome-index/units.ndjson"
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        mutate(rows)
+        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        self.refresh_native_pins()
+
+    def test_cli_refuses_report_output_inside_notes_root_without_writing(self):
+        directory = self.root / "inputs"
+        directory.mkdir()
+        scope_path = self.notes_root / "处理范围.json"
+        before = scope_path.read_bytes()
+        code, stderr = self.cli(directory, scope_path)
+        self.assertEqual(code, 2)
+        self.assertIn("outside the notes root", stderr)
+        self.assertEqual(scope_path.read_bytes(), before)
+        self.assertEqual(json.loads(stderr)["status"], "invalid_input")
+
+    def test_cli_allows_report_output_beside_inputs(self):
+        directory = self.root / "inputs"
+        directory.mkdir()
+        (directory / "forged.json").write_text(json.dumps(self.reference), encoding="utf-8")
+        (directory / "errata.json").write_text(json.dumps(self.errata), encoding="utf-8")
+        for name in ("candidate.json", "review.json"):
+            (directory / name).write_text("{}", encoding="utf-8")
+        output = directory / "report.json"
+        code, stderr = self.cli(directory, output)
+        self.assertEqual(code, 2)
+        self.assertTrue(output.is_file())
+        report = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(report["status"], "invalid_input")
+        self.assertIn("fixed reference SHA mismatch", " ".join(report["errors"]))
+
+    def test_cli_allows_report_output_in_a_subdirectory_of_the_inputs(self):
+        directory = self.root / "inputs"
+        reports = directory / "reports"
+        reports.mkdir(parents=True)
+        for name in ("forged.json", "errata.json", "candidate.json", "review.json"):
+            (directory / name).write_text("{}", encoding="utf-8")
+        output = reports / "report.json"
+        code, stderr = self.cli(directory, output)
+        self.assertEqual(code, 2)
+        self.assertTrue(output.is_file())
+        report = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(report["status"], "invalid_input")
+
+    def test_cli_refuses_report_output_naming_an_input(self):
+        directory = self.root / "inputs"
+        directory.mkdir()
+        for name in ("forged.json", "errata.json", "candidate.json", "review.json"):
+            output = directory / name
+            code, stderr = self.cli(directory, output)
+            self.assertEqual(code, 2, name)
+            self.assertIn("separate JSON file", stderr, name)
+            self.assertFalse(output.exists(), name)
+
+    def test_cli_refuses_report_output_hardlinked_to_the_reference(self):
+        directory = self.root / "inputs"
+        directory.mkdir()
+        reference_path = directory / "forged.json"
+        reference_path.write_text(json.dumps(self.reference), encoding="utf-8")
+        output = self.root / "report.json"
+        try:
+            os.link(reference_path, output)
+        except OSError:
+            self.skipTest("filesystem cannot create hard links")
+        before = reference_path.read_bytes()
+        code, stderr = self.cli(directory, output)
+        self.assertEqual(code, 2)
+        self.assertIn("separate JSON file", stderr)
+        self.assertEqual(reference_path.read_bytes(), before)
+        self.assertEqual(output.read_bytes(), before)
+
+    def test_confirmed_unit_still_binds_legitimate_evidence(self):
+        report = self.score()
+        self.assertEqual(report["mechanical_evidence_failures"], {})
+        for metric in ("evidence_support", "localization", "note_presence"):
+            self.assert_fraction(report, metric, 3, 3)
+        self.assertTrue(report["metric_gate_passed"])
+
+    def test_native_units_may_not_overlap_on_a_page(self):
+        def mutate(rows):
+            extra = dict(rows[0])
+            extra["unit_id"] = "unit-overlap"
+            extra["start_byte"], extra["end_byte"] = 10, 20
+            rows.append(extra)
+        self.rewrite_units(mutate)
+        with self.assertRaisesRegex(evaluation.EvaluationError, "native units overlap"):
+            self.score()
+
+    def test_native_evidence_with_unknown_unit_id_is_a_mechanical_failure(self):
+        for atom in self.candidate["atoms"]:
+            atom["payload"]["evidence"][0]["evidence"]["unit_id"] = "unit-that-does-not-exist"
+        self.write_native_export()
+        self.pin_review()
+        report = self.score()
+        self.assert_fraction(report, "localization", 0, 3)
+        self.assert_fraction(report, "evidence_support", 0, 3)
+        self.assertFalse(report["metric_gate_passed"])
+        for identity in ("C1", "C2", "C3"):
+            self.assertIn("has no such unit", report["mechanical_evidence_failures"][identity][0])
+            self.assertIn("unit-that-does-not-exist", report["mechanical_evidence_failures"][identity][0])
+
+    def test_native_evidence_byte_span_outside_its_unit_is_a_mechanical_failure(self):
+        first_end = self.candidate["atoms"][0]["payload"]["evidence"][0]["evidence"]["end_byte"]
+        self.rewrite_units(lambda rows: rows[0].__setitem__("end_byte", first_end))
+        report = self.score()
+        self.assert_fraction(report, "localization", 1, 3)
+        self.assert_fraction(report, "evidence_support", 1, 3)
+        self.assertEqual(sorted(report["mechanical_evidence_failures"]), ["C2", "C3"])
+        for identity in ("C2", "C3"):
+            self.assertIn("outside its unit", report["mechanical_evidence_failures"][identity][0])
+
+    def test_old_export_without_unit_id_reports_a_clear_failure_not_a_crash(self):
+        for atom in self.candidate["atoms"]:
+            del atom["payload"]["evidence"][0]["evidence"]["unit_id"]
+        self.write_native_export()
+        self.pin_review()
+        report = self.score()
+        self.assertFalse(report["metric_gate_passed"])
+        self.assertEqual(sorted(report["mechanical_evidence_failures"]), ["C1", "C2", "C3"])
+        self.assertIn("lacks a unit binding", report["mechanical_evidence_failures"]["C1"][0])
+
+    def test_native_export_without_units_index_is_rejected_clearly(self):
+        (self.notes_root / ".noetome-index/units.ndjson").unlink()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "lacks .noetome-index/units.ndjson"):
+            self.score()
+
+    def test_native_unit_source_mismatch_is_rejected(self):
+        self.rewrite_units(lambda rows: rows[0].__setitem__("source_id", "other-source"))
+        with self.assertRaisesRegex(evaluation.EvaluationError, "native unit source/scope/byte span mismatch"):
+            self.score()
 
     def test_duplicate_and_nonfinite_json_fail_closed(self):
         for data in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":1e999}'):

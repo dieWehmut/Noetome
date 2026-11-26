@@ -46,6 +46,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
+import tempfile
 
 REFERENCE_SHA256 = "d0dfef79ad6bcb164a103db7d424991723975ae7e5e326216787e2c355903442"
 ERRATA_SHA256 = "cb4dfdc1ed0aeb4476bdeafef531d47eeb3974cf3076b655d2b4fcda3fd18466"
@@ -325,12 +326,47 @@ def _export_bytes(root, name):
     return _read_bytes(path, MAX_JSON_BYTES)
 
 
+def _native_units(notes_root, reference, candidate):
+    """Read the actual per-unit byte spans; every evidence span must bind inside one."""
+    root = Path(notes_root)
+    require(not (root / "compile-export.incomplete.json").exists(), "native export is incomplete")
+    name = ".noetome-index/units.ndjson"
+    path = root / ".noetome-index/units.ndjson"
+    require(path.is_file(), "native export lacks " + name + "; re-export the precise IR first")
+    source_id, source_sha, ranges = _source_mapping(reference, candidate)
+    data = _export_bytes(root, name)
+    rows = [_decode_json(line, name + ":" + str(number))
+            for number, line in enumerate(data.splitlines(), 1)]
+    units = _unique(rows, "native units", "unit_id")
+    require(bool(units), "native export has no units")
+    for identity, unit in units.items():
+        start, end, page = unit.get("start_byte"), unit.get("end_byte"), unit.get("page_number")
+        require(unit.get("source_id") == source_id and unit.get("source_sha256") == source_sha
+                and type(page) is int and any(item["start_page"] <= page <= item["end_page"] for item in ranges)
+                and type(start) is int and type(end) is int and 0 <= start < end,
+                "native unit source/scope/byte span mismatch: " + identity)
+        _text(unit.get("status"), "native unit status")
+    spans_by_page = {}
+    for identity, unit in units.items():
+        spans_by_page.setdefault((unit["source_id"], unit["page_number"]), []).append(
+            (unit["start_byte"], unit["end_byte"], identity))
+    for page, spans in spans_by_page.items():
+        spans.sort()
+        for left, right in zip(spans, spans[1:]):
+            require(left[1] <= right[0], "native units overlap on page %d: %s / %s" % (page[1], left[2], right[2]))
+    return {identity: {"source_id": unit["source_id"], "page_number": unit["page_number"],
+                       "start_byte": unit["start_byte"], "end_byte": unit["end_byte"],
+                       "status": unit["status"]}
+            for identity, unit in units.items()}
+
+
 def _native_export(reference, candidate, notes_root, notes, candidates):
     """Read the actual native IR; a caller's wrapper/counts cannot define coverage."""
     root = Path(notes_root)
     require(not (root / "compile-export.incomplete.json").exists(), "native export is incomplete")
     records, fingerprints = {}, {}
-    kinds = ("atoms", "evidence", "concepts", "issues", "note-blocks", "notes", "pages", "source-locations")
+    kinds = ("atoms", "evidence", "concepts", "issues", "note-blocks", "notes", "pages", "source-locations",
+             "units")
     for kind in kinds:
         name = ".noetome-index/" + kind + ".ndjson"
         data = _export_bytes(root, name)
@@ -356,8 +392,8 @@ def _native_export(reference, candidate, notes_root, notes, candidates):
     require(source_index.get("mapping_directory") == ".noetome-index"
             and scope.get("manifest") == "export-manifest.json", "native export index paths mismatch")
     strategy_version = summary.get("request_strategy_version")
-    require(type(strategy_version) is int and strategy_version in (2, 3, 4, 5),
-            "native export must use precise request strategy 2, 3, 4 or 5")
+    require(type(strategy_version) is int and strategy_version in (2, 3, 4, 5, 6),
+            "native export must use precise request strategy 2, 3, 4, 5 or 6")
     sources = _array(source_index.get("sources"), "native sources")
     require(len(sources) == 1 and canonical_sha256(sources) == canonical_sha256(summary.get("sources")),
             "native source inventory mismatch")
@@ -550,7 +586,7 @@ def _reference_pages(reference):
     return pages
 
 
-def _candidate_data(reference, candidate, notes, reference_root):
+def _candidate_data(reference, candidate, notes, reference_root, units):
     source_id, source_sha, ranges = _source_mapping(reference, candidate)
     candidates = _unique(candidate.get("atoms"), "candidate.atoms")
     page_pins, page_bytes, evidence_by_id, mechanical = _reference_pages(reference), {}, {}, {}
@@ -617,6 +653,18 @@ def _candidate_data(reference, candidate, notes, reference_root):
                 require(sha256(data) == digest, "frozen reference page text SHA mismatch: " + name)
                 page_bytes[page] = data
             try:
+                unit_id = evidence.get("unit_id")
+                require(isinstance(unit_id, str) and bool(unit_id.strip()),
+                        "native evidence lacks a unit binding: " + eid)
+                unit = units.get(unit_id)
+                require(unit is not None, "native evidence has no such unit: " + eid + " -> " + unit_id)
+                require(unit["status"] == "confirmed" and unit["source_id"] == source_id
+                        and unit["page_number"] == page,
+                        "native evidence unit source/page/status mismatch: " + eid + " -> " + unit_id)
+                start, end = evidence.get("start_byte"), evidence.get("end_byte")
+                require(type(start) is int and type(end) is int
+                        and unit["start_byte"] <= start < end <= unit["end_byte"],
+                        "native evidence byte span is outside its unit: " + eid + " -> " + unit_id)
                 quote = _text(evidence.get("quote"), "native evidence quote").encode("utf-8")
                 selected = _slice(page_bytes[page], evidence.get("start_byte"), evidence.get("end_byte"), eid)
                 require(selected == quote and evidence.get("excerpt_sha256") == sha256(selected),
@@ -664,7 +712,8 @@ def _evaluate(reference, errata, candidate, review, notes_root, reference_root, 
     notes = _note_files(notes_root)
     _verify_note_inventory(review, notes)
     expected = _unique(reference.get("atoms"), "reference.atoms")
-    candidates, mechanical = _candidate_data(reference, candidate, notes, reference_root)
+    units = _native_units(notes_root, reference, candidate)
+    candidates, mechanical = _candidate_data(reference, candidate, notes, reference_root, units)
     expected_rows = _unique(review.get("expected"), "review.expected")
     candidate_rows = _unique(review.get("candidates"), "review.candidates")
     require(set(expected_rows) == set(expected), "expected review IDs incomplete or unknown")
@@ -868,6 +917,60 @@ def evaluate_chapter(candidate_path, notes_root, review_path, reference_path=DEF
     return report
 
 
+def _same_file(left, right):
+    """True only when both paths exist and name the same inode (hard links included)."""
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        pass
+    try:
+        left_stat, right_stat = os.stat(left), os.stat(right)
+    except OSError:
+        return False
+    return (left_stat.st_dev, left_stat.st_ino) == (right_stat.st_dev, right_stat.st_ino)
+
+
+def _output_conflict(args):
+    """Explain why --output may not receive the report, or return None when it is safe."""
+    output = args.output
+    if output.suffix.lower() != ".json":
+        return "report output must be a JSON file"
+    if output.is_symlink():
+        return "report output cannot be a symlink"
+    protected = [Path(path).resolve() for path in (args.reference, args.errata, args.candidate, args.review)]
+    resolved = output.resolve()
+    if resolved in protected or any(_same_file(output, path) for path in protected):
+        return "report output must be a separate JSON file"
+    notes_root = Path(args.notes_root).resolve()
+    if resolved == notes_root or notes_root in resolved.parents:
+        return "report output must stay outside the notes root"
+    return None
+
+
+def _invalid_report(message):
+    return {"schema_version": 1, "status": "invalid_input", "gate_passed": False,
+            "scientific_pass_claim": False, "human_gold_claim": False,
+            "formal_200_atom_benchmark_claim": False, "errors": [message]}
+
+
+def _write_report(path, report):
+    """Write the report through a same-directory temporary file and an atomic replace."""
+    data = (json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, default=DEFAULT_REFERENCE)
@@ -877,23 +980,21 @@ def main(argv=None):
     parser.add_argument("--review", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    protected = {path.resolve() for path in (args.reference, args.errata, args.candidate, args.review)}
+    conflict = _output_conflict(args)
+    if conflict is not None:
+        print(json.dumps(_invalid_report(conflict), ensure_ascii=False), file=sys.stderr)
+        return 2
     try:
-        require(args.output.resolve() not in protected and args.output.suffix.lower() == ".json",
-                "report output must be a separate JSON file")
-        require(not args.output.is_symlink(), "report output cannot be a symlink")
         report = evaluate_chapter(args.candidate, args.notes_root, args.review, args.reference, args.errata)
         code = 0 if report["gate_passed"] else 1
     except (EvaluationError, OSError, ValueError, KeyError, TypeError, RecursionError) as error:
-        report = {"schema_version": 1, "status": "invalid_input", "gate_passed": False,
-                  "scientific_pass_claim": False, "human_gold_claim": False,
-                  "formal_200_atom_benchmark_claim": False, "errors": [str(error)]}
-        code = 2
-    if args.output.resolve() in protected or args.output.is_symlink() or args.output.suffix.lower() != ".json":
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
+        report, code = _invalid_report(str(error)), 2
+    conflict = _output_conflict(args)
+    if conflict is not None:
+        print(json.dumps(_invalid_report(conflict), ensure_ascii=False), file=sys.stderr)
         return 2
     try:
-        args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        _write_report(args.output, report)
     except OSError as error:
         print("cannot write evaluation report: " + str(error), file=sys.stderr)
         return 2
