@@ -5665,7 +5665,7 @@
       "id": "B19-T02",
       "title": "逐主张精确证据、章节内容保真与独立评测",
       "batch": "B19",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B19-T01"
       ],
@@ -5694,6 +5694,22 @@
           "note": "Implement pinned v2 precise evidence, independent chapter evaluation and real scoped compile; preserve existing v1 bytes and cumulative authority",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-11-26T06:18:55Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "v6 numbered-anchor evidence, OCR bbox/legacy fixes, evaluator and runner hardening, real 23-page chapter run with strict partial export and independent 173-reference evaluation",
+          "validation": [
+            "v6 run 210dde0b-2f51-4012-8ed5-d2ed64325b9b: 125 attempts, 100 confirmed, 25 failed, 413 atoms, 678 evidence; strict partial export exit 0 with 125 units matching DB and pins; independent report 4eaeaeb09a759c2d66686653d778d09e8f959e08208d6e9d32e65c693ae25f2d, recall 88/173, accuracy 315/413, all quality gates false, human review pending. Checks: cargo fmt/build/check exit 0; WSL production 142 pass with 1 9p SQLite environment failure; chapter blackbox 7; evaluator 79; indexed filter 26; Python 1541 OK skipped 25; Rust parallel 910 pass, 4 sidecar timing failures, 1 ignored; sidecar serial 79/79. Pinned 2026-11-21 eight-stage exit 0 is a fixed-snapshot comparison only."
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B19-T02.md",
+              "sha256": "c0b0bb1fe7314593647da4a75c34cf97329791fcad5cf6a4be8724bd643ae610"
+            }
+          ]
         }
       ]
     },
