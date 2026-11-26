@@ -1,4 +1,4 @@
-use super::{compact_evidence, error, model::*, precise_evidence};
+use super::{compact_evidence, error, indexed_anchors, model::*, precise_evidence};
 use crate::{
     extraction_api_config::RequestStrategy,
     extraction_api_wire::{self, ApiCandidates},
@@ -7,13 +7,14 @@ use crate::{
     text::sha256,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) struct Prepared {
     pub body: Vec<u8>,
     pub binding: SourceBinding,
     pub units: Vec<RequestUnit>,
     pub strategy_version: u32,
+    anchors: Option<Vec<indexed_anchors::Anchor>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,8 +154,51 @@ pub(super) fn prepare(
     config: &CompileConfig,
     context: &[ConceptContext],
 ) -> Result<Prepared, ProjectError> {
+    prepare_request(project_id, run_id, request_id, unit, config, context, None)
+}
+
+pub(super) fn prepare_with_source_page(
+    project_id: &str,
+    run_id: &str,
+    request_id: &str,
+    unit: &Unit,
+    config: &CompileConfig,
+    context: &[ConceptContext],
+    page: &Value,
+) -> Result<Prepared, ProjectError> {
+    if config.strategy_version()? == INDEXED_REQUEST_STRATEGY {
+        prepare_request(
+            project_id,
+            run_id,
+            request_id,
+            unit,
+            config,
+            context,
+            Some(page),
+        )
+    } else {
+        prepare(project_id, run_id, request_id, unit, config, context)
+    }
+}
+
+fn prepare_request(
+    project_id: &str,
+    run_id: &str,
+    request_id: &str,
+    unit: &Unit,
+    config: &CompileConfig,
+    context: &[ConceptContext],
+    page: Option<&Value>,
+) -> Result<Prepared, ProjectError> {
     validate_config(config)?;
     let strategy_version = config.strategy_version()?;
+    let anchors = if strategy_version == INDEXED_REQUEST_STRATEGY {
+        let page =
+            page.ok_or_else(|| error("COMPILE_EVIDENCE", "编号证据请求必须使用固定来源页。"))?;
+        Some(indexed_anchors::build(unit, page)?)
+    } else {
+        None
+    };
     let binding = SourceBinding {
         project_id: project_id.into(),
         import_id: run_id.into(),
@@ -180,7 +224,21 @@ pub(super) fn prepare(
         end_byte: unit.end_byte,
         text: unit.text.clone(),
     }];
-    let (instruction, input, response_format) = if uses_compact_wire(strategy_version) {
+    let (instruction, input, response_format) = if let Some(anchors) = &anchors {
+        let source_lines: Vec<Value> = anchors
+            .iter()
+            .enumerate()
+            .map(|(index, anchor)| match anchor.bbox {
+                Some(bbox) => json!([index + 1, anchor.text, bbox]),
+                None => json!([index + 1, anchor.text]),
+            })
+            .collect();
+        (
+            compact_evidence::INDEXED_INSTRUCTION,
+            json!({"request_id":request_id,"source_lines":source_lines}),
+            response_format(config, &compact_evidence::indexed_schema()),
+        )
+    } else if uses_compact_wire(strategy_version) {
         let prompt = if strategy_version == SENTENCE_REQUEST_STRATEGY {
             compact_evidence::SENTENCE_INSTRUCTION
         } else {
@@ -246,6 +304,7 @@ pub(super) fn prepare(
         binding,
         units,
         strategy_version,
+        anchors,
     })
 }
 
@@ -254,7 +313,18 @@ pub(super) fn decode(
     prepared: &Prepared,
     request_id: &str,
 ) -> Result<ApiCandidates, ProjectError> {
-    let mut candidates = if uses_compact_wire(prepared.strategy_version) {
+    let mut candidates = if prepared.strategy_version == INDEXED_REQUEST_STRATEGY {
+        compact_evidence::expand_indexed(
+            extraction_api_wire::chat_candidate_value(response)?,
+            &prepared.binding,
+            &prepared.units,
+            request_id,
+            prepared
+                .anchors
+                .as_deref()
+                .ok_or_else(|| error("COMPILE_EVIDENCE", "请求缺少固定原文编号。"))?,
+        )?
+    } else if uses_compact_wire(prepared.strategy_version) {
         compact_evidence::expand(
             extraction_api_wire::chat_candidate_value(response)?,
             &prepared.binding,
@@ -279,7 +349,8 @@ pub(super) fn decode(
         PRECISE_REQUEST_STRATEGY
         | ANCHOR_REQUEST_STRATEGY
         | COMPACT_REQUEST_STRATEGY
-        | SENTENCE_REQUEST_STRATEGY => true,
+        | SENTENCE_REQUEST_STRATEGY
+        | INDEXED_REQUEST_STRATEGY => true,
         _ => {
             return Err(error(
                 "COMPILE_REQUEST_STRATEGY",

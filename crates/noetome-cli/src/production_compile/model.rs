@@ -9,12 +9,20 @@ pub(super) const PRECISE_REQUEST_STRATEGY: u32 = 2;
 pub(super) const ANCHOR_REQUEST_STRATEGY: u32 = 3;
 pub(super) const COMPACT_REQUEST_STRATEGY: u32 = 4;
 pub(super) const SENTENCE_REQUEST_STRATEGY: u32 = 5;
+pub(super) const INDEXED_REQUEST_STRATEGY: u32 = 6;
 pub(super) const FRAGMENT_BOUNDARY_CODE: &str = "COMPILE_FRAGMENT_BOUNDARY";
 
 pub(super) fn uses_compact_wire(version: u32) -> bool {
     matches!(
         version,
-        COMPACT_REQUEST_STRATEGY | SENTENCE_REQUEST_STRATEGY
+        COMPACT_REQUEST_STRATEGY | SENTENCE_REQUEST_STRATEGY | INDEXED_REQUEST_STRATEGY
+    )
+}
+
+pub(super) fn uses_sentence_boundaries(version: u32) -> bool {
+    matches!(
+        version,
+        SENTENCE_REQUEST_STRATEGY | INDEXED_REQUEST_STRATEGY
     )
 }
 
@@ -49,7 +57,8 @@ impl CompileConfig {
             | PRECISE_REQUEST_STRATEGY
             | ANCHOR_REQUEST_STRATEGY
             | COMPACT_REQUEST_STRATEGY
-            | SENTENCE_REQUEST_STRATEGY) => Ok(version),
+            | SENTENCE_REQUEST_STRATEGY
+            | INDEXED_REQUEST_STRATEGY) => Ok(version),
             _ => Err(super::error(
                 "COMPILE_REQUEST_STRATEGY",
                 "请求策略版本不受支持；历史缺省配置仅按 v1 解释。",

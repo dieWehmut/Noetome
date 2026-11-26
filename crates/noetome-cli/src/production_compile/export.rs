@@ -418,6 +418,7 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
             | model::ANCHOR_REQUEST_STRATEGY
             | model::COMPACT_REQUEST_STRATEGY
             | model::SENTENCE_REQUEST_STRATEGY
+            | model::INDEXED_REQUEST_STRATEGY
     );
     let text_literal = if precise { precise_literal } else { literal };
     let output = project::check_components(output)?;

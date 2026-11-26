@@ -1537,26 +1537,59 @@ fn stored_configuration_scope_and_measurement_bytes_are_pinned() {
 
 #[test]
 fn compact_saved_response_recovers_once_and_exports_exact_evidence() {
+    exact_saved_response_recovery(COMPACT_REQUEST_STRATEGY);
+}
+
+#[test]
+fn indexed_saved_response_recovers_the_selected_repeat_without_new_request() {
+    exact_saved_response_recovery(INDEXED_REQUEST_STRATEGY);
+}
+
+fn exact_saved_response_recovery(version: u32) {
     const PREFIX: &str = "固定条件。";
     const QUOTE: &str = "扩散沿浓度梯度发生";
-    let source = format!("{PREFIX}{QUOTE}。另有独立段落。");
+    let (source, expected_start, expected_quote, response_evidence) =
+        if version == INDEXED_REQUEST_STRATEGY {
+            let repeated = format!("{QUOTE}。\n");
+            (
+                format!("{PREFIX}\n{repeated}{repeated}另有独立段落。"),
+                PREFIX.len() + 1 + repeated.len(),
+                repeated,
+                json!({"relation":"supports","first":3,"last":3}),
+            )
+        } else {
+            (
+                format!("{PREFIX}{QUOTE}。另有独立段落。"),
+                PREFIX.len(),
+                QUOTE.to_owned(),
+                json!({"relation":"supports","quote":QUOTE}),
+            )
+        };
     let mut fixture = Fixture::new(&[(&source, "text_ready")]);
-    fixture.config.request_strategy_version = Some(COMPACT_REQUEST_STRATEGY);
+    fixture.config.request_strategy_version = Some(version);
     let (store, run) = fixture.run();
     let unit = fixture.prepare_all(&store, &run).remove(0);
     let request = Uuid::new_v4().to_string();
-    let prepared = provider::prepare(
+    let page = corpus::page_revision(
+        &fixture.project,
+        &unit.source_id,
+        unit.page_number,
+        &unit.page_sha256,
+    )
+    .unwrap();
+    let prepared = provider::prepare_with_source_page(
         store.project_id(),
         &run,
         &request,
         &unit,
         &fixture.config,
         &[],
+        &page,
     )
     .unwrap();
     let content = encoded(&json!({"request_id":request,"atoms":[{
         "concept":"扩散", "kind":"definition", "content":"扩散沿浓度梯度发生。",
-        "qualifiers":["固定条件"],"evidence":[{"relation":"supports","quote":QUOTE}],
+        "qualifiers":["固定条件"],"evidence":[response_evidence],
         "measurement":null
     }]}))
     .unwrap();
@@ -1597,7 +1630,7 @@ fn compact_saved_response_recovers_once_and_exports_exact_evidence() {
     let store = Store::open(&fixture.project).unwrap().unwrap();
     let config = store.config(&run).unwrap();
     let mut budget = BudgetAuthority::open(&config.usage_ledger).unwrap();
-    assert_eq!(config.strategy_version().unwrap(), COMPACT_REQUEST_STRATEGY);
+    assert_eq!(config.strategy_version().unwrap(), version);
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for _ in 0..2 {
         super::super::execute(
@@ -1651,10 +1684,7 @@ fn compact_saved_response_recovers_once_and_exports_exact_evidence() {
 
     let output = fixture._temp.path().join("compact-recovered-vault");
     let exported = super::super::export(&fixture.project, &run, &output).unwrap();
-    assert_eq!(
-        exported["summary"]["request_strategy_version"],
-        COMPACT_REQUEST_STRATEGY
-    );
+    assert_eq!(exported["summary"]["request_strategy_version"], version);
     let read_index = |name: &str| -> Value {
         let raw = fs::read_to_string(output.join(".noetome-index").join(name)).unwrap();
         serde_json::from_str(&raw).unwrap()
@@ -1667,10 +1697,10 @@ fn compact_saved_response_recovers_once_and_exports_exact_evidence() {
         json!([{"evidence_id":excerpt["evidence_id"],"relation":"supports"}])
     );
     assert_eq!(excerpt["page_sha256"], unit.page_sha256);
-    assert_eq!(excerpt["start_byte"], PREFIX.len());
-    assert_eq!(excerpt["end_byte"], PREFIX.len() + QUOTE.len());
-    assert_eq!(excerpt["quote"], QUOTE);
-    assert_eq!(excerpt["excerpt_sha256"], sha256(QUOTE.as_bytes()));
+    assert_eq!(excerpt["start_byte"], expected_start);
+    assert_eq!(excerpt["end_byte"], expected_start + expected_quote.len());
+    assert_eq!(excerpt["quote"], expected_quote);
+    assert_eq!(excerpt["excerpt_sha256"], sha256(expected_quote.as_bytes()));
     let note_id = read_index("notes.ndjson")["note_id"]
         .as_str()
         .unwrap()
@@ -1707,7 +1737,7 @@ fn same_named_source_issue_does_not_become_a_compile_cut() {
     fixture.pages[0].2 = page_sha.clone();
     drop(fixture.authority());
     let store = Store::create(&fixture.project).unwrap();
-    for version in LEGACY_REQUEST_STRATEGY..=SENTENCE_REQUEST_STRATEGY {
+    for version in LEGACY_REQUEST_STRATEGY..=INDEXED_REQUEST_STRATEGY {
         fixture.config.request_strategy_version = Some(version);
         fixture.config.max_chunk_bytes = 256;
         let run = store
@@ -1739,7 +1769,7 @@ fn same_named_source_issue_does_not_become_a_compile_cut() {
         let item = &rows["items"][0];
         let issues = store.query(&run, "issues", 0, 50, "").unwrap();
         assert_eq!(issues["total"], 1 + cuts.len());
-        if version == SENTENCE_REQUEST_STRATEGY {
+        if uses_sentence_boundaries(version) {
             assert_eq!(cuts.len(), 1);
             assert_eq!(cuts[0]["cut_byte"], 255);
             assert_eq!(item["compile_issues"], json!(cuts));
@@ -1747,7 +1777,10 @@ fn same_named_source_issue_does_not_become_a_compile_cut() {
                 stored,
                 encoded(&json!({"source_issues":[original_issue],"compile_issues":cuts})).unwrap()
             );
-            let output = fixture._temp.path().join("same-named-source-and-cut-vault");
+            let output = fixture
+                ._temp
+                .path()
+                .join(format!("same-named-source-and-cut-vault-{version}"));
             super::super::export(&fixture.project, &run, &output).unwrap();
             let locations =
                 fs::read_to_string(output.join(".noetome-index/source-locations.ndjson")).unwrap();

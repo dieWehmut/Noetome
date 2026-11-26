@@ -5,6 +5,9 @@ mod compact_evidence;
 #[cfg(test)]
 mod compact_tests;
 mod export;
+mod indexed_anchors;
+#[cfg(test)]
+mod indexed_tests;
 mod model;
 mod precise_evidence;
 #[cfg(test)]
@@ -313,7 +316,7 @@ fn chunks(
             return Err(error("COMPILE_UTF8", "片段上限不足以容纳一个字符。"));
         }
         if end < text.len() {
-            let sentence_end = if strategy_version == SENTENCE_REQUEST_STRATEGY {
+            let sentence_end = if uses_sentence_boundaries(strategy_version) {
                 sentence_segments::preferred_boundary(text, start, end)
             } else {
                 None
@@ -324,7 +327,7 @@ fn chunks(
                 if let Some(newline) = text[start..end].rfind('\n').filter(|i| *i > max / 2) {
                     end = start + newline + 1;
                 }
-                if strategy_version == SENTENCE_REQUEST_STRATEGY {
+                if uses_sentence_boundaries(strategy_version) {
                     boundary_issues.push(json!({
                         "code": FRAGMENT_BOUNDARY_CODE,
                         "message": "片段长度内没有识别到句末，需结合相邻原文核对边界。",
@@ -644,13 +647,14 @@ fn execute(
             store.context_concepts(run_id, &unit.text, 16)?
         };
         let request_id = uuid::Uuid::new_v4().to_string();
-        let prepared = provider::prepare(
+        let prepared = provider::prepare_with_source_page(
             store.project_id(),
             run_id,
             &request_id,
             &unit,
             config,
             &context,
+            &current_page,
         )?;
         if !credential.is_empty()
             && crate::extraction_api::credential_echo(&prepared.body, credential)
@@ -848,13 +852,20 @@ fn finish(
         serde_json::from_value(input["request"]["existing_concepts"].clone())
             .map_err(|_| error("COMPILE_REQUEST", "原语义上下文不可读。"))?
     };
-    let prepared = provider::prepare(
+    let page = corpus::page_revision(
+        project,
+        &unit.source_id,
+        unit.page_number,
+        &unit.page_sha256,
+    )?;
+    let prepared = provider::prepare_with_source_page(
         store.project_id(),
         run_id,
         &attempt.request_id,
         unit,
         config,
         &context,
+        &page,
     )?;
     if prepared.body != body {
         return Err(error(
@@ -862,12 +873,6 @@ fn finish(
             "原策略或上下文发生变化，不重写已发送请求。",
         ));
     }
-    corpus::page_revision(
-        project,
-        &unit.source_id,
-        unit.page_number,
-        &unit.page_sha256,
-    )?;
     match provider::decode(&response, &prepared, &attempt.request_id) {
         Ok(candidates) if candidates.atoms.is_empty() => store.mark_unit_failed(
             run_id,

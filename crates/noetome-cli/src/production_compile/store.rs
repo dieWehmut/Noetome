@@ -490,7 +490,7 @@ impl Store {
                 OR EXISTS (SELECT 1 FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status!='confirmed')
                 OR (?2 AND coalesce(json_array_length(p.issues_json, '$.compile_issues'), 0) > 0)
             )",
-            params![run_id, request_strategy_version == SENTENCE_REQUEST_STRATEGY],
+            params![run_id, uses_sentence_boundaries(request_strategy_version)],
             |row| row.get(0),
         ).map_err(db)?;
         let unresolved_prepared_pages =
@@ -653,7 +653,7 @@ impl Store {
             return Err(invalid("可读页不得遗漏全部正文。"));
         }
         let sentence_boundaries =
-            self.config(run_id)?.strategy_version()? == SENTENCE_REQUEST_STRATEGY;
+            uses_sentence_boundaries(self.config(run_id)?.strategy_version()?);
         if !compile_issues.is_empty() {
             if !sentence_boundaries {
                 return Err(invalid("旧版任务不能写入新版切分问题。"));
@@ -1240,13 +1240,20 @@ impl Store {
         if encoded(&original_allowed)? != encoded(&batch.allowed_existing_concepts)? {
             return Err(invalid("接受概念上下文未精确绑定实际请求。"));
         }
-        let prepared = super::provider::prepare(
+        let page = corpus::page_revision(
+            &self.project,
+            &unit.source_id,
+            unit.page_number,
+            &unit.page_sha256,
+        )?;
+        let prepared = super::provider::prepare_with_source_page(
             &self.project_id,
             run_id,
             &attempt.request_id,
             unit,
             &config,
             &contexts,
+            &page,
         )?;
         if prepared.body != request_bytes
             || encoded(&super::provider::decode(
@@ -1257,12 +1264,6 @@ impl Store {
         {
             return Err(invalid("候选或请求输入不等于原件重验结果。"));
         }
-        let page = corpus::page_revision(
-            &self.project,
-            &unit.source_id,
-            unit.page_number,
-            &unit.page_sha256,
-        )?;
         if page["text"]
             .as_str()
             .and_then(|t| t.get(unit.start_byte..unit.end_byte))
@@ -1459,6 +1460,7 @@ impl Store {
                     | ANCHOR_REQUEST_STRATEGY
                     | COMPACT_REQUEST_STRATEGY
                     | SENTENCE_REQUEST_STRATEGY
+                    | INDEXED_REQUEST_STRATEGY
             ) && saved
                 .evidence_links
                 .iter()
@@ -1558,6 +1560,7 @@ impl Store {
                     | ANCHOR_REQUEST_STRATEGY
                     | COMPACT_REQUEST_STRATEGY
                     | SENTENCE_REQUEST_STRATEGY
+                    | INDEXED_REQUEST_STRATEGY
             ) {
             "SELECT atoms.json,atoms.sha256,atoms.measurement_json,atoms.measurement_sha256
              FROM atoms
@@ -1610,7 +1613,7 @@ impl Store {
         let total;
         if kind == "pages" {
             let sentence_boundaries =
-                self.config(run_id)?.strategy_version()? == SENTENCE_REQUEST_STRATEGY;
+                uses_sentence_boundaries(self.config(run_id)?.strategy_version()?);
             let sources = self.sources(run_id)?;
             total = sources.iter().try_fold(0u64, |n, source| {
                 n.checked_add(u64::from(source.physical_pages))

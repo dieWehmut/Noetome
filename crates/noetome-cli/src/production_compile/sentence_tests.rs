@@ -330,7 +330,7 @@ fn sentence_v5_is_explicitly_pinned_while_historical_missing_strategy_stays_v1()
         assert_eq!(restored.strategy_version().unwrap(), version.unwrap_or(1));
         assert_eq!(serde_json::to_vec(&restored).unwrap(), bytes);
     }
-    for version in [0, 6, 99, u32::MAX] {
+    for version in [0, 7, 99, u32::MAX] {
         assert_eq!(
             config(Some(version)).strategy_version().unwrap_err().code(),
             "COMPILE_REQUEST_STRATEGY"
