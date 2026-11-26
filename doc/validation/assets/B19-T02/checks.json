@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "status": "in_progress_sentence_v5_chapter_first_pass_launched",
+  "status": "completed_partial_chapter_quality_gate_failed",
   "task_id": "B19-T02",
   "request_strategy_version": 3,
   "legacy_missing_strategy_version": 1,
@@ -203,7 +203,12 @@
     "sentence_v5_chapter_first_pass_launch": {
       "run_id": "c559b158-e533-463c-b3a7-ab1779a6ea41",
       "request_strategy_version": 5,
-      "page_ranges": [{"start_page": 34, "end_page": 56}],
+      "page_ranges": [
+        {
+          "start_page": 34,
+          "end_page": 56
+        }
+      ],
       "max_chunk_bytes": 768,
       "first_attempts_ceiling": 125,
       "automatic_retry": false,
@@ -213,7 +218,379 @@
       "prior_runs_in_read_only_baseline": 6,
       "budget_events_in_read_only_baseline": 384,
       "baseline_sha256": "6950380e84dbb149bbacc09983a474ec64dc46a6c3a054acf8ed65426d5c0164",
-      "terminal_result_verified": false
+      "terminal_result_verified": true
+    },
+    "sentence_v5_chapter_first_pass_terminal": {
+      "run_id": "c559b158-e533-463c-b3a7-ab1779a6ea41",
+      "status": "failed",
+      "run_exit_code": 3,
+      "error_code": "COMPILE_UNIT_FAILURES",
+      "elapsed_seconds": 825.703,
+      "prepared_pages": 23,
+      "units_total": 125,
+      "attempted_units": 30,
+      "confirmed_units": 16,
+      "failed_units": 14,
+      "not_attempted_units": 95,
+      "out_of_scope_attempts": 0,
+      "automatic_retries": 0,
+      "attempted_physical_pages": [
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40
+      ],
+      "verified_attempt_artifacts": 90,
+      "failure_codes": {
+        "COMPILE_EVIDENCE": 9,
+        "EXTRACT_MEASUREMENT": 3,
+        "EXTRACT_TIMEOUT": 1,
+        "EXTRACT_API_INCOMPLETE": 1
+      },
+      "atoms": 63,
+      "evidence": 76,
+      "concepts": 63,
+      "issues": 104,
+      "ir_revision": 16,
+      "terminal_summary_sha256": "9f354fc54a104e71298c7166b97ab947885b6427b98e5472851dc31a9707bc30",
+      "attempt_audit_sha256": "03f274b2225df470d7189eb918db3b98bd4162d9e36ffb848a94a1c6904f4e88",
+      "protection_comparison_sha256": "df44a52f13bada9836ea2a32e31b0b6125078b5fded977f8e85c855acfa0d633",
+      "prior_runs_unchanged": 6,
+      "prior_run_files_unchanged": 156,
+      "budget_event_prefix_unchanged": 384,
+      "budget_events_after": 474,
+      "budget_approved": 10000000,
+      "budget_accounted": 741760,
+      "budget_pending_reserved": 377918,
+      "budget_remaining": 8880322,
+      "budget_increment_accounted": 129984,
+      "budget_increment_pending": 11665,
+      "export": {
+        "coverage": "partial_chapter",
+        "manifest_status": "complete",
+        "manifest_sha256": "a6bdd671cd0876e5f0eb6e935221a600dfbb6a4bc526f479b52c2d2177971616",
+        "listed_files_verified": 76,
+        "physical_files": 77,
+        "markdown_files": 65,
+        "unit_pins_verified": 125
+      },
+      "candidate_sha256": "42a81efb337ddc9205c268255faf22bca1955542452b77f3c9055fe81d83a933",
+      "independent_review_status": "evaluated_ai_human_pending"
+    },
+    "sentence_v5_chapter_first_pass_independent_evaluation": {
+      "status": "evaluated_quality_gate_failed",
+      "review_sha256": "502facc90faf3190bf110a7668de182ef773df9a38c30cb1e90c68254860a2d8",
+      "report_sha256": "a3302e0515ef7afb73e1c92d65efc02054225d7e96f5ce4305a0b804237a8cd3",
+      "independent_reviewers": 4,
+      "human_review": "pending",
+      "reference_atoms_reviewed": 173,
+      "actual_atoms_reviewed": 63,
+      "inventory_items_reviewed": 96,
+      "metrics": {
+        "recall": {
+          "numerator": 22,
+          "denominator": 173
+        },
+        "critical_recall": {
+          "numerator": 17,
+          "denominator": 146
+        },
+        "necessary_recall": {
+          "numerator": 5,
+          "denominator": 27
+        },
+        "accuracy": {
+          "numerator": 56,
+          "denominator": 63
+        },
+        "evidence_support": {
+          "numerator": 53,
+          "denominator": 63
+        },
+        "conditions_fidelity": {
+          "numerator": 60,
+          "denominator": 63
+        },
+        "localization": {
+          "numerator": 63,
+          "denominator": 63
+        },
+        "note_presence": {
+          "numerator": 63,
+          "denominator": 63
+        }
+      },
+      "inventory": {
+        "visual": {
+          "resolved": 2,
+          "total": 40
+        },
+        "formula": {
+          "resolved": 0,
+          "total": 36
+        },
+        "unknown": {
+          "resolved": 0,
+          "total": 20
+        },
+        "unresolved": 94,
+        "preserved_unresolved": 93
+      },
+      "metric_gate_passed": false,
+      "gate_passed": false,
+      "scientific_pass_claim": false
+    },
+    "indexed_v6_validation": {
+      "status": "partial_chapter_quality_gate_failed",
+      "initial_focused": {
+        "wsl_production_passed": 137,
+        "chapter_blackbox_passed": 7,
+        "evaluator_main_worktree_passed": 67
+      },
+      "current_source_focused": {
+        "wsl_production_passed": 142,
+        "wsl_production_failed": 1,
+        "wsl_production_failure": "9p SQLite file lock in external_sqlite_control_keeps_live_wal_mapping_and_first_connection_sees_flags; the same test passed in the NTFS build directory",
+        "chapter_blackbox_passed": 7,
+        "evaluator_main_worktree_passed": 79,
+        "indexed_filter_passed": 26,
+        "fmt_exit_code": 0,
+        "cli_build_exit_code": 0,
+        "check_exit_code": 0
+      },
+      "independent_static_review": {
+        "result": "p0_p1_fixed_residual_p2",
+        "core_anchor_p2_found": 5,
+        "contract_evaluator_p1_found": 2,
+        "contract_evaluator_p2_found": 4,
+        "runner_p0_found": 1,
+        "runner_p1_p2_found": "multiple; all reported gate defects fixed and re-tested",
+        "evaluator_residual_p2": 4,
+        "anchor_prompt_final_review": "no_new_p0_p1_p2",
+        "runner_gate_synthetic_tests_passed": 39,
+        "evaluator_tests_passed": 79
+      },
+      "pinned_native": {
+        "status": "reference_only",
+        "binary_sha256": "d8b997902ad6a20a037eeca7c25ed4ab44e75987c1419b3b36d54dbf03eb301a",
+        "source_snapshot_sha256": "81e5f11eda234fb34866e4002153de07bd4f0af3f5b01a7c6abde142b45ddcc9",
+        "production_passed": 136,
+        "chapter_blackbox_passed": 7,
+        "evaluator_passed": 67,
+        "evaluator_skipped": 1,
+        "rust_targets": 43,
+        "rust_passed": 1521,
+        "rust_ignored": 1,
+        "python_tests_run": 1529,
+        "python_skipped": 25,
+        "eight_stages_exit_code": 0
+      },
+      "current_source_native": {
+        "rust_parallel": {
+          "noetome_cli_lib_passed": 910,
+          "noetome_cli_lib_failed": 4,
+          "noetome_cli_lib_ignored": 1,
+          "failure_scope": "sidecar_process process-tree timing under parallel load",
+          "other_targets": "ok",
+          "log": "D:/Noetome/.artifacts/b19-t02-v6-native-20261126/current-rust-tests-latest.log"
+        },
+        "rust_sidecar_serial": {
+          "passed": 79,
+          "failed": 0,
+          "exit_code": 0,
+          "log": "D:/Noetome/.artifacts/b19-t02-v6-native-20261126/current-sidecar-serial-latest.log",
+          "seconds": 15.86
+        },
+        "python": {
+          "status": "passed",
+          "log": "D:/Noetome/.artifacts/b19-t02-v6-native-20261126/current-python-31214-latest.log",
+          "tests_run": 1541,
+          "passed": 1516,
+          "skipped": 25,
+          "failures": 0,
+          "errors": 0,
+          "exit_code": 0,
+          "seconds": 560.89
+        }
+      },
+      "live": {
+        "run_id": "210dde0b-2f51-4012-8ed5-d2ed64325b9b",
+        "started_at": "2026-11-26T11:56:34+08:00",
+        "finished_at": "2026-11-26T13:11:44+08:00",
+        "elapsed_seconds": 4509.234,
+        "exit_code": 0,
+        "runner": "pre-hardening runner; exit code is not an unattended gate receipt",
+        "status": "needs_review",
+        "stage": "finished",
+        "request_strategy_version": 6,
+        "prepared_pages": 23,
+        "physical_pages": 1227,
+        "selected_pages": 23,
+        "out_of_scope_pages": 1204,
+        "units_total": 125,
+        "units_confirmed": 100,
+        "units_failed": 25,
+        "units_attempted": 125,
+        "atoms": 413,
+        "evidence": 678,
+        "concepts": 413,
+        "issues": 124,
+        "ir_revision": 100,
+        "unresolved_pages": 23,
+        "failed_pages": 16,
+        "model_attempts": 298,
+        "budget": {
+          "approved_total_tokens": 10000000,
+          "accounted_tokens": 1389788,
+          "pending_reserved_tokens": 548678,
+          "remaining_tokens": 8061534,
+          "overrun_tokens": 0,
+          "attempt_count": 288,
+          "model_attempts": 298,
+          "history_count": 10,
+          "stopped": false
+        }
+      },
+      "export": {
+        "mode": "partial",
+        "wrapper_exit_code": 3,
+        "export_exit_code": 0,
+        "elapsed_seconds": 29.375,
+        "vault": "D:/Noetome/.artifacts/b19-t02-chapter-20261120/vault-indexed-v6-chapter-768-first",
+        "summary_matches_run_first_summary": true,
+        "units_ndjson_rows": 125,
+        "unit_rows_match_database_and_pins": true,
+        "atoms": 413,
+        "evidence": 678,
+        "notes": 413,
+        "note_blocks": 413,
+        "concepts": 413,
+        "issues": 124,
+        "pages": 1227,
+        "source_locations": 23,
+        "complete_is_file_status_only": true
+      },
+      "independent_evaluation": {
+        "status": "evaluated_quality_gate_failed",
+        "report_sha256": "4eaeaeb09a759c2d66686653d778d09e8f959e08208d6e9d32e65c693ae25f2d",
+        "merged_review_sha256": "3f55ce6cb2310d856b6555de8eaab736df9a3c1475ae95fd75b846f548c7e1da",
+        "candidate_sha256": "0252bdda69229add588f2279397f6e87a29a2a8a073d1794372454dbc48682b5",
+        "part_review_sha256": {
+          "part_1": "92f7b15d42f4c1afb378926740919181972282a1b3503b1b7936e0f0974ded61",
+          "part_2": "5fc46e62f936ff781f01ca56734fda577fb0afb1e48790e342752cda19e4f74c",
+          "part_3": "2341564bcbd8ed310d27aa07a47a7f30007b339f206f5a1ac678b0f45c14fb0e",
+          "part_4": "987844c046714a94b04e5076baf83717f39e2d82492edfdd8b6f92a962747105"
+        },
+        "reviewers": 4,
+        "human_review": "pending",
+        "metrics": {
+          "recall": {
+            "numerator": 88,
+            "denominator": 173
+          },
+          "critical_recall": {
+            "numerator": 75,
+            "denominator": 146
+          },
+          "necessary_recall": {
+            "numerator": 13,
+            "denominator": 27
+          },
+          "accuracy": {
+            "numerator": 315,
+            "denominator": 413
+          },
+          "evidence_support": {
+            "numerator": 310,
+            "denominator": 413
+          },
+          "localization": {
+            "numerator": 411,
+            "denominator": 413
+          },
+          "note_presence": {
+            "numerator": 407,
+            "denominator": 413
+          },
+          "claim_fidelity": {
+            "numerator": 379,
+            "denominator": 413
+          },
+          "conditions_fidelity": {
+            "numerator": 382,
+            "denominator": 413
+          },
+          "units_fidelity": {
+            "numerator": 397,
+            "denominator": 413
+          },
+          "symbols_fidelity": {
+            "numerator": 400,
+            "denominator": 413
+          },
+          "details_fidelity": {
+            "numerator": 332,
+            "denominator": 413
+          }
+        },
+        "inventory": {
+          "visual": {
+            "numerator": 10,
+            "denominator": 40,
+            "required_denominator": 39,
+            "required_resolved_numerator": 10
+          },
+          "formula": {
+            "numerator": 6,
+            "denominator": 36,
+            "required_denominator": 36,
+            "required_resolved_numerator": 6
+          },
+          "unknown": {
+            "numerator": 0,
+            "denominator": 20,
+            "required_denominator": 20,
+            "required_resolved_numerator": 0
+          },
+          "preserved_unresolved_ids": []
+        },
+        "mechanical_evidence_failures": [],
+        "gates": {
+          "recall_at_least_98_percent": false,
+          "critical_recall_100_percent": false,
+          "accuracy_at_least_98_percent": false,
+          "evidence_support_100_percent": false,
+          "localization_100_percent": false,
+          "note_presence_100_percent": false,
+          "required_inventory_resolved": false,
+          "reference_human_review_complete": false,
+          "errata_human_review_complete": false,
+          "independent_human_review_complete": false
+        },
+        "metric_gate_passed": false,
+        "gate_passed": false,
+        "scientific_pass_claim": false,
+        "human_gold_claim": false,
+        "formal_200_atom_benchmark_claim": false
+      },
+      "offline": {
+        "census_sha256": "3d210d045e9a2bcdf74033423b43fb63f719fad76898d194fbd214543d604190",
+        "pages": 23,
+        "units": 125,
+        "anchors": 2245,
+        "anchors_with_bbox": 2220,
+        "evidence_samples": 76,
+        "exactly_representable": 7,
+        "requires_expansion": 66,
+        "no_legal_single_span": 3,
+        "median_expansion_bytes": 14,
+        "max_expansion_bytes": 116,
+        "v5_inner_user_json_bytes": 87808,
+        "v6_inner_user_json_bytes": 230722
+      }
     },
     "independent_real_content_review": {
       "status": "four_ai_reviews_with_independent_mapping_correction",
@@ -372,10 +749,34 @@
       "all_eight_stages_exit_code": 0,
       "stage_receipt_sha256": "2b2d99e88075bef0a351aa095d97883584cba36f61fbcc36cc96f815a829b5af",
       "all_stage_log_fingerprints_verified": true,
-      "rust": {"targets": 43, "passed": 1503, "failed": 0, "ignored": 1, "exit_code": 0},
-      "python": {"tests_run": 1529, "passed": 1504, "failed": 0, "errors": 0, "skipped": 25, "exit_code": 0},
-      "evaluator_native_isolated": {"tests_run": 67, "passed": 66, "skipped": 1, "skip_reason": "fixed B19 reference artifacts not installed in this checkout", "exit_code": 0},
-      "evaluator_main_worktree_locked_python": {"tests_run": 67, "passed": 67, "skipped": 0, "exit_code": 0},
+      "rust": {
+        "targets": 43,
+        "passed": 1503,
+        "failed": 0,
+        "ignored": 1,
+        "exit_code": 0
+      },
+      "python": {
+        "tests_run": 1529,
+        "passed": 1504,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 25,
+        "exit_code": 0
+      },
+      "evaluator_native_isolated": {
+        "tests_run": 67,
+        "passed": 66,
+        "skipped": 1,
+        "skip_reason": "fixed B19 reference artifacts not installed in this checkout",
+        "exit_code": 0
+      },
+      "evaluator_main_worktree_locked_python": {
+        "tests_run": 67,
+        "passed": 67,
+        "skipped": 0,
+        "exit_code": 0
+      },
       "binary": {
         "bytes": 44726272,
         "sha256": "64a0d7e8683b8085c2ef6bf07c06e5cd946f80bb4713653b5c70b82b162aba5d"
@@ -520,6 +921,11 @@
   "limitations": [
     "Artificial fixtures do not establish real chapter quality.",
     "The independent reference is AI-authored and is not the formal human 200-atom benchmark.",
+    "The v6 chapter run used a pre-hardening runner; its process exit 0 is not an unattended gate receipt.",
+    "The v6 chapter run confirmed 100 of 125 units and failed 25; it is a partial chapter, not a complete chapter.",
+    "Quality gates failed and human reference/errata/independent review remain pending.",
+    "OCR lines with bbox_scope=parent_block omit geometry; the 23-page chapter contains no OCR page.",
+    "Current-source Rust full runs expose parallel sidecar process-tree timing failures; the pinned 2026-11-21 eight-stage receipt is reference only.",
     "Native installer, consistent export snapshot and Obsidian acceptance belong to B19-T03."
   ],
   "budget_after_v3_6000_run": {
@@ -540,7 +946,7 @@
     "model_attempts": 124,
     "overrun_tokens": 0
   },
-  "explicit_experimental_request_strategy_version": 5,
+  "explicit_experimental_request_strategy_version": 6,
   "budget_at_v4_single_page_terminal": {
     "approved_total_tokens": 10000000,
     "accounted_tokens": 574116,
@@ -572,6 +978,20 @@
     "overrun_tokens": 0,
     "pending_reserved_tokens": 366253,
     "remaining_tokens": 9021971,
+    "schema_version": 1,
+    "stopped": false
+  },
+  "budget_at_v6_chapter_terminal": {
+    "accounted_tokens": 1389788,
+    "approved_total_tokens": 10000000,
+    "attempt_count": 288,
+    "authority_id": "ec17e931-ab2f-4ccc-8425-d78927b33e79",
+    "baseline_sha256": "ea6b32432cb8bc1c325be48be01ce42f1dde933f2fc35f8c739c9d3fc07d8ffd",
+    "history_count": 10,
+    "model_attempts": 298,
+    "overrun_tokens": 0,
+    "pending_reserved_tokens": 548678,
+    "remaining_tokens": 8061534,
     "schema_version": 1,
     "stopped": false
   }
