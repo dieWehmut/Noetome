@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-- 批次 B19；B19-T01 已完成并推送（origin/codex/b19-t01-chapter-scope = f139611，未合入 main），B19-T02 实现与真实首轮评测已完成，提交与推送进行中；B19-T03 待开始。
+- 批次 B19；B19-T01 已完成并推送（origin/codex/b19-t01-chapter-scope = f139611，未合入 main），B19-T02 已完成并推送；B19-T03 待开始。分支 `codex/b19-t02-precise-evidence` 已跟踪 origin。
 - 分支 `codex/b19-t02-precise-evidence`，HEAD `38f7370` 已于 2026-11-21 推送 origin（v5 句末分段）。
 - 工作区未提交：v6 编号锚点增量，14 个已跟踪文件修改（compact_evidence/provider/store/mod/model/export/sentence_tests/store_tests、契约文档、验证文档、checks.json、评测器与 Python 测试）+ 3 个新文件 `indexed_anchors.rs`、`indexed_tests.rs`、`doc/execution/B19-T02_EXECUTION_CHECKLIST.md`。
 - v6 真实整章首轮已完成：run `210dde0b-2f51-4012-8ed5-d2ed64325b9b`，固定物理页 34–56（23/1227 页），125 个单元全部尝试，确认 100、失败 25；413 个原子、678 条证据、413 个概念、124 个问题。终态 `needs_review`/`stage=finished`，不是无人值守成功。
@@ -25,7 +25,7 @@
 | 严格 partial 导出 | 测试 Vault 与 export summary | 已完成：125 行 units 与 DB/pin 全等 |
 | 四片独立评审与合并评测 | `evaluation-validated/report.json` | 已完成：quality gate failed |
 | 当前源码原生检查 | 日志与计数 | Rust 并行 910 通过/4 个 sidecar 时序失败/1 忽略、串行 79/79；Python 1,541 项通过、25 跳过、0 失败 |
-| 文档、账本、提交与推送 | 本文件、B19-T02.md、checks.json、commit | 文档已更新，待提交与推送 |
+| 文档、账本、提交与推送 | 本文件、B19-T02.md、checks.json、commit | 已完成并推送 |
 
 ## 剩余工作（按顺序）
 
