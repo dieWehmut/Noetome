@@ -1,5 +1,12 @@
 use super::*;
-use std::{fs::File, path::PathBuf};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{self, Write as _},
+    fs::File,
+    io::{ErrorKind, Seek, SeekFrom},
+    path::Component,
+};
 
 fn literal(text: &str) -> String {
     let mut result = String::new();
@@ -53,7 +60,7 @@ fn precise_literal(text: &str) -> String {
 fn write_precise_details(
     file: &mut File,
     path: &Path,
-    store: &store::Store,
+    snapshot: &store::ReadSnapshot<'_>,
     run_id: &str,
     atom: &Value,
 ) -> Result<(), ProjectError> {
@@ -106,7 +113,7 @@ fn write_precise_details(
         let id = link["evidence_id"]
             .as_str()
             .ok_or_else(|| error("COMPILE_EXPORT", "证据身份缺失。"))?;
-        let evidence = store.evidence(run_id, id)?;
+        let evidence = snapshot.evidence(run_id, id)?;
         let relation = match link["relation"].as_str() {
             Some("supports") => "来源支持",
             Some("qualifies") => "限定依据",
@@ -131,7 +138,7 @@ fn write_precise_details(
 fn write_visible_issues(
     file: &mut File,
     path: &Path,
-    store: &store::Store,
+    snapshot: &store::ReadSnapshot<'_>,
     project: &Path,
     run_id: &str,
 ) -> Result<Vec<Value>, ProjectError> {
@@ -140,7 +147,7 @@ fn write_visible_issues(
         .map_err(|e| ProjectError::io(path, e))?;
     let mut offset = 0;
     loop {
-        let pages = store.query(run_id, "pages", offset, 50, "")?;
+        let pages = snapshot.query(run_id, "pages", offset, 50, "")?;
         let pages = pages["items"]
             .as_array()
             .ok_or_else(|| error("COMPILE_EXPORT", "处理页分页不可读。"))?;
@@ -236,41 +243,17 @@ fn write_visible_issues(
                 )
                 .map_err(|e| ProjectError::io(path, e))?;
             }
-            let regions = retained["regions"]
-                .as_array()
-                .ok_or_else(|| error("COMPILE_EXPORT", "原页保留区域不可读。"))?;
+            let retained_regions = visible_page_regions(&retained, pin)?;
             writeln!(
                 file,
                 "以下为同页保留的候选图、表或公式区域；页级问题尚未逐项对应到区域。\n"
             )
             .map_err(|e| ProjectError::io(path, e))?;
-            let mut region_count = 0;
-            let mut retained_regions = Vec::new();
-            for region in regions {
-                if !matches!(
-                    region["kind"].as_str(),
-                    Some(
-                        "image"
-                            | "vector"
-                            | "image_body"
-                            | "chart_body"
-                            | "table_body"
-                            | "equation"
-                    )
-                ) {
-                    continue;
-                }
-                if !region["bbox"]
-                    .as_array()
-                    .is_some_and(|bbox| bbox.len() == 4 && bbox.iter().all(Value::is_number))
-                {
-                    continue;
-                }
-                let legacy_id = format!("{pin}:r{}", region["ordinal"]);
+            let region_count = retained_regions.len();
+            for region in &retained_regions {
                 let region_id = region["region_id"]
                     .as_str()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or(&legacy_id);
+                    .ok_or_else(|| error("COMPILE_EXPORT", "原页区域标识不可读。"))?;
                 writeln!(
                     file,
                     "- 原图区域 {}（{}；区域标识 {}）：{}；坐标范围：{}；资产描述：{}",
@@ -282,8 +265,6 @@ fn write_visible_issues(
                     precise_literal(&region["assets"].to_string())
                 )
                 .map_err(|e| ProjectError::io(path, e))?;
-                region_count += 1;
-                retained_regions.push(region.clone());
             }
             if region_count == 0 {
                 writeln!(file, "该问题目前只固定到整页，较小的图或公式区域尚未知。\n")
@@ -308,7 +289,7 @@ fn write_visible_issues(
     writeln!(file, "\n## 其他待核对事项\n").map_err(|e| ProjectError::io(path, e))?;
     let mut offset = 0;
     loop {
-        let result = store.query(run_id, "issues", offset, 50, "")?;
+        let result = snapshot.query(run_id, "issues", offset, 50, "")?;
         let items = result["items"]
             .as_array()
             .ok_or_else(|| error("COMPILE_EXPORT", "待核对事项不可读。"))?;
@@ -338,11 +319,346 @@ fn write_visible_issues(
 fn new_file(path: &Path) -> Result<File, ProjectError> {
     store::guarded(path, true, false)
 }
-fn relative_path(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root)
-        .expect("owned export path")
-        .to_string_lossy()
-        .replace('\\', "/")
+fn relative_path(path: &Path, root: &Path) -> Result<String, ProjectError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| integrity("导出路径不在输出目录内。"))?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| integrity("导出路径包含非UTF-8文件名。"))?;
+                if name.is_empty() || name.contains('\\') {
+                    return Err(integrity(format!("导出路径文件名无效：{name}。")));
+                }
+                parts.push(name);
+            }
+            _ => return Err(integrity("导出路径不是规范相对路径。")),
+        }
+    }
+    if parts.is_empty() {
+        return Err(integrity("导出路径为空。"));
+    }
+    Ok(parts.join("/"))
+}
+
+fn path_exists(path: &Path) -> Result<bool, ProjectError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error_value) if error_value.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error_value) => Err(ProjectError::io(path, error_value)),
+    }
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), ProjectError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error_value) if error_value.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error_value) => Err(ProjectError::io(path, error_value)),
+    }
+}
+
+// 目录发布必须绝不覆盖任何已存在目标：先创建成功的暂存目录拥有发布权。
+pub(super) fn publish_directory_noreplace(from: &Path, to: &Path) -> Result<(), ProjectError> {
+    // 路径级检查与 rename 之间仍有极短 TOCTOU 窗口；调用方还会在 rename
+    // 前后用目录身份复核，任何已知的符号链接源都必须在这里直接拒绝。
+    let source = fs::symlink_metadata(from).map_err(|failure| ProjectError::io(from, failure))?;
+    if project::is_link(&source) || !source.is_dir() {
+        return Err(integrity("目录发布源不是真实目录。"));
+    }
+    match fs::symlink_metadata(to) {
+        Ok(_) => {
+            return Err(error(
+                "COMPILE_EXPORT_PATH",
+                "目录发布目标已存在，拒绝覆盖。",
+            ));
+        }
+        Err(failure) if failure.kind() == ErrorKind::NotFound => {}
+        Err(failure) => return Err(ProjectError::io(to, failure)),
+    }
+    #[cfg(windows)]
+    {
+        let from_text = from
+            .to_str()
+            .ok_or_else(|| error("COMPILE_EXPORT_PATH", "暂存目录路径无法转换为 Unicode。"))?;
+        let to_text = to
+            .to_str()
+            .ok_or_else(|| error("COMPILE_EXPORT_PATH", "导出目录路径无法转换为 Unicode。"))?;
+        return winsafe::MoveFile(from_text, to_text)
+            .map_err(|failure| ProjectError::io(to, std::io::Error::other(failure.to_string())));
+    }
+    #[cfg(unix)]
+    {
+        return rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            from,
+            rustix::fs::CWD,
+            to,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(|failure| ProjectError::io(to, std::io::Error::other(failure.to_string())));
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (from, to);
+        Err(error(
+            "COMPILE_EXPORT_PATH",
+            "当前平台不支持无覆盖目录发布。",
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DirectoryIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(windows)]
+    volume: u64,
+    #[cfg(windows)]
+    index: u64,
+}
+
+pub(super) fn directory_identity(path: &Path) -> Result<DirectoryIdentity, ProjectError> {
+    let metadata = fs::symlink_metadata(path).map_err(|failure| ProjectError::io(path, failure))?;
+    if project::is_link(&metadata) || !metadata.is_dir() {
+        return Err(integrity(format!("目录不是真实目录：{}。", path.display())));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Ok(DirectoryIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        });
+    }
+    #[cfg(windows)]
+    {
+        let handle = same_file::Handle::from_path(path)
+            .map_err(|failure| ProjectError::io(path, failure))?;
+        let information = winapi_util::file::information(handle.as_file())
+            .map_err(|failure| ProjectError::io(path, failure))?;
+        return Ok(DirectoryIdentity {
+            volume: information.volume_serial_number(),
+            index: information.file_index(),
+        });
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        Err(error("COMPILE_EXPORT_PATH", "当前平台不支持目录身份校验。"))
+    }
+}
+
+pub(super) fn verify_directory_identity_data(
+    path: &Path,
+    expected: DirectoryIdentity,
+) -> Result<(), ProjectError> {
+    let actual = directory_identity(path)?;
+    if actual != expected {
+        return Err(integrity(format!(
+            "目录在发布过程中被替换：{}。",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn verify_directory_identity(
+    path: &Path,
+    expected: &same_file::Handle,
+) -> Result<(), ProjectError> {
+    let actual = same_file::Handle::from_path(path)
+        .map_err(|error_value| ProjectError::io(path, error_value))?;
+    if &actual != expected {
+        return Err(integrity(format!(
+            "导出目录在创建过程中被替换：{}。",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn directory_handle(path: &Path, directory: File) -> Result<same_file::Handle, ProjectError> {
+    same_file::Handle::from_file(directory)
+        .map_err(|error_value| ProjectError::io(path, error_value))
+}
+
+fn combined_export_failure(failure: ProjectError, cleanup: ProjectError) -> ProjectError {
+    error(
+        "COMPILE_EXPORT_CLEANUP",
+        format!(
+            "导出失败（{}：{failure}）；失败收尾也失败（{cleanup}）。",
+            failure.code()
+        ),
+    )
+}
+
+const INCOMPLETE_MARKER: &str = "compile-export.incomplete.json";
+const COMPLETE_MANIFEST: &str = "export-manifest.json";
+const PUBLISHING_MARKER: &str = "compile-export.publishing.json";
+const MAX_CONTROL_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_bounded(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, ProjectError> {
+    project::check_components(path)?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error_value| ProjectError::io(path, error_value))?;
+    if project::is_link(&metadata) || !metadata.is_file() {
+        return Err(integrity(format!("{label}不是普通文件。")));
+    }
+    if metadata.len() > limit {
+        return Err(integrity(format!("{label}超过允许的大小上限。")));
+    }
+    let bytes = fs::read(path).map_err(|error_value| ProjectError::io(path, error_value))?;
+    if bytes.len() as u64 > limit {
+        return Err(integrity(format!("{label}读回超过允许的大小上限。")));
+    }
+    Ok(bytes)
+}
+
+fn read_text_bounded(path: &Path, limit: u64, label: &str) -> Result<String, ProjectError> {
+    let bytes = read_bounded(path, limit, label)?;
+    String::from_utf8(bytes).map_err(|_| integrity(format!("{label}不是UTF-8文本。")))
+}
+
+pub(super) fn record_failed_staging(
+    staging: &Path,
+    run_id: &str,
+    failure: ProjectError,
+    identity: Option<DirectoryIdentity>,
+) -> ProjectError {
+    let Some(expected) = identity else {
+        return error(
+            "COMPILE_EXPORT_PATH",
+            format!(
+                "导出失败（{}：{failure}）；暂存目录身份未经验证，拒绝写入失败标记，保留在 {}。",
+                failure.code(),
+                staging.display()
+            ),
+        );
+    };
+    if let Err(identity_failure) = verify_directory_identity_data(staging, expected) {
+        // 身份不一致的目录已经不属于本次导出。绝不能把失败标记
+        // 写进一个可能被外部替换的目录。
+        return error(
+            "COMPILE_EXPORT_PATH",
+            format!(
+                "导出失败（{}：{failure}）；暂存目录身份校验失败（{identity_failure}），未写入失败标记并保留在 {}。",
+                failure.code(),
+                staging.display()
+            ),
+        );
+    }
+    let cleanup = record_export_failure(staging, run_id, &failure).err();
+    let base = match cleanup {
+        Some(cleanup) => combined_export_failure(failure, cleanup),
+        None => failure,
+    };
+    error(
+        base.code(),
+        format!("{base}（失败导出保留在 {}）", staging.display()),
+    )
+}
+
+fn record_failed_destination(
+    destination: &Path,
+    run_id: &str,
+    failure: ProjectError,
+) -> ProjectError {
+    let cleanup = record_export_failure(destination, run_id, &failure).err();
+    let base = match cleanup {
+        Some(cleanup) => combined_export_failure(failure, cleanup),
+        None => failure,
+    };
+    error(
+        base.code(),
+        format!("{base}（失败导出保留在 {}）", destination.display()),
+    )
+}
+
+struct NoDuplicateKeys;
+
+impl<'de> Deserialize<'de> for NoDuplicateKeys {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(NoDuplicateKeysVisitor)
+    }
+}
+
+struct NoDuplicateKeysVisitor;
+
+impl<'de> Visitor<'de> for NoDuplicateKeysVisitor {
+    type Value = NoDuplicateKeys;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("由唯一对象键构成的JSON值")
+    }
+
+    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_string<E>(self, _value: String) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_bytes<E>(self, _value: &[u8]) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Deserialize::deserialize(deserializer)
+    }
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while sequence.next_element::<NoDuplicateKeys>()?.is_some() {}
+        Ok(NoDuplicateKeys)
+    }
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut keys = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(de::Error::custom("JSON对象存在重复键"));
+            }
+            map.next_value::<NoDuplicateKeys>()?;
+        }
+        Ok(NoDuplicateKeys)
+    }
+}
+
+fn strict_json(bytes: &[u8], label: &str) -> Result<Value, ProjectError> {
+    serde_json::from_slice::<NoDuplicateKeys>(bytes)
+        .map_err(|_| integrity(format!("{label}不是有效JSON或包含重复键。")))?;
+    serde_json::from_slice(bytes).map_err(|_| integrity(format!("{label}不是有效JSON。")))
 }
 fn line(file: &mut File, value: &Value) -> Result<(), ProjectError> {
     serde_json::to_writer(&mut *file, value)
@@ -411,7 +727,21 @@ fn fingerprint_guard(path: &Path, mut input: File) -> Result<Value, ProjectError
 pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, ProjectError> {
     let store = required(project)?;
     let _lease = store.lease(run_id)?;
-    let summary = status(project, run_id)?;
+    let snapshot = store.read_snapshot()?;
+    let mut summary = snapshot.summary_with_lease(run_id)?;
+    let truth = load_export_truth(&snapshot, run_id)?;
+    let config = snapshot.config(run_id)?;
+    if !config.usage_ledger.is_absolute() {
+        return Err(error(
+            "COMPILE_EXPORT_PATH",
+            "usage_ledger 必须是绝对路径；导出拒绝依赖当前工作目录。",
+        ));
+    }
+    let mut budget = BudgetAuthority::open(&config.usage_ledger)?;
+    summary.budget = Some(
+        serde_json::to_value(budget.status()?)
+            .map_err(|_| error("COMPILE_ENCODING", "预算状态编码失败。"))?,
+    );
     let precise = matches!(
         summary.request_strategy_version,
         model::PRECISE_REQUEST_STRATEGY
@@ -421,211 +751,399 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
             | model::INDEXED_REQUEST_STRATEGY
     );
     let text_literal = if precise { precise_literal } else { literal };
-    let output = project::check_components(output)?;
-    crate::extraction_preview::ensure_outside_vault(&output)?;
-    if output.exists() || within(&output, project)? {
+    let destination = project::check_components(output)?;
+    crate::extraction_preview::ensure_outside_vault(&destination)?;
+    if destination.exists() || within(&destination, project)? {
         return Err(error(
             "COMPILE_EXPORT_PATH",
             "知识Vault必须是项目外尚不存在的新目录。",
         ));
     }
-    let parent = output
+    let parent = destination
         .parent()
-        .ok_or_else(|| error("COMPILE_EXPORT_PATH", "输出父目录无效。"))?;
-    let parent_meta = fs::symlink_metadata(parent).map_err(|e| ProjectError::io(parent, e))?;
+        .ok_or_else(|| error("COMPILE_EXPORT_PATH", "输出父目录无效。"))?
+        .to_path_buf();
+    let parent_meta = fs::symlink_metadata(&parent).map_err(|e| ProjectError::io(&parent, e))?;
     if !parent_meta.is_dir() || project::is_link(&parent_meta) {
         return Err(error(
             "COMPILE_EXPORT_PATH",
             "输出父目录必须是已有真实目录。",
         ));
     }
-    let _parent_guard = store::guarded(parent, false, true)?;
+    let parent_identity = directory_identity(&parent)?;
+    let parent_guard = store::guarded(&parent, false, true)?;
+    let parent_handle = directory_handle(&parent, parent_guard)?;
     for source in &summary.sources {
         corpus::verify_source(project, &source.source_id)?;
     }
-    fs::create_dir(&output).map_err(|e| ProjectError::io(&output, e))?;
-    let _output_guard = store::guarded(&output, false, true)?;
-    let incomplete = output.join("compile-export.incomplete.json");
-    save_artifact(
+    let staging = parent.join(format!(".noetome-export-staging-{}", uuid::Uuid::new_v4()));
+    if path_exists(&staging)? {
+        return Err(error("COMPILE_EXPORT_PATH", "私有导出暂存目录已存在。"));
+    }
+    fs::create_dir(&staging).map_err(|e| ProjectError::io(&staging, e))?;
+    let staging_identity = match directory_identity(&staging) {
+        Ok(identity) => identity,
+        Err(failure) => {
+            return Err(error(
+                "COMPILE_EXPORT_PATH",
+                format!(
+                    "暂存目录身份读取失败（{failure}）；未写入失败标记并保留在 {}。",
+                    staging.display()
+                ),
+            ));
+        }
+    };
+    if verify_directory_identity(&parent, &parent_handle).is_err() {
+        return Err(record_failed_staging(
+            &staging,
+            run_id,
+            error(
+                "COMPILE_EXPORT_PATH",
+                format!(
+                    "输出父目录身份在暂存创建后发生变化，已停止导出；暂存保留在 {}。",
+                    staging.display()
+                ),
+            ),
+            Some(staging_identity),
+        ));
+    }
+    let output = staging;
+    let incomplete = output.join(INCOMPLETE_MARKER);
+    if let Err(failure) = save_artifact(
         &incomplete,
         &serde_json::to_vec(&json!({"schema_version":1,"run_id":run_id,"status":"incomplete"}))
             .unwrap(),
-    )?;
-    let notes = output.join("知识");
-    let index = output.join(".noetome-index");
-    fs::create_dir(&notes).map_err(|e| ProjectError::io(&notes, e))?;
-    fs::create_dir(&index).map_err(|e| ProjectError::io(&index, e))?;
-    let _notes_guard = store::guarded(&notes, false, true)?;
-    let _index_guard = store::guarded(&index, false, true)?;
-    let mut manifest = Vec::<Value>::new();
-    let mut blocks = new_file(&index.join("note-blocks.ndjson"))?;
-    let mut notes_index = new_file(&index.join("notes.ndjson"))?;
-    let mut overview = new_file(&output.join("学习笔记.md"))?;
-    overview.write_all("# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n".as_bytes()).map_err(|e|ProjectError::io(&output,e))?;
-    let mut offset = 0;
-    loop {
-        let result = store.query(run_id, "concepts", offset, 50, "")?;
-        let items = result["items"]
-            .as_array()
-            .ok_or_else(|| error("COMPILE_EXPORT", "概念分页不可读。"))?;
-        if items.is_empty() {
-            break;
+    ) {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            failure,
+            Some(staging_identity),
+        ));
+    }
+    let output_guard = match store::guarded(&output, false, true) {
+        Ok(guard) => guard,
+        Err(failure) => {
+            return Err(record_failed_staging(
+                &output,
+                run_id,
+                failure,
+                Some(staging_identity),
+            ));
         }
-        for concept in items {
-            let id = concept["concept_id"]
-                .as_str()
-                .ok_or_else(|| error("COMPILE_EXPORT", "概念身份缺失。"))?;
-            if uuid::Uuid::parse_str(id).is_err() {
-                return Err(error("COMPILE_EXPORT", "概念身份不是持久UUID。"));
+    };
+    let output_handle = match directory_handle(&output, output_guard) {
+        Ok(handle) => handle,
+        Err(failure) => {
+            return Err(record_failed_staging(
+                &output,
+                run_id,
+                failure,
+                Some(staging_identity),
+            ));
+        }
+    };
+    let result = (|| -> Result<(Value, Vec<Value>), ProjectError> {
+        let notes = output.join("知识");
+        let index = output.join(".noetome-index");
+        fs::create_dir(&notes).map_err(|e| ProjectError::io(&notes, e))?;
+        fs::create_dir(&index).map_err(|e| ProjectError::io(&index, e))?;
+        verify_directory_identity(&output, &output_handle)?;
+        let notes_guard = store::guarded(&notes, false, true)?;
+        let notes_handle = directory_handle(&notes, notes_guard)?;
+        let index_guard = store::guarded(&index, false, true)?;
+        let index_handle = directory_handle(&index, index_guard)?;
+        let mut manifest = Vec::<Value>::new();
+        let mut blocks = new_file(&index.join("note-blocks.ndjson"))?;
+        let mut notes_index = new_file(&index.join("notes.ndjson"))?;
+        let mut overview = new_file(&output.join("学习笔记.md"))?;
+        overview
+            .write_all("# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n".as_bytes())
+            .map_err(|e| ProjectError::io(&output, e))?;
+        for note in render_notes(
+            &truth.concepts,
+            &truth.atoms,
+            &truth.evidence_by_id,
+            precise,
+        )? {
+            let path = output.join(&note.path);
+            save_artifact(&path, note.body.as_bytes())?;
+            manifest.push(json!({"path":note.path,"fingerprint":fingerprint(&path)?}));
+            for block in &note.blocks {
+                line(&mut blocks, block)?;
             }
-            let title = concept["canonical_name"]
-                .as_str()
-                .ok_or_else(|| error("COMPILE_EXPORT", "概念名称缺失。"))?;
-            let relative = PathBuf::from("知识").join(format!("{id}.md"));
-            let path = output.join(&relative);
-            let mut file = new_file(&path)?;
-            writeln!(file, "# {}\n", text_literal(title))
-                .map_err(|e| ProjectError::io(&path, e))?;
-            let aliases = concept["aliases"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(text_literal)
-                .collect::<Vec<_>>();
-            if !aliases.is_empty() {
-                writeln!(file, "相关称谓：{}。\n", aliases.join("、"))
-                    .map_err(|e| ProjectError::io(&path, e))?;
-            }
-            let mut ordinal = 0u64;
-            let sections: &[(&str, &str)] = if precise {
-                &[("", "知识与过程")]
-            } else {
-                &[
-                    ("definition", "概念与定义"),
-                    ("statement", "机制与事实"),
-                    ("comparison_value", "条件与数值"),
-                ]
-            };
-            for &(kind, heading) in sections {
-                let mut atom_offset = 0;
-                let mut heading_written = false;
-                loop {
-                    let atoms = store.query(run_id, "atoms", atom_offset, 50, id)?;
-                    let batch = atoms["items"]
-                        .as_array()
-                        .ok_or_else(|| error("COMPILE_EXPORT", "原子分页不可读。"))?;
-                    if batch.is_empty() {
-                        break;
-                    }
-                    for atom in batch {
-                        if (!precise && atom["kind"] != kind)
-                            || !atom["concept_ids"]
-                                .as_array()
-                                .is_some_and(|ids| ids.iter().any(|c| c == id))
-                        {
-                            continue;
-                        }
-                        if !heading_written {
-                            writeln!(file, "## {heading}\n")
-                                .map_err(|e| ProjectError::io(&path, e))?;
-                            heading_written = true;
-                        }
-                        let content = atom["content"]
-                            .as_str()
-                            .ok_or_else(|| error("COMPILE_EXPORT", "原子正文缺失。"))?;
-                        writeln!(file, "{}\n", text_literal(content))
-                            .map_err(|e| ProjectError::io(&path, e))?;
-                        let qualifiers = atom["qualifiers"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(text_literal)
-                            .collect::<Vec<_>>();
-                        if !qualifiers.is_empty() {
-                            writeln!(file, "适用条件、单位与例外：{}。\n", qualifiers.join("；"))
-                                .map_err(|e| ProjectError::io(&path, e))?;
-                        }
-                        if precise {
-                            write_precise_details(&mut file, &path, &store, run_id, atom)?;
-                        }
-                        line(
-                            &mut blocks,
-                            &json!({"note_id":id,"path":relative_path(&path,&output),"section":heading,"block_ordinal":ordinal,
-                            "atom_id":atom["atom_id"],"atom_revision":atom["revision"],"evidence_links":atom["evidence_links"]}),
-                        )?;
-                        ordinal += 1;
-                    }
-                    atom_offset += batch.len() as u64;
-                }
-            }
-            let pin = finish_file(&path, file)?;
-            manifest.push(json!({"path":relative_path(&path,&output),"fingerprint":pin}));
             line(
                 &mut notes_index,
-                &json!({"note_id":id,"revision":concept["revision"],"title":title,"path":relative_path(&path,&output),"blocks":ordinal}),
+                &json!({"note_id":note.note_id,"revision":note.revision,"title":note.title,
+                    "path":note.path,"blocks":note.blocks.len() as u64}),
             )?;
-            writeln!(overview, "- [{}](知识/{id}.md)", text_literal(title))
+            writeln!(overview, "- [{}]({})", text_literal(&note.title), note.path)
                 .map_err(|e| ProjectError::io(&output, e))?;
         }
-        offset += items.len() as u64;
-    }
-    for (path, file) in [
-        (index.join("note-blocks.ndjson"), blocks),
-        (index.join("notes.ndjson"), notes_index),
-        (output.join("学习笔记.md"), overview),
-    ] {
-        manifest.push(
-            json!({"path":relative_path(&path,&output),"fingerprint":finish_file(&path,file)?}),
-        );
-    }
-    for kind in ["concepts", "atoms", "evidence", "issues", "pages", "units"] {
-        let path = index.join(format!("{kind}.ndjson"));
-        let mut file = new_file(&path)?;
-        let mut offset = 0;
-        loop {
-            let page = store.query(run_id, kind, offset, 50, "")?;
-            let items = page["items"]
-                .as_array()
-                .ok_or_else(|| error("COMPILE_EXPORT", "索引分页不可读。"))?;
-            if items.is_empty() {
-                break;
-            }
-            for item in items {
-                if kind == "evidence" {
-                    let _ = super::evidence(
-                        project,
-                        run_id,
-                        item["evidence_id"]
-                            .as_str()
-                            .ok_or_else(|| error("COMPILE_EXPORT", "证据ID缺失。"))?,
-                    )?;
+        for (path, file) in [
+            (index.join("note-blocks.ndjson"), blocks),
+            (index.join("notes.ndjson"), notes_index),
+            (output.join("学习笔记.md"), overview),
+        ] {
+            manifest.push(
+                json!({"path":relative_path(&path,&output)?,"fingerprint":finish_file(&path,file)?}),
+            );
+        }
+        for kind in ["concepts", "atoms", "evidence", "issues", "pages", "units"] {
+            let path = index.join(format!("{kind}.ndjson"));
+            let mut file = new_file(&path)?;
+            let mut offset = 0;
+            loop {
+                let page = snapshot.query(run_id, kind, offset, 50, "")?;
+                let items = page["items"]
+                    .as_array()
+                    .ok_or_else(|| error("COMPILE_EXPORT", "索引分页不可读。"))?;
+                if items.is_empty() {
+                    break;
                 }
-                line(&mut file, item)?;
+                for item in items {
+                    if kind == "evidence" {
+                        snapshot.evidence(
+                            run_id,
+                            item["evidence_id"]
+                                .as_str()
+                                .ok_or_else(|| error("COMPILE_EXPORT", "证据ID缺失。"))?,
+                        )?;
+                    }
+                    line(&mut file, item)?;
+                }
+                offset += items.len() as u64;
             }
-            offset += items.len() as u64;
+            manifest.push(
+                json!({"path":relative_path(&path,&output)?,"fingerprint":finish_file(&path,file)?}),
+            );
+        }
+        let source_index = output.join("source-index.json");
+        save_artifact(
+            &source_index,
+            &serde_json::to_vec_pretty(
+                &json!({"schema_version":1,"run_id":run_id,"sources":summary.sources,
+        "mapping_directory":".noetome-index","originals_included":false}),
+            )
+            .unwrap(),
+        )?;
+        manifest
+            .push(json!({"path":"source-index.json","fingerprint":fingerprint(&source_index)?}));
+        let scope_note = output.join("处理范围.md");
+        let scope_text = scope_note_header(&summary);
+        let mut scope_file = new_file(&scope_note)?;
+        scope_file
+            .write_all(scope_text.as_bytes())
+            .map_err(|e| ProjectError::io(&scope_note, e))?;
+        if precise {
+            let locations =
+                write_visible_issues(&mut scope_file, &scope_note, &snapshot, project, run_id)?;
+            let path = index.join("source-locations.ndjson");
+            let mut file = new_file(&path)?;
+            for location in locations {
+                line(&mut file, &location)?;
+            }
+            manifest.push(
+                json!({"path":relative_path(&path,&output)?,"fingerprint":finish_file(&path,file)?}),
+            );
         }
         manifest.push(
-            json!({"path":relative_path(&path,&output),"fingerprint":finish_file(&path,file)?}),
+            json!({"path":"处理范围.md","fingerprint":finish_file(&scope_note, scope_file)?}),
         );
+        let scope_kind = if summary.out_of_scope_pages == 0 {
+            "all_physical_pages"
+        } else {
+            "selected_physical_page_ranges"
+        };
+        let report = json!({"schema_version":1,"run_id":run_id,"scope":scope_kind,"scope_schema_version":1,"summary":&summary,
+        "knowledge_status":&summary.knowledge_status,"scientific_quality":&summary.scientific_quality,"raw_pdf_included":false,
+        "notes_style":"detailed_supported_candidates","manifest":"export-manifest.json","files":&manifest});
+        let scope_json = output.join("处理范围.json");
+        save_artifact(&scope_json, &serde_json::to_vec_pretty(&report).unwrap())?;
+        manifest.push(json!({"path":"处理范围.json","fingerprint":fingerprint(&scope_json)?}));
+        verify_directory_identity(&output, &output_handle)?;
+        verify_directory_identity(&notes, &notes_handle)?;
+        verify_directory_identity(&index, &index_handle)?;
+        Ok((report, manifest))
+    })();
+    let (report, manifest) = match result {
+        Ok(result) => result,
+        Err(failure) => {
+            return Err(record_failed_staging(
+                &output,
+                run_id,
+                failure,
+                Some(staging_identity),
+            ));
+        }
+    };
+    if let Err(failure) = finalize_export_with_truth(
+        project,
+        &output,
+        run_id,
+        &summary,
+        &manifest,
+        &truth.unit_by_id,
+    ) {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            failure,
+            Some(staging_identity),
+        ));
     }
-    let source_index = output.join("source-index.json");
-    save_artifact(
-        &source_index,
-        &serde_json::to_vec_pretty(
-            &json!({"schema_version":1,"run_id":run_id,"sources":summary.sources,
-        "mapping_directory":".noetome-index","originals_included":false}),
-        )
-        .unwrap(),
-    )?;
-    manifest.push(json!({"path":"source-index.json","fingerprint":fingerprint(&source_index)?}));
-    let scope_note = output.join("处理范围.md");
+    if let Err(failure) = verify_directory_identity(&output, &output_handle) {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            error(
+                "COMPILE_EXPORT_PATH",
+                format!(
+                    "暂存目录身份在发布前发生变化，已停止发布（{failure}）；暂存保留在 {}。",
+                    output.display()
+                ),
+            ),
+            Some(staging_identity),
+        ));
+    }
+    if let Err(failure) = verify_directory_identity(&parent, &parent_handle) {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            error(
+                "COMPILE_EXPORT_PATH",
+                format!(
+                    "输出父目录身份在发布前发生变化，已停止发布（{failure}）；暂存保留在 {}。",
+                    output.display()
+                ),
+            ),
+            Some(staging_identity),
+        ));
+    }
+    // Windows refuses to rename a directory while this process still holds a
+    // handle to it, so every directory handle must be released before the
+    // final staging check and publish.
+    drop(output_handle);
+    drop(parent_handle);
+    // 句柄释放后、rename 前重新按路径核对身份。路径级 rename 仍存在极短
+    // TOCTOU 窗口；发布后还会用 staging 身份核对 destination，任何已知
+    // 的符号链接源或身份变化都必须失败。
+    if let Err(failure) = verify_directory_identity_data(&output, staging_identity) {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            failure,
+            Some(staging_identity),
+        ));
+    }
+    if let Err(failure) = verify_directory_identity_data(&parent, parent_identity) {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            failure,
+            Some(staging_identity),
+        ));
+    }
+    let staging_meta = match fs::symlink_metadata(&output) {
+        Ok(meta) => meta,
+        Err(failure) => {
+            return Err(record_failed_staging(
+                &output,
+                run_id,
+                ProjectError::io(&output, failure),
+                Some(staging_identity),
+            ));
+        }
+    };
+    if project::is_link(&staging_meta) || !staging_meta.is_dir() {
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            error("COMPILE_EXPORT_PATH", "暂存路径不是真实目录。"),
+            Some(staging_identity),
+        ));
+    }
+    if let Err(error_value) = publish_directory_noreplace(&output, &destination) {
+        let failure = error(
+            "COMPILE_EXPORT_PATH",
+            format!(
+                "目录级发布失败（{error_value}）；暂存保留在 {}。",
+                output.display()
+            ),
+        );
+        return Err(record_failed_staging(
+            &output,
+            run_id,
+            failure,
+            Some(staging_identity),
+        ));
+    }
+    if let Err(failure) = verify_directory_identity_data(&destination, staging_identity) {
+        // destination 已不是本次暂存目录（例如被替换为符号链接）时，
+        // 绝不能再向其中写失败标记，否则可能写到无关目标。
+        return Err(error(
+            "COMPILE_EXPORT_PATH",
+            format!(
+                "发布后的目标目录身份与暂存目录不一致（{failure}）；为避免写入非本次导出的目录，未写入未完成标记，请人工检查 {}。",
+                destination.display()
+            ),
+        ));
+    }
+    if let Err(failure) = verify_directory_identity_data(&parent, parent_identity) {
+        return Err(record_failed_destination(&destination, run_id, failure));
+    }
+    // 目录发布后、删除 incomplete 前再次整树扫描。只有 destination 上
+    // complete+incomplete 的发布态通过，才允许进入终态。
+    if let Err(failure) = validate_publish_bundle_with_truth(
+        Some(project),
+        &destination,
+        run_id,
+        &summary,
+        &manifest,
+        Some(&truth.unit_by_id),
+    ) {
+        return Err(record_failed_destination(&destination, run_id, failure));
+    }
+    // 删除 incomplete 是最后一个可能失败的步骤。此前的 Published 扫描已
+    // 在 complete+incomplete 状态下校验完整树；删除成功后不再执行任何
+    // 可失败校验，只做尽力而为的目录同步。因此目录要么是可诊断的
+    // complete+incomplete 中间态，要么是已提交的完整导出，不会出现
+    // “complete 清单已发布但内容未经校验”的失败态。
+    if let Err(failure) = remove_file_exact(&destination.join(INCOMPLETE_MARKER)) {
+        return Err(record_failed_destination(&destination, run_id, failure));
+    }
+    // Windows 目录同步为 no-op；Unix 上的同步失败也不撤销已提交的删除。
+    let _ = sync_output_directory(&destination);
+    let _ = sync_output_directory(&parent);
+    Ok(report)
+}
+
+fn validate_incomplete_marker(path: &Path, run_id: &str) -> Result<(), ProjectError> {
+    let raw = read_bounded(path, MAX_CONTROL_BYTES, "未完成标记")?;
+    let value = strict_json(&raw, "未完成标记")?;
+    if !value.is_object()
+        || value.get("schema_version").and_then(Value::as_u64) != Some(1)
+        || value.get("run_id").and_then(Value::as_str) != Some(run_id)
+    {
+        return Err(integrity("未完成标记控制字段无效。"));
+    }
+    if value.get("status").and_then(Value::as_str) != Some("incomplete") {
+        return Err(integrity("未完成标记必须声明 incomplete 状态。"));
+    }
+    match value.get("error_code") {
+        None => {}
+        Some(Value::String(code)) if !code.is_empty() => {}
+        Some(_) => return Err(integrity("未完成标记的错误代码必须是字符串。")),
+    }
+    Ok(())
+}
+
+fn scope_note_header(summary: &RunSummary) -> String {
     let pending = summary
         .units_total
         .saturating_sub(summary.units_confirmed)
         .saturating_sub(summary.units_failed);
-    let scope_text = format!(
+    format!(
         "# 处理范围\n\n原书共 {} 个物理页；本次选择 {} 页，范围外 {} 页。范围内已尝试准备 {} 页，尚未准备 {} 页，失败 {} 页（失败页可同时计入已尝试准备）。确认 {} 个片段，失败 {} 个片段，尚待处理 {} 个片段，待OCR {} 页。\n\n已保存候选原子 {} 个，均未独立核验。累计预算及所有未处理范围以处理范围.json和独立索引为准。原始PDF未随笔记打包。\n",
         summary.physical_pages,
         summary.selected_pages,
@@ -638,42 +1156,2765 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
         pending,
         summary.pending_ocr_pages,
         summary.atoms
-    );
-    let mut scope_file = new_file(&scope_note)?;
-    scope_file
-        .write_all(scope_text.as_bytes())
-        .map_err(|e| ProjectError::io(&scope_note, e))?;
-    if precise {
-        let locations =
-            write_visible_issues(&mut scope_file, &scope_note, &store, project, run_id)?;
-        let path = index.join("source-locations.ndjson");
-        let mut file = new_file(&path)?;
-        for location in locations {
-            line(&mut file, &location)?;
+    )
+}
+
+fn canonical_scope_note(
+    summary: &RunSummary,
+    page_order: &[(String, u32)],
+    pages: &BTreeMap<(String, u32), PageRow>,
+    issues: &[Value],
+    locations: &BTreeMap<(String, u32), Value>,
+    precise: bool,
+) -> Result<String, ProjectError> {
+    let mut text = scope_note_header(summary);
+    if !precise {
+        return Ok(text);
+    }
+    writeln!(
+        text,
+        "\n## 尚未解决的页与原图定位\n\n以下位置只固定原件与区域，不代表图、表或公式已经解释。坐标使用保存页的 PDF 显示坐标；原件保留在项目中。\n"
+    )
+    .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+    for key in page_order {
+        let page = pages
+            .get(key)
+            .ok_or_else(|| integrity("处理范围正文缺少页面索引。"))?;
+        if !page.in_scope {
+            continue;
         }
-        manifest.push(
-            json!({"path":relative_path(&path,&output),"fingerprint":finish_file(&path,file)?}),
+        let number = key.1;
+        let source = key.0.as_str();
+        let Some(pin) = page.page_sha256.as_deref() else {
+            writeln!(
+                text,
+                "- 物理页 {number}（来源 {}）：尚未准备，原图区域未判断。",
+                precise_literal(source)
+            )
+            .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+            continue;
+        };
+        let unresolved_status = matches!(
+            page.status.as_str(),
+            "needs_review" | "needs_ocr" | "failed"
+        );
+        let pending = page_pending_units(page);
+        if !unresolved_status
+            && page.source_issues.is_empty()
+            && page.compile_issues.is_empty()
+            && page.units_failed == 0
+            && pending == 0
+        {
+            continue;
+        }
+        let location = locations
+            .get(key)
+            .ok_or_else(|| integrity("处理范围正文缺少来源定位记录。"))?;
+        let geometry = location
+            .get("geometry")
+            .ok_or_else(|| integrity("处理范围正文缺少页面几何信息。"))?;
+        writeln!(text, "\n### 物理页 {number}\n\n来源：{}；原件 SHA-256：{}；页 SHA-256：{}；页状态：{}。失败片段 {} 个，尚待处理 {pending} 个。\n", precise_literal(source), page.source_sha256, pin, precise_literal(&page.status), page.units_failed)
+            .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        writeln!(
+            text,
+            "原页尺寸与坐标系：{}。坐标直接沿用保存页，不再次旋转。\n",
+            precise_literal(&geometry.to_string())
+        )
+        .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        if unresolved_status && page.source_issues.is_empty() {
+            writeln!(
+                text,
+                "原页状态仍待核对，未提供逐项问题代码；下列位置仅保留原页与可用候选区域。\n"
+            )
+            .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        }
+        for issue in &page.source_issues {
+            writeln!(
+                text,
+                "- {}：{}",
+                precise_literal(issue["code"].as_str().unwrap_or("SOURCE_REVIEW")),
+                precise_literal(issue["message"].as_str().unwrap_or("原页保留待核对问题。"))
+            )
+            .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        }
+        for issue in &page.compile_issues {
+            let cut = issue["cut_byte"]
+                .as_u64()
+                .ok_or_else(|| integrity("处理范围正文的片段边界缺少字节切点。"))?;
+            writeln!(
+                text,
+                "- 编译切分 {}（UTF-8 字节切点 {cut}）：{}",
+                precise_literal(
+                    issue["code"]
+                        .as_str()
+                        .unwrap_or(model::FRAGMENT_BOUNDARY_CODE)
+                ),
+                precise_literal(
+                    issue["message"]
+                        .as_str()
+                        .unwrap_or("需结合相邻原文核对边界。")
+                )
+            )
+            .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        }
+        writeln!(
+            text,
+            "以下为同页保留的候选图、表或公式区域；页级问题尚未逐项对应到区域。\n"
+        )
+        .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        let regions = location
+            .get("regions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| integrity("处理范围正文缺少候选区域清单。"))?;
+        for region in regions {
+            let region_id = region["region_id"]
+                .as_str()
+                .ok_or_else(|| integrity("处理范围正文缺少区域标识。"))?;
+            writeln!(
+                text,
+                "- 原图区域 {}（{}；区域标识 {}）：{}；坐标范围：{}；资产描述：{}",
+                region["ordinal"],
+                precise_literal(region["kind"].as_str().unwrap_or("未知")),
+                precise_literal(region_id),
+                precise_literal(&region["bbox"].to_string()),
+                precise_literal(region["bbox_scope"].as_str().unwrap_or("原区域")),
+                precise_literal(&region["assets"].to_string())
+            )
+            .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        }
+        if regions.is_empty() {
+            writeln!(text, "该问题目前只固定到整页，较小的图或公式区域尚未知。\n")
+                .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        }
+    }
+    writeln!(text, "\n## 其他待核对事项\n")
+        .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+    for issue in issues {
+        if issue["scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("page:"))
+        {
+            continue;
+        }
+        writeln!(
+            text,
+            "- {}（{}）：{}",
+            precise_literal(issue["code"].as_str().unwrap_or("SOURCE_REVIEW")),
+            precise_literal(issue["scope"].as_str().unwrap_or("未知范围")),
+            precise_literal(&issue["detail"].to_string())
+        )
+        .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+    }
+    Ok(text)
+}
+
+fn canonical_expected_paths(concept_ids: &BTreeSet<String>, precise: bool) -> BTreeSet<String> {
+    let mut expected = BTreeSet::new();
+    expected.insert("学习笔记.md".to_string());
+    expected.insert(".noetome-index/notes.ndjson".to_string());
+    expected.insert(".noetome-index/note-blocks.ndjson".to_string());
+    for id in concept_ids {
+        expected.insert(format!("知识/{id}.md"));
+    }
+    for kind in ["concepts", "atoms", "evidence", "issues", "pages", "units"] {
+        expected.insert(format!(".noetome-index/{kind}.ndjson"));
+    }
+    expected.insert("source-index.json".to_string());
+    expected.insert("处理范围.md".to_string());
+    expected.insert("处理范围.json".to_string());
+    if precise {
+        expected.insert(".noetome-index/source-locations.ndjson".to_string());
+    }
+    expected
+}
+
+#[derive(Clone)]
+struct PageRow {
+    source_sha256: String,
+    page_sha256: Option<String>,
+    in_scope: bool,
+    status: String,
+    units_total: u64,
+    units_confirmed: u64,
+    units_failed: u64,
+    compile_issues: Vec<Value>,
+    source_issues: Vec<Value>,
+}
+
+#[derive(Clone)]
+struct UnitRow {
+    source_id: String,
+    source_sha256: String,
+    page_number: u32,
+    page_sha256: String,
+    start_byte: u64,
+    end_byte: u64,
+}
+
+fn page_pending_units(row: &PageRow) -> u64 {
+    row.units_total
+        .saturating_sub(row.units_confirmed)
+        .saturating_sub(row.units_failed)
+}
+
+fn page_needs_location(row: &PageRow) -> bool {
+    row.in_scope
+        && (matches!(row.status.as_str(), "needs_review" | "needs_ocr" | "failed")
+            || row.units_failed > 0
+            || page_pending_units(row) > 0
+            || !row.compile_issues.is_empty()
+            || !row.source_issues.is_empty())
+}
+
+fn visible_page_regions(page: &Value, pin: &str) -> Result<Vec<Value>, ProjectError> {
+    let regions = page["regions"]
+        .as_array()
+        .ok_or_else(|| integrity("保存页区域清单不可读。"))?;
+    let width = page["width_pt"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| integrity("保存页宽度无效。"))?;
+    let height = page["height_pt"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| integrity("保存页高度无效。"))?;
+    let mut retained_regions = Vec::new();
+    for (position, region) in regions.iter().enumerate() {
+        if !region.is_object() {
+            return Err(integrity("保存页区域不是对象。"));
+        }
+        let ordinal = region["ordinal"]
+            .as_u64()
+            .ok_or_else(|| integrity("保存页区域缺少序号。"))?;
+        if ordinal != position as u64 {
+            return Err(integrity(format!(
+                "保存页区域序号不连续：期望 {position}，实际 {ordinal}。"
+            )));
+        }
+        if !matches!(
+            region["kind"].as_str(),
+            Some("image" | "vector" | "image_body" | "chart_body" | "table_body" | "equation")
+        ) {
+            continue;
+        }
+        let bbox = region["bbox"]
+            .as_array()
+            .filter(|bbox| bbox.len() == 4)
+            .ok_or_else(|| integrity("保存页候选区域坐标无效。"))?;
+        let mut coordinates = [0f64; 4];
+        for (index, value) in bbox.iter().enumerate() {
+            coordinates[index] = value
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| integrity("保存页候选区域坐标无效。"))?;
+        }
+        let [x0, y0, x1, y1] = coordinates;
+        let is_vector_line = region["kind"].as_str() == Some("vector");
+        if x1 < x0 || y1 < y0 || (!is_vector_line && (x1 <= x0 || y1 <= y0)) {
+            return Err(integrity("保存页候选区域面积必须为正。"));
+        }
+        if x0 < -1.0 || y0 < -1.0 || x1 > width + 1.0 || y1 > height + 1.0 {
+            return Err(integrity("保存页候选区域坐标超出页面。"));
+        }
+        if let Some(assets) = region.get("assets") {
+            let assets = assets
+                .as_array()
+                .ok_or_else(|| integrity("保存页候选区域资产不是数组。"))?;
+            if assets.iter().any(|asset| {
+                !asset.as_object().is_some_and(|value| !value.is_empty())
+                    && !asset.as_str().is_some_and(|value| !value.is_empty())
+            }) {
+                return Err(integrity("保存页候选区域资产为空或格式无效。"));
+            }
+        }
+        if let Some(scope) = region.get("bbox_scope") {
+            if !matches!(scope.as_str(), Some("region" | "parent_block")) {
+                return Err(integrity("保存页候选区域坐标范围枚举无效。"));
+            }
+        }
+        let legacy_id = format!("{pin}:r{ordinal}");
+        let region_id = region["region_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&legacy_id);
+        let mut retained = region.clone();
+        retained["region_id"] = json!(region_id);
+        retained_regions.push(retained);
+    }
+    Ok(retained_regions)
+}
+
+struct PageTruthCache<'a> {
+    project: &'a Path,
+    pages: BTreeMap<(String, u32, String), Value>,
+}
+
+impl<'a> PageTruthCache<'a> {
+    fn new(project: &'a Path) -> Self {
+        Self {
+            project,
+            pages: BTreeMap::new(),
+        }
+    }
+
+    fn page(
+        &mut self,
+        source_id: &str,
+        page_number: u32,
+        page_sha256: &str,
+    ) -> Result<&Value, ProjectError> {
+        let key = (source_id.to_string(), page_number, page_sha256.to_string());
+        if !self.pages.contains_key(&key) {
+            let page = corpus::page_revision(self.project, source_id, page_number, page_sha256)
+                .map_err(|failure| {
+                    integrity(format!(
+                        "无法读取保存页真值（{source_id} 第{page_number}页）：{failure}。"
+                    ))
+                })?;
+            // corpus::page_revision -> checked_page 会先对保存页 bytes 做
+            // SHA-256 校验，只有等于入参 page_sha256 才会返回 page。生产路径
+            // 因此必然以数据库页摘要为准；page JSON 本身没有 page_sha256 列，
+            // 下面的可选比较只是额外的防御性检查。
+            if !page.is_object()
+                || page["source_id"].as_str() != Some(source_id)
+                || page["page_number"].as_u64() != Some(u64::from(page_number))
+                || page["text"].as_str().is_none()
+                || page
+                    .get("page_sha256")
+                    .is_some_and(|sha| sha.as_str() != Some(page_sha256))
+            {
+                return Err(integrity(format!(
+                    "保存页真值身份不一致：{source_id} 第{page_number}页。"
+                )));
+            }
+            self.pages.insert(key.clone(), page);
+        }
+        self.pages
+            .get(&key)
+            .ok_or_else(|| integrity("保存页真值缓存不可读。"))
+    }
+}
+
+#[derive(Default)]
+struct ExportTruth {
+    concepts: Vec<Value>,
+    atoms: Vec<Value>,
+    evidence_by_id: BTreeMap<String, Value>,
+    unit_by_id: BTreeMap<String, Value>,
+}
+
+fn query_all(
+    snapshot: &store::ReadSnapshot<'_>,
+    run_id: &str,
+    kind: &str,
+) -> Result<Vec<Value>, ProjectError> {
+    let mut items = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let page = snapshot.query(run_id, kind, offset, 50, "")?;
+        let batch = page["items"]
+            .as_array()
+            .ok_or_else(|| integrity(format!("{kind} 真值分页不可读。")))?;
+        if batch.is_empty() {
+            break;
+        }
+        for item in batch {
+            if !item.is_object() {
+                return Err(integrity(format!("{kind} 真值不是对象。")));
+            }
+            items.push(item.clone());
+        }
+        offset = offset
+            .checked_add(batch.len() as u64)
+            .ok_or_else(|| integrity(format!("{kind} 真值分页偏移溢出。")))?;
+    }
+    Ok(items)
+}
+
+fn load_export_truth(
+    snapshot: &store::ReadSnapshot<'_>,
+    run_id: &str,
+) -> Result<ExportTruth, ProjectError> {
+    let concepts = query_all(snapshot, run_id, "concepts")?;
+    let atoms = query_all(snapshot, run_id, "atoms")?;
+    let evidence = query_all(snapshot, run_id, "evidence")?;
+    let units = query_all(snapshot, run_id, "units")?;
+    let mut evidence_by_id = BTreeMap::new();
+    for item in &evidence {
+        let id = item["evidence_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| integrity("证据真值缺少身份。"))?;
+        if evidence_by_id
+            .insert(id.to_string(), item.clone())
+            .is_some()
+        {
+            return Err(integrity(format!("编译库包含重复证据：{id}。")));
+        }
+    }
+    let mut unit_by_id = BTreeMap::new();
+    for item in &units {
+        let id = item["unit_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| integrity("单元真值缺少身份。"))?;
+        if unit_by_id.insert(id.to_string(), item.clone()).is_some() {
+            return Err(integrity(format!("编译库包含重复单元：{id}。")));
+        }
+    }
+    Ok(ExportTruth {
+        concepts,
+        atoms,
+        evidence_by_id,
+        unit_by_id,
+    })
+}
+
+fn load_export_truth_from_store(project: &Path, run_id: &str) -> Result<ExportTruth, ProjectError> {
+    let store = required(project)?;
+    let snapshot = store.read_snapshot()?;
+    load_export_truth(&snapshot, run_id)
+}
+
+type UnitTruth = BTreeMap<String, Value>;
+
+fn load_unit_truth_from_store(project: &Path, run_id: &str) -> Result<UnitTruth, ProjectError> {
+    Ok(load_export_truth_from_store(project, run_id)?.unit_by_id)
+}
+
+fn load_atom_concept_truth(
+    project: &Path,
+    run_id: &str,
+) -> Result<BTreeMap<String, BTreeSet<String>>, ProjectError> {
+    let store = required(project)?;
+    let snapshot = store.read_snapshot()?;
+    snapshot.atom_concept_links(run_id)
+}
+
+fn append_precise_details(
+    text: &mut String,
+    atom: &Value,
+    evidence_by_id: &BTreeMap<String, Value>,
+) -> Result<(), ProjectError> {
+    let measurement = &atom["measurement"];
+    if !measurement.is_null() {
+        let unit = measurement["unit"].as_str().unwrap_or("");
+        let description = match measurement["value_status"].as_str() {
+            Some("known") => format!(
+                "数值：{} {}。",
+                precise_literal(
+                    measurement["value"]
+                        .as_str()
+                        .ok_or_else(|| error("COMPILE_EXPORT", "已知数值缺少值。"))?
+                ),
+                precise_literal(unit)
+            ),
+            Some("unknown") => format!(
+                "数值：未知；单位：{}。",
+                if unit.is_empty() {
+                    "未知".to_string()
+                } else {
+                    precise_literal(unit)
+                }
+            ),
+            Some("not_applicable") => "数值：不适用。".to_string(),
+            _ => return Err(error("COMPILE_EXPORT", "数值状态不可读。")),
+        };
+        let _ = writeln!(text, "{description}\n");
+        let conditions = measurement["conditions"]
+            .as_array()
+            .ok_or_else(|| error("COMPILE_EXPORT", "测量条件不可读。"))?;
+        if !conditions.is_empty() {
+            let conditions = conditions
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(precise_literal)
+                        .ok_or_else(|| error("COMPILE_EXPORT", "测量条件不是文本。"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let _ = writeln!(text, "测量条件：{}。\n", conditions.join("；"));
+        }
+    }
+    for link in atom["evidence_links"]
+        .as_array()
+        .ok_or_else(|| error("COMPILE_EXPORT", "原子证据关系不可读。"))?
+    {
+        let id = link["evidence_id"]
+            .as_str()
+            .ok_or_else(|| error("COMPILE_EXPORT", "证据身份缺失。"))?;
+        let evidence = evidence_by_id
+            .get(id)
+            .ok_or_else(|| integrity(format!("原子引用未知证据：{id}。")))?;
+        let relation = match link["relation"].as_str() {
+            Some("supports") => "来源支持",
+            Some("qualifies") => "限定依据",
+            Some("refutes") => "反证依据，尚待核对",
+            _ => return Err(error("COMPILE_EXPORT", "证据关系不受支持。")),
+        };
+        let number = evidence["page_number"]
+            .as_u64()
+            .ok_or_else(|| error("COMPILE_EXPORT", "证据物理页缺失。"))?;
+        let quote = evidence["quote"]
+            .as_str()
+            .ok_or_else(|| error("COMPILE_EXPORT", "证据引文缺失。"))?;
+        let _ = writeln!(
+            text,
+            "{relation}（物理页 {number}）：{}\n",
+            precise_literal(quote)
         );
     }
-    manifest
-        .push(json!({"path":"处理范围.md","fingerprint":finish_file(&scope_note, scope_file)?}));
-    let scope_kind = if summary.out_of_scope_pages == 0 {
+    Ok(())
+}
+
+struct RenderedNote {
+    note_id: String,
+    revision: Value,
+    title: String,
+    path: String,
+    body: String,
+    blocks: Vec<Value>,
+}
+
+fn render_notes(
+    concepts: &[Value],
+    atoms: &[Value],
+    evidence_by_id: &BTreeMap<String, Value>,
+    precise: bool,
+) -> Result<Vec<RenderedNote>, ProjectError> {
+    let mut emitted_atoms = BTreeSet::<String>::new();
+    let text_literal = if precise { precise_literal } else { literal };
+    let mut notes = Vec::new();
+    for concept in concepts {
+        let id = concept["concept_id"]
+            .as_str()
+            .ok_or_else(|| error("COMPILE_EXPORT", "概念身份缺失。"))?;
+        if !canonical_uuid(id) {
+            return Err(error("COMPILE_EXPORT", "概念身份不是规范持久UUID。"));
+        }
+        let title = concept["canonical_name"]
+            .as_str()
+            .ok_or_else(|| error("COMPILE_EXPORT", "概念名称缺失。"))?;
+        let path = format!("知识/{id}.md");
+        let mut body = String::new();
+        let _ = writeln!(body, "# {}\n", text_literal(title));
+        let aliases = concept["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(text_literal)
+            .collect::<Vec<_>>();
+        if !aliases.is_empty() {
+            let _ = writeln!(body, "相关称谓：{}。\n", aliases.join("、"));
+        }
+        let mut ordinal = 0u64;
+        let mut blocks = Vec::new();
+        let sections: &[(&str, &str)] = if precise {
+            &[("", "知识与过程")]
+        } else {
+            &[
+                ("definition", "概念与定义"),
+                ("statement", "机制与事实"),
+                ("comparison_value", "条件与数值"),
+            ]
+        };
+        for &(kind, heading) in sections {
+            let mut heading_written = false;
+            for atom in atoms {
+                if (!precise && atom["kind"] != kind)
+                    || !atom["concept_ids"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|c| c == id))
+                {
+                    continue;
+                }
+                let atom_id = atom["atom_id"]
+                    .as_str()
+                    .ok_or_else(|| error("COMPILE_EXPORT", "原子身份缺失。"))?;
+                if atom_id.is_empty()
+                    || atom_id
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+                {
+                    return Err(error("COMPILE_EXPORT", "原子身份不能写入笔记块标记。"));
+                }
+                if !emitted_atoms.insert(atom_id.to_string()) {
+                    continue;
+                }
+                if !heading_written {
+                    let _ = writeln!(body, "## {heading}\n");
+                    heading_written = true;
+                }
+                let _ = writeln!(
+                    body,
+                    "<!-- noetome-block ordinal={ordinal} atom_id={atom_id} -->"
+                );
+                let content = atom["content"]
+                    .as_str()
+                    .ok_or_else(|| error("COMPILE_EXPORT", "原子正文缺失。"))?;
+                let _ = writeln!(body, "{}\n", text_literal(content));
+                let qualifiers = atom["qualifiers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(text_literal)
+                    .collect::<Vec<_>>();
+                if !qualifiers.is_empty() {
+                    let _ = writeln!(body, "适用条件、单位与例外：{}。\n", qualifiers.join("；"));
+                }
+                if precise {
+                    append_precise_details(&mut body, atom, evidence_by_id)?;
+                }
+                blocks.push(json!({"note_id":id,"path":path,"section":heading,"block_ordinal":ordinal,
+                    "atom_id":atom_id,"atom_revision":atom["revision"],"evidence_links":atom["evidence_links"]}));
+                ordinal += 1;
+            }
+        }
+        notes.push(RenderedNote {
+            note_id: id.to_string(),
+            revision: concept["revision"].clone(),
+            title: title.to_string(),
+            path,
+            body,
+            blocks,
+        });
+    }
+    Ok(notes)
+}
+
+fn page_text_slice<'a>(
+    text: &'a str,
+    start: u64,
+    end: u64,
+    label: &str,
+) -> Result<&'a str, ProjectError> {
+    let start = usize::try_from(start).map_err(|_| integrity(format!("{label}起点超出范围。")))?;
+    let end = usize::try_from(end).map_err(|_| integrity(format!("{label}终点超出范围。")))?;
+    if start > end {
+        return Err(integrity(format!("{label}字节范围无效。")));
+    }
+    text.get(start..end)
+        .ok_or_else(|| integrity(format!("{label}不是保存页的UTF8切片。")))
+}
+
+fn page_geometry(page: &Value) -> Result<Value, ProjectError> {
+    let width = page["width_pt"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| integrity("保存页宽度无效。"))?;
+    let height = page["height_pt"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| integrity("保存页高度无效。"))?;
+    if let Some(rotation) = page.get("rotation") {
+        if !rotation.is_null() && !rotation.as_f64().is_some_and(|value| value.is_finite()) {
+            return Err(integrity("保存页旋转字段无效。"));
+        }
+    }
+    if !page["geometry"].is_object() {
+        return Err(integrity("保存页坐标系无效。"));
+    }
+    let _ = (width, height);
+    Ok(
+        json!({"width_pt":page["width_pt"],"height_pt":page["height_pt"],"rotation":page["rotation"],"geometry":page["geometry"]}),
+    )
+}
+
+fn validate_issue_reference(
+    issue: &Value,
+    issue_ids: &BTreeSet<String>,
+) -> Result<(), ProjectError> {
+    if !issue.is_object() {
+        return Err(integrity("页面问题引用不是对象。"));
+    }
+    if let Some(id) = issue.get("issue_id") {
+        let id = id
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| integrity("页面问题引用身份无效。"))?;
+        if !issue_ids.contains(id) {
+            return Err(integrity(format!("页面问题引用未知事项：{id}。")));
+        }
+        return Ok(());
+    }
+    if !issue
+        .get("code")
+        .and_then(Value::as_str)
+        .is_some_and(|code| !code.is_empty())
+    {
+        return Err(integrity("页级问题缺少非空代码。"));
+    }
+    if issue.get("scope").is_some() || issue.get("resolution").is_some() {
+        return Err(integrity("页级问题包含事项表字段。"));
+    }
+    Ok(())
+}
+
+fn validate_compile_issue_reference(
+    issue: &Value,
+    source_id: &str,
+    page_number: u32,
+    page_sha256: Option<&str>,
+) -> Result<(), ProjectError> {
+    let object = issue
+        .as_object()
+        .ok_or_else(|| integrity("页面编译问题不是对象。"))?;
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "code" | "message" | "source_id" | "page_number" | "page_sha256" | "cut_byte"
+        )
+    }) {
+        return Err(integrity("页面编译问题包含未知字段。"));
+    }
+    if issue.get("code").and_then(Value::as_str) != Some(model::FRAGMENT_BOUNDARY_CODE) {
+        return Err(integrity("页面编译问题代码无效。"));
+    }
+    if issue.get("source_id").and_then(Value::as_str) != Some(source_id)
+        || issue.get("page_number").and_then(Value::as_u64) != Some(page_number as u64)
+        || issue.get("page_sha256").and_then(Value::as_str) != page_sha256
+    {
+        return Err(integrity("页面编译问题未绑定当前页面。"));
+    }
+    if !issue
+        .get("cut_byte")
+        .and_then(Value::as_u64)
+        .is_some_and(|cut| cut > 0)
+    {
+        return Err(integrity("页面编译问题切分位置无效。"));
+    }
+    if let Some(message) = issue.get("message") {
+        if !message.is_string() {
+            return Err(integrity("页面编译问题说明不是字符串。"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_scope_note(
+    output: &Path,
+    summary: &RunSummary,
+    declared: &BTreeMap<String, (u64, String)>,
+    page_order: &[(String, u32)],
+    pages: &BTreeMap<(String, u32), PageRow>,
+    issues: &[Value],
+    locations: &BTreeMap<(String, u32), Value>,
+    precise: bool,
+) -> Result<(), ProjectError> {
+    if !declared.contains_key("处理范围.md") {
+        return Err(integrity("导出清单缺少处理范围.md。"));
+    }
+    let path = output.join("处理范围.md");
+    let text = read_text_bounded(&path, MAX_NOTE_BYTES, "处理范围.md")?;
+    let expected = canonical_scope_note(summary, page_order, pages, issues, locations, precise)?;
+    if text != expected {
+        return Err(integrity("处理范围.md正文与运行摘要不一致。"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BundlePhase {
+    PreManifest,
+    Published,
+    Final,
+}
+
+pub(super) fn validate_export_bundle(
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+) -> Result<(), ProjectError> {
+    validate_export_bundle_with_project(None, output, run_id, summary, manifest)
+}
+
+pub(super) fn validate_export_bundle_with_project(
+    project: Option<&Path>,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+) -> Result<(), ProjectError> {
+    let incomplete = path_exists(&output.join(INCOMPLETE_MARKER))?;
+    let complete = path_exists(&output.join(COMPLETE_MANIFEST))?;
+    let phase = match (incomplete, complete) {
+        (true, true) => {
+            return Err(integrity(
+                "导出目录同时存在完整清单与未完成标记，导出束状态不可信。",
+            ));
+        }
+        (true, false) => BundlePhase::PreManifest,
+        (false, true) => BundlePhase::Final,
+        (false, false) => BundlePhase::PreManifest,
+    };
+    let unit_truth = match project {
+        Some(project) => Some(load_unit_truth_from_store(project, run_id)?),
+        None => None,
+    };
+    validate_export_bundle_phase(
+        project,
+        output,
+        run_id,
+        summary,
+        manifest,
+        unit_truth.as_ref(),
+        phase,
+    )
+}
+
+pub(super) fn validate_publish_bundle(
+    project: Option<&Path>,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+) -> Result<(), ProjectError> {
+    validate_publish_bundle_with_truth(project, output, run_id, summary, manifest, None)
+}
+
+pub(super) fn validate_publish_bundle_with_truth(
+    project: Option<&Path>,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+    unit_truth: Option<&UnitTruth>,
+) -> Result<(), ProjectError> {
+    validate_export_bundle_phase(
+        project,
+        output,
+        run_id,
+        summary,
+        manifest,
+        unit_truth,
+        BundlePhase::Published,
+    )
+}
+
+fn validate_export_bundle_phase(
+    project: Option<&Path>,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+    unit_truth: Option<&UnitTruth>,
+    phase: BundlePhase,
+) -> Result<(), ProjectError> {
+    if summary.run_id != run_id {
+        return Err(integrity("导出摘要与运行身份不一致。"));
+    }
+    let declared = declared_files(manifest)?;
+    validate_bundle_controls(output, run_id, phase)?;
+    verify_declared_files(output, &declared)?;
+    let (files, directories) = scan_export_tree(output)?;
+    let mut allowed_files = declared.keys().cloned().collect::<BTreeSet<_>>();
+    if path_exists(&output.join("compile-export.incomplete.json"))? {
+        allowed_files.insert("compile-export.incomplete.json".into());
+    }
+    if path_exists(&output.join("export-manifest.json"))? {
+        allowed_files.insert("export-manifest.json".into());
+    }
+    for file in &files {
+        if !allowed_files.contains(file) {
+            return Err(integrity(format!("导出目录存在未声明文件：{file}。")));
+        }
+    }
+    for path in declared.keys() {
+        if !files.contains(path.as_str()) {
+            return Err(integrity(format!("导出清单声明的文件缺失：{path}。")));
+        }
+    }
+    let mut expected_directories = BTreeSet::new();
+    expected_directories.insert("知识".to_string());
+    expected_directories.insert(".noetome-index".to_string());
+    for path in declared.keys() {
+        let parts = path.split('/').collect::<Vec<_>>();
+        for depth in 1..parts.len() {
+            expected_directories.insert(parts[..depth].join("/"));
+        }
+    }
+    for directory in &directories {
+        if !expected_directories.contains(directory) {
+            return Err(integrity(format!(
+                "导出目录存在未声明子目录：{directory}。"
+            )));
+        }
+    }
+    for directory in &expected_directories {
+        if !directories.contains(directory) {
+            return Err(integrity(format!("导出目录缺少子目录：{directory}。")));
+        }
+    }
+    validate_complete_manifest(output, run_id, manifest, phase != BundlePhase::PreManifest)?;
+    validate_export_indexes(project, output, run_id, summary, &declared, unit_truth)?;
+    verify_declared_files(output, &declared)?;
+    validate_bundle_controls(output, run_id, phase)?;
+    Ok(())
+}
+
+fn declared_files(manifest: &[Value]) -> Result<BTreeMap<String, (u64, String)>, ProjectError> {
+    let mut declared = BTreeMap::new();
+    for entry in manifest {
+        if !entry.is_object() {
+            return Err(integrity("导出清单条目不是对象。"));
+        }
+        let path = entry
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| integrity("导出清单条目缺少路径。"))?;
+        validate_bundle_path(path)?;
+        if matches!(
+            path,
+            INCOMPLETE_MARKER | COMPLETE_MANIFEST | PUBLISHING_MARKER
+        ) {
+            return Err(integrity(format!("导出清单不能声明控制文件：{path}。")));
+        }
+        let fingerprint = entry
+            .get("fingerprint")
+            .ok_or_else(|| integrity(format!("导出清单条目缺少指纹：{path}。")))?;
+        let (bytes, sha256) = manifest_fingerprint(fingerprint, path)?;
+        if declared.insert(path.to_string(), (bytes, sha256)).is_some() {
+            return Err(integrity(format!("导出清单重复声明文件：{path}。")));
+        }
+    }
+    Ok(declared)
+}
+
+fn verify_declared_files(
+    output: &Path,
+    declared: &BTreeMap<String, (u64, String)>,
+) -> Result<(), ProjectError> {
+    for (path, (bytes, expected)) in declared {
+        let absolute = output.join(path);
+        let metadata = fs::symlink_metadata(&absolute)
+            .map_err(|e| integrity(format!("导出清单声明的文件缺失或不可读：{path}（{e}）。")))?;
+        if project::is_link(&metadata) || !metadata.is_file() {
+            return Err(integrity(format!("导出文件不是普通文件：{path}。")));
+        }
+        let actual = fingerprint(&absolute)
+            .map_err(|e| integrity(format!("导出文件读回校验失败：{path}（{e}）。")))?;
+        if actual.get("bytes").and_then(Value::as_u64) != Some(*bytes)
+            || actual.get("sha256").and_then(Value::as_str) != Some(expected.as_str())
+        {
+            return Err(integrity(format!("导出文件指纹与清单不一致：{path}。")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_bundle_controls(
+    output: &Path,
+    run_id: &str,
+    phase: BundlePhase,
+) -> Result<(), ProjectError> {
+    let incomplete = output.join(INCOMPLETE_MARKER);
+    let complete = output.join(COMPLETE_MANIFEST);
+    let publishing = output.join(PUBLISHING_MARKER);
+    let incomplete_exists = path_exists(&incomplete)?;
+    let complete_exists = path_exists(&complete)?;
+    let publishing_exists = path_exists(&publishing)?;
+    for (path, exists) in [
+        (incomplete.as_path(), incomplete_exists),
+        (complete.as_path(), complete_exists),
+        (publishing.as_path(), publishing_exists),
+    ] {
+        if !exists {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(path).map_err(|e| ProjectError::io(path, e))?;
+        if project::is_link(&metadata) || !metadata.is_file() {
+            return Err(integrity(format!(
+                "导出控制文件不是普通文件：{}。",
+                path.display()
+            )));
+        }
+    }
+    if publishing_exists {
+        return Err(integrity("导出目录残留发布中控制文件。"));
+    }
+    if incomplete_exists {
+        validate_incomplete_marker(&incomplete, run_id)?;
+    }
+    match phase {
+        BundlePhase::PreManifest => {
+            if !incomplete_exists {
+                return Err(integrity("未完成导出缺少 incomplete 标记。"));
+            }
+            if complete_exists {
+                return Err(integrity("导出清单已存在，不能按未完成导出校验。"));
+            }
+        }
+        BundlePhase::Published => {
+            if !complete_exists {
+                return Err(integrity("导出清单缺失。"));
+            }
+            if !incomplete_exists {
+                return Err(integrity("发布中的导出缺少未完成标记。"));
+            }
+        }
+        BundlePhase::Final => {
+            if !complete_exists {
+                return Err(integrity("导出清单缺失。"));
+            }
+            if incomplete_exists {
+                return Err(integrity("导出清单存在时不得保留未完成标记。"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn summary_source_map(
+    summary: &RunSummary,
+) -> Result<BTreeMap<String, &model::SourceScope>, ProjectError> {
+    let mut sources = BTreeMap::new();
+    for source in &summary.sources {
+        if sources.insert(source.source_id.clone(), source).is_some() {
+            return Err(integrity(format!(
+                "运行摘要包含重复来源：{}。",
+                source.source_id
+            )));
+        }
+    }
+    Ok(sources)
+}
+
+fn precise_request(summary: &RunSummary) -> bool {
+    matches!(
+        summary.request_strategy_version,
+        model::PRECISE_REQUEST_STRATEGY
+            | model::ANCHOR_REQUEST_STRATEGY
+            | model::COMPACT_REQUEST_STRATEGY
+            | model::SENTENCE_REQUEST_STRATEGY
+            | model::INDEXED_REQUEST_STRATEGY
+    )
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok_and(|parsed| parsed.to_string() == value)
+}
+
+fn valid_marker_atom_id(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+}
+
+fn validate_export_indexes(
+    project: Option<&Path>,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    declared: &BTreeMap<String, (u64, String)>,
+    unit_truth: Option<&UnitTruth>,
+) -> Result<(), ProjectError> {
+    let mut truth = project.map(PageTruthCache::new);
+    let mut page_order = Vec::<(String, u32)>::new();
+    let index = output.join(".noetome-index");
+    let notes = index_rows(&index.join("notes.ndjson"))?;
+    let note_blocks = index_rows(&index.join("note-blocks.ndjson"))?;
+    let concepts = index_rows(&index.join("concepts.ndjson"))?;
+    let atoms = index_rows(&index.join("atoms.ndjson"))?;
+    let evidence = index_rows(&index.join("evidence.ndjson"))?;
+    let issues = index_rows(&index.join("issues.ndjson"))?;
+    let units = index_rows(&index.join("units.ndjson"))?;
+    let pages = index_rows(&index.join("pages.ndjson"))?;
+    if notes.len() as u64 != summary.concepts
+        || concepts.len() as u64 != summary.concepts
+        || atoms.len() as u64 != summary.atoms
+        || evidence.len() as u64 != summary.evidence
+        || units.len() as u64 != summary.units_total
+        || pages.len() as u64 != summary.physical_pages
+    {
+        return Err(integrity("导出索引行数与运行摘要不一致。"));
+    }
+    let sources = summary_source_map(summary)?;
+    let physical_pages = sources.values().try_fold(0u64, |total, source| {
+        total
+            .checked_add(u64::from(source.physical_pages))
+            .ok_or_else(|| integrity("来源物理页计数溢出。"))
+    })?;
+    if physical_pages != summary.physical_pages {
+        return Err(integrity("运行摘要的物理页总数与来源范围不一致。"));
+    }
+    let mut concept_ids = BTreeSet::new();
+    for row in &concepts {
+        let id = field_nonempty_str(row, "concept_id")?;
+        if !canonical_uuid(id) {
+            return Err(integrity(format!("概念身份不是规范UUID：{id}。")));
+        }
+        if !concept_ids.insert(id.to_string()) {
+            return Err(integrity(format!("概念索引重复：{id}。")));
+        }
+    }
+    let mut note_paths = BTreeMap::new();
+    let mut declared_blocks = BTreeMap::new();
+    let mut note_ids = BTreeSet::new();
+    for row in &notes {
+        let id = field_nonempty_str(row, "note_id")?;
+        if !note_ids.insert(id.to_string()) {
+            return Err(integrity(format!("笔记索引重复：{id}。")));
+        }
+        let path = field_nonempty_str(row, "path")?;
+        let expected = format!("知识/{id}.md");
+        if path != expected {
+            return Err(integrity(format!("笔记路径不符合约定：{id}。")));
+        }
+        if !declared.contains_key(path) {
+            return Err(integrity(format!("笔记文件未在清单声明：{path}。")));
+        }
+        declared_blocks.insert(id.to_string(), field_u64(row, "blocks")?);
+        note_paths.insert(id.to_string(), path.to_string());
+    }
+    if note_ids != concept_ids {
+        return Err(integrity("笔记与概念集合不一致。"));
+    }
+    let mut atom_revisions = BTreeMap::new();
+    let mut atom_concepts = BTreeMap::new();
+    let mut atom_links = BTreeMap::<String, Vec<Value>>::new();
+    for row in &atoms {
+        let id = field_nonempty_str(row, "atom_id")?;
+        if !valid_marker_atom_id(id) {
+            return Err(integrity(format!("原子身份不能写入笔记块标记：{id}。")));
+        }
+        let revision = field_u64(row, "revision")?;
+        let concepts = field_array(row, "concept_ids")?;
+        if concepts.is_empty() {
+            return Err(integrity(format!("原子没有概念关联：{id}。")));
+        }
+        let mut associated = BTreeSet::new();
+        for concept in concepts {
+            let concept = concept
+                .as_str()
+                .ok_or_else(|| integrity(format!("原子概念关联不是字符串：{id}。")))?;
+            if !concept_ids.contains(concept) {
+                return Err(integrity(format!("原子引用未知概念：{concept}。")));
+            }
+            associated.insert(concept.to_string());
+        }
+        let links = field_array(row, "evidence_links")?;
+        let mut seen_links = BTreeSet::new();
+        for link in links {
+            if !link.is_object() {
+                return Err(integrity(format!("原子证据链接不是对象：{id}。")));
+            }
+            let relation = link
+                .get("relation")
+                .and_then(Value::as_str)
+                .filter(|relation| matches!(*relation, "supports" | "qualifies" | "refutes"))
+                .ok_or_else(|| integrity(format!("原子证据关系无效：{id}。")))?;
+            let evidence_id = link
+                .get("evidence_id")
+                .and_then(Value::as_str)
+                .filter(|evidence_id| !evidence_id.is_empty())
+                .ok_or_else(|| integrity(format!("原子证据链接缺少身份：{id}。")))?;
+            if !seen_links.insert((evidence_id.to_string(), relation.to_string())) {
+                return Err(integrity(format!("原子证据链接重复：{id}。")));
+            }
+        }
+        if atom_revisions.insert(id.to_string(), revision).is_some() {
+            return Err(integrity(format!("原子索引重复：{id}。")));
+        }
+        atom_concepts.insert(id.to_string(), associated);
+        atom_links.insert(id.to_string(), links.clone());
+    }
+    if let Some(project) = project {
+        let stored = load_atom_concept_truth(project, run_id)?;
+        let mut mismatch = None;
+        for (id, links) in &atom_concepts {
+            if stored.get(id) != Some(links) {
+                mismatch = Some(id.clone());
+                break;
+            }
+        }
+        if mismatch.is_none() {
+            for id in stored.keys() {
+                if !atom_concepts.contains_key(id) {
+                    mismatch = Some(id.clone());
+                    break;
+                }
+            }
+        }
+        if let Some(id) = mismatch {
+            return Err(integrity(format!("原子概念关联与编译库不一致：{id}。")));
+        }
+    }
+    let mut evidence_ids = BTreeSet::new();
+    for row in &evidence {
+        let id = field_nonempty_str(row, "evidence_id")?;
+        if !evidence_ids.insert(id.to_string()) {
+            return Err(integrity(format!("证据索引重复：{id}。")));
+        }
+    }
+    let mut issue_ids = BTreeSet::new();
+    for row in &issues {
+        let id = field_nonempty_str(row, "issue_id")?;
+        if !issue_ids.insert(id.to_string()) {
+            return Err(integrity(format!("待核对事项索引重复：{id}。")));
+        }
+        field_nonempty_str(row, "scope")?;
+        field_nonempty_str(row, "code")?;
+        row.get("detail")
+            .filter(|detail| detail.is_object())
+            .ok_or_else(|| integrity(format!("待核对事项缺少对象详情：{id}。")))?;
+        if row.get("resolution").and_then(Value::as_str).is_none() {
+            return Err(integrity(format!("待核对事项缺少处理状态：{id}。")));
+        }
+    }
+    let mut page_rows = BTreeMap::<(String, u32), PageRow>::new();
+    let mut compile_cuts = BTreeMap::<(String, u32), BTreeSet<u64>>::new();
+    for row in &pages {
+        let source_id = field_nonempty_str(row, "source_id")?;
+        let source = sources
+            .get(source_id)
+            .ok_or_else(|| integrity(format!("页面索引引用未知来源：{source_id}。")))?;
+        let source_sha = field_str(row, "source_sha256")?;
+        if source_sha != source.source_sha256 || !is_sha256(source_sha) {
+            return Err(integrity(format!("页面来源摘要不一致：{source_id}。")));
+        }
+        let page_number = field_u32(row, "page_number")?;
+        if page_number == 0 || page_number > source.physical_pages {
+            return Err(integrity(format!("页面页码超出物理范围：{source_id}。")));
+        }
+        let page_sha = match row.get("page_sha256") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(sha)) if is_sha256(sha) => Some(sha.clone()),
+            Some(_) => return Err(integrity(format!("页面摘要格式无效：{source_id}。"))),
+        };
+        let status = field_nonempty_str(row, "status")?.to_string();
+        if !matches!(
+            status.as_str(),
+            "out_of_scope"
+                | "unprepared"
+                | "pending"
+                | "text_ready"
+                | "ocr_ready"
+                | "needs_ocr"
+                | "needs_review"
+                | "failed"
+        ) {
+            return Err(integrity(format!("页面状态无效：{source_id}。")));
+        }
+        let in_scope = row
+            .get("in_scope")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| integrity(format!("页面缺少范围标记：{source_id}。")))?;
+        let total = field_u64(row, "units_total")?;
+        let confirmed = field_u64(row, "units_confirmed")?;
+        let failed = field_u64(row, "units_failed")?;
+        if confirmed.checked_add(failed).is_none_or(|n| n > total) {
+            return Err(integrity(format!("页面单元计数矛盾：{source_id}。")));
+        }
+        let compile_issues = match row.get("compile_issues") {
+            Some(Value::Array(issues)) => {
+                if issues.iter().any(|issue| !issue.is_object()) {
+                    return Err(integrity(format!("页面编译问题格式无效：{source_id}。")));
+                }
+                issues.clone()
+            }
+            Some(Value::Null) | None => Vec::new(),
+            Some(_) => return Err(integrity(format!("页面编译问题格式无效：{source_id}。"))),
+        };
+        let source_issues = match row.get("source_issues") {
+            Some(Value::Array(issues)) => {
+                if issues.iter().any(|issue| !issue.is_object()) {
+                    return Err(integrity(format!("页面来源问题格式无效：{source_id}。")));
+                }
+                issues.clone()
+            }
+            Some(Value::Null) | None => Vec::new(),
+            Some(_) => return Err(integrity(format!("页面来源问题格式无效：{source_id}。"))),
+        };
+        for issue in &source_issues {
+            validate_issue_reference(issue, &issue_ids)?;
+        }
+        for issue in &compile_issues {
+            validate_compile_issue_reference(issue, source_id, page_number, page_sha.as_deref())?;
+            if !compile_cuts
+                .entry((source_id.to_string(), page_number))
+                .or_default()
+                .insert(issue["cut_byte"].as_u64().unwrap_or(0))
+            {
+                return Err(integrity(format!(
+                    "页面编译问题切分位置重复：{source_id}。"
+                )));
+            }
+        }
+        if let Some(truth) = truth.as_mut() {
+            if let Some(sha) = page_sha.as_deref() {
+                let saved = truth.page(source_id, page_number, sha)?;
+                let expected = saved["issues"]
+                    .as_array()
+                    .ok_or_else(|| integrity("保存页问题清单不可读。"))?;
+                if &source_issues != expected {
+                    return Err(integrity(format!(
+                        "页面来源问题与保存页不一致：{source_id}。"
+                    )));
+                }
+                if !compile_issues.is_empty() {
+                    let text = saved["text"]
+                        .as_str()
+                        .ok_or_else(|| integrity("保存页正文不可读。"))?;
+                    for issue in &compile_issues {
+                        let cut = usize::try_from(issue["cut_byte"].as_u64().unwrap_or(0))
+                            .map_err(|_| integrity("页面编译问题切分位置无效。"))?;
+                        if cut >= text.len() || !text.is_char_boundary(cut) {
+                            return Err(integrity(format!(
+                                "页面编译问题切分位置不是正文内边界：{source_id}。"
+                            )));
+                        }
+                    }
+                }
+            } else if !source_issues.is_empty() {
+                return Err(integrity(format!("页面问题缺少固定页版本：{source_id}。")));
+            }
+        }
+        match (in_scope, page_sha.is_some()) {
+            (false, true) => return Err(integrity(format!("范围外页面含摘要：{source_id}。"))),
+            (false, false) if status != "out_of_scope" => {
+                return Err(integrity(format!("范围外页面状态无效：{source_id}。")));
+            }
+            (true, false) if status != "unprepared" => {
+                return Err(integrity(format!("未准备页面状态无效：{source_id}。")));
+            }
+            (true, true) if matches!(status.as_str(), "out_of_scope" | "unprepared") => {
+                return Err(integrity(format!("已准备页面状态无效：{source_id}。")));
+            }
+            _ => {}
+        }
+        let page_key = (source_id.to_string(), page_number);
+        if page_rows
+            .insert(
+                page_key.clone(),
+                PageRow {
+                    source_sha256: source_sha.to_string(),
+                    page_sha256: page_sha,
+                    in_scope,
+                    status,
+                    units_total: total,
+                    units_confirmed: confirmed,
+                    units_failed: failed,
+                    compile_issues,
+                    source_issues,
+                },
+            )
+            .is_some()
+        {
+            return Err(integrity("页面索引重复。"));
+        }
+        page_order.push(page_key);
+    }
+    let selected_pages = page_rows.values().filter(|row| row.in_scope).count() as u64;
+    let out_of_scope_pages = page_rows.len() as u64 - selected_pages;
+    let prepared_pages = page_rows
+        .values()
+        .filter(|row| row.in_scope && row.page_sha256.is_some())
+        .count() as u64;
+    let failed_pages = page_rows
+        .values()
+        .filter(|row| row.in_scope && (row.status == "failed" || row.units_failed > 0))
+        .count() as u64;
+    let pending_ocr_pages = page_rows
+        .values()
+        .filter(|row| row.in_scope && row.status == "needs_ocr")
+        .count() as u64;
+    let unresolved_prepared_pages = page_rows
+        .values()
+        .filter(|row| {
+            row.in_scope
+                && row.page_sha256.is_some()
+                && (matches!(
+                    row.status.as_str(),
+                    "pending" | "needs_ocr" | "needs_review" | "failed"
+                ) || row.units_failed > 0
+                    || page_pending_units(row) > 0
+                    || !row.compile_issues.is_empty()
+                    || !row.source_issues.is_empty())
+        })
+        .count() as u64;
+    if selected_pages != summary.selected_pages
+        || out_of_scope_pages != summary.out_of_scope_pages
+        || prepared_pages != summary.prepared_pages
+        || prepared_pages > selected_pages
+        || selected_pages - prepared_pages != summary.unprepared_pages
+        || failed_pages != summary.failed_pages
+        || pending_ocr_pages != summary.pending_ocr_pages
+        || selected_pages - prepared_pages + unresolved_prepared_pages != summary.unresolved_pages
+    {
+        return Err(integrity("页面状态汇总与运行摘要不一致。"));
+    }
+    let mut summed_units = 0u64;
+    let mut summed_confirmed = 0u64;
+    let mut summed_failed = 0u64;
+    for row in page_rows.values() {
+        summed_units = summed_units
+            .checked_add(row.units_total)
+            .ok_or_else(|| integrity("页面单元计数溢出。"))?;
+        summed_confirmed = summed_confirmed
+            .checked_add(row.units_confirmed)
+            .ok_or_else(|| integrity("页面确认计数溢出。"))?;
+        summed_failed = summed_failed
+            .checked_add(row.units_failed)
+            .ok_or_else(|| integrity("页面失败计数溢出。"))?;
+    }
+    if summed_units != summary.units_total
+        || summed_confirmed != summary.units_confirmed
+        || summed_failed != summary.units_failed
+    {
+        return Err(integrity("页面汇总计数与运行摘要不一致。"));
+    }
+    let mut unit_ids = BTreeSet::new();
+    let mut unit_rows = BTreeMap::<String, UnitRow>::new();
+    let mut unit_counts = BTreeMap::<(String, u32), (u64, u64, u64)>::new();
+    let mut unit_end_bytes = BTreeMap::<(String, u32), BTreeSet<u64>>::new();
+    for row in &units {
+        let unit_id = field_nonempty_str(row, "unit_id")?;
+        if !unit_ids.insert(unit_id.to_string()) {
+            return Err(integrity(format!("单元索引重复：{unit_id}。")));
+        }
+        let source_id = field_nonempty_str(row, "source_id")?;
+        let source = sources
+            .get(source_id)
+            .ok_or_else(|| integrity(format!("单元引用未知来源：{source_id}。")))?;
+        let page_number = field_u32(row, "page_number")?;
+        if page_number == 0 || page_number > source.physical_pages {
+            return Err(integrity(format!("单元页码超出物理范围：{unit_id}。")));
+        }
+        let key = (source_id.to_string(), page_number);
+        let saved_page = page_rows
+            .get(&key)
+            .ok_or_else(|| integrity(format!("单元引用了不存在的页面：{unit_id}。")))?;
+        let source_sha = field_str(row, "source_sha256")?;
+        if source_sha != source.source_sha256 || !is_sha256(source_sha) {
+            return Err(integrity(format!("单元来源摘要不一致：{unit_id}。")));
+        }
+        let page_sha = field_str(row, "page_sha256")?;
+        if !is_sha256(page_sha) || saved_page.page_sha256.as_deref() != Some(page_sha) {
+            return Err(integrity(format!(
+                "单元页面摘要与页面索引不一致：{unit_id}。"
+            )));
+        }
+        let start = field_u64(row, "start_byte")?;
+        let end = field_u64(row, "end_byte")?;
+        if end < start {
+            return Err(integrity(format!("单元字节范围无效：{unit_id}。")));
+        }
+        let excerpt = field_str(row, "excerpt_sha256")?;
+        if !is_sha256(excerpt) {
+            return Err(integrity(format!("单元摘录摘要无效：{unit_id}。")));
+        }
+        if let Some(truth) = truth.as_mut() {
+            let saved = truth.page(source_id, page_number, page_sha)?;
+            let text = saved["text"]
+                .as_str()
+                .ok_or_else(|| integrity("保存页正文不可读。"))?;
+            let slice = page_text_slice(text, start, end, "单元摘录")?;
+            if sha256(slice.as_bytes()) != excerpt {
+                return Err(integrity(format!(
+                    "单元摘录摘要与保存页原文不一致：{unit_id}。"
+                )));
+            }
+        }
+        for code in field_array(row, "issue_codes")? {
+            if !code.is_string() {
+                return Err(integrity(format!("单元问题代码不是字符串：{unit_id}。")));
+            }
+        }
+        let status = field_nonempty_str(row, "status")?;
+        if let Some(truth) = unit_truth {
+            let saved = truth
+                .get(unit_id)
+                .ok_or_else(|| integrity(format!("单元身份不在编译库中：{unit_id}。")))?;
+            for field in [
+                "unit_id",
+                "source_id",
+                "source_sha256",
+                "page_number",
+                "page_sha256",
+                "start_byte",
+                "end_byte",
+                "excerpt_sha256",
+                "status",
+                "issue_codes",
+            ] {
+                if row.get(field) != saved.get(field) {
+                    return Err(integrity(format!(
+                        "单元索引字段与编译库不一致：{unit_id}（{field}）。"
+                    )));
+                }
+            }
+        }
+        unit_rows.insert(
+            unit_id.to_string(),
+            UnitRow {
+                source_id: source_id.to_string(),
+                source_sha256: source_sha.to_string(),
+                page_number,
+                page_sha256: page_sha.to_string(),
+                start_byte: start,
+                end_byte: end,
+            },
+        );
+        unit_end_bytes.entry(key.clone()).or_default().insert(end);
+        let counts = unit_counts.entry(key).or_insert((0, 0, 0));
+        counts.0 = counts
+            .0
+            .checked_add(1)
+            .ok_or_else(|| integrity("单元计数溢出。"))?;
+        match status {
+            "confirmed" => {
+                counts.1 = counts
+                    .1
+                    .checked_add(1)
+                    .ok_or_else(|| integrity("单元确认计数溢出。"))?;
+            }
+            "failed" => {
+                counts.2 = counts
+                    .2
+                    .checked_add(1)
+                    .ok_or_else(|| integrity("单元失败计数溢出。"))?;
+            }
+            "pending" => {}
+            _ => return Err(integrity(format!("单元状态无效：{unit_id}。"))),
+        }
+    }
+    if let Some(truth) = unit_truth {
+        if truth.len() != unit_rows.len()
+            || truth.keys().any(|unit_id| !unit_rows.contains_key(unit_id))
+        {
+            return Err(integrity("单元索引集合与编译库不一致。"));
+        }
+    }
+    for (key, cuts) in &compile_cuts {
+        let ends = unit_end_bytes
+            .get(key)
+            .ok_or_else(|| integrity("页面编译问题没有对应的拆分单元。"))?;
+        for cut in cuts {
+            if !ends.contains(cut) {
+                return Err(integrity("页面编译问题切分位置不在单元边界。"));
+            }
+        }
+    }
+    for (key, page) in &page_rows {
+        let actual = unit_counts.get(key).copied().unwrap_or((0, 0, 0));
+        if actual != (page.units_total, page.units_confirmed, page.units_failed) {
+            return Err(integrity(format!(
+                "页面单元计数与单元索引不一致：{} 第{}页。",
+                key.0, key.1
+            )));
+        }
+    }
+    let mut summed_unit_actual = 0u64;
+    let mut summed_confirmed_actual = 0u64;
+    let mut summed_failed_actual = 0u64;
+    for (total, confirmed, failed) in unit_counts.values() {
+        summed_unit_actual = summed_unit_actual
+            .checked_add(*total)
+            .ok_or_else(|| integrity("单元实际计数溢出。"))?;
+        summed_confirmed_actual = summed_confirmed_actual
+            .checked_add(*confirmed)
+            .ok_or_else(|| integrity("单元实际确认计数溢出。"))?;
+        summed_failed_actual = summed_failed_actual
+            .checked_add(*failed)
+            .ok_or_else(|| integrity("单元实际失败计数溢出。"))?;
+    }
+    if summed_unit_actual != summary.units_total
+        || summed_confirmed_actual != summary.units_confirmed
+        || summed_failed_actual != summary.units_failed
+    {
+        return Err(integrity("单元实际计数与运行摘要不一致。"));
+    }
+    for (atom_id, links) in &atom_links {
+        let mut supports = 0u64;
+        for link in links {
+            let evidence_id = link
+                .get("evidence_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| integrity(format!("原子证据链接缺少身份：{atom_id}。")))?;
+            if !evidence_ids.contains(evidence_id) {
+                return Err(integrity(format!(
+                    "原子引用未知证据：{atom_id} 引用 {evidence_id}。"
+                )));
+            }
+            if link.get("relation").and_then(Value::as_str) == Some("supports") {
+                supports = supports
+                    .checked_add(1)
+                    .ok_or_else(|| integrity("原子支持证据计数溢出。"))?;
+            }
+        }
+        if supports == 0 {
+            return Err(integrity(format!("原子缺少支持证据：{atom_id}。")));
+        }
+    }
+    for row in &evidence {
+        let id = field_nonempty_str(row, "evidence_id")?;
+        if field_u64(row, "schema_version")? != 1 {
+            return Err(integrity(format!("证据模式版本无效：{id}。")));
+        }
+        let source_id = field_nonempty_str(row, "source_id")?;
+        let source = sources
+            .get(source_id)
+            .ok_or_else(|| integrity(format!("证据引用未知来源：{id}。")))?;
+        let source_sha = field_str(row, "source_sha256")?;
+        if source_sha != source.source_sha256 || !is_sha256(source_sha) {
+            return Err(integrity(format!("证据来源摘要不一致：{id}。")));
+        }
+        let page_number = field_u32(row, "page_number")?;
+        if page_number == 0 || page_number > source.physical_pages {
+            return Err(integrity(format!("证据页码超出物理范围：{id}。")));
+        }
+        let page = page_rows
+            .get(&(source_id.to_string(), page_number))
+            .ok_or_else(|| integrity(format!("证据引用不存在的页面：{id}。")))?;
+        let page_sha = field_str(row, "page_sha256")?;
+        if !is_sha256(page_sha) || page.page_sha256.as_deref() != Some(page_sha) {
+            return Err(integrity(format!("证据页面摘要与页面索引不一致：{id}。")));
+        }
+        let unit_id = field_nonempty_str(row, "unit_id")?;
+        let unit = unit_rows
+            .get(unit_id)
+            .ok_or_else(|| integrity(format!("证据引用未知单元：{unit_id}。")))?;
+        if unit.source_id != source_id
+            || unit.source_sha256 != source_sha
+            || unit.page_number != page_number
+            || unit.page_sha256 != page_sha
+        {
+            return Err(integrity(format!("证据来源页与单元索引不一致：{id}。")));
+        }
+        let start = field_u64(row, "start_byte")?;
+        let end = field_u64(row, "end_byte")?;
+        if start >= end {
+            return Err(integrity(format!("证据字节范围无效：{id}。")));
+        }
+        if start < unit.start_byte || end > unit.end_byte {
+            return Err(integrity(format!("证据字节范围超出单元：{id}。")));
+        }
+        let quote = field_str(row, "quote")?;
+        if quote.is_empty() {
+            return Err(integrity(format!("证据引文为空：{id}。")));
+        }
+        let quote_bytes = quote.as_bytes();
+        if quote_bytes.len() as u64 != end - start {
+            return Err(integrity(format!(
+                "证据引文字节长度与偏移不一致：{id}（策略版本 {}）。",
+                summary.request_strategy_version
+            )));
+        }
+        let excerpt = field_str(row, "excerpt_sha256")?;
+        if !is_sha256(excerpt) || sha256(quote_bytes) != excerpt {
+            return Err(integrity(format!("证据引文摘要不一致：{id}。")));
+        }
+        if let Some(truth) = truth.as_mut() {
+            let saved = truth.page(source_id, page_number, page_sha)?;
+            let text = saved["text"]
+                .as_str()
+                .ok_or_else(|| integrity("保存页正文不可读。"))?;
+            let slice = page_text_slice(text, start, end, "证据引文")?;
+            if slice.as_bytes() != quote_bytes {
+                return Err(integrity(format!("证据引文与保存页原文不一致：{id}。")));
+            }
+        }
+    }
+    let mut blocks_by_note = BTreeMap::<String, Vec<(u64, String)>>::new();
+    let mut atom_block_counts = BTreeMap::<String, u64>::new();
+    for row in &note_blocks {
+        let note_id = field_nonempty_str(row, "note_id")?;
+        let note_path = note_paths
+            .get(note_id)
+            .ok_or_else(|| integrity(format!("笔记块引用未知笔记：{note_id}。")))?;
+        if field_str(row, "path")? != note_path {
+            return Err(integrity(format!("笔记块路径不一致：{note_id}。")));
+        }
+        let atom_id = field_nonempty_str(row, "atom_id")?;
+        if !valid_marker_atom_id(atom_id) {
+            return Err(integrity(format!("笔记块原子身份无效：{atom_id}。")));
+        }
+        let revision = atom_revisions
+            .get(atom_id)
+            .ok_or_else(|| integrity(format!("笔记块引用未知原子：{atom_id}。")))?;
+        if field_u64(row, "atom_revision")? != *revision {
+            return Err(integrity(format!("笔记块原子修订号不一致：{atom_id}。")));
+        }
+        if !atom_concepts
+            .get(atom_id)
+            .is_some_and(|concepts| concepts.contains(note_id))
+        {
+            return Err(integrity(format!(
+                "笔记块所属笔记不在原子的概念关联中：{atom_id}。"
+            )));
+        }
+        let links = field_array(row, "evidence_links")?;
+        if !atom_links
+            .get(atom_id)
+            .is_some_and(|atom_links| atom_links == links)
+        {
+            return Err(integrity(format!(
+                "笔记块证据链接与原子证据链接不一致：{atom_id}。"
+            )));
+        }
+        let ordinal = field_u64(row, "block_ordinal")?;
+        blocks_by_note
+            .entry(note_id.to_string())
+            .or_default()
+            .push((ordinal, atom_id.to_string()));
+        *atom_block_counts.entry(atom_id.to_string()).or_insert(0) += 1;
+    }
+    for (note_id, expected_blocks) in &declared_blocks {
+        if blocks_by_note
+            .get(note_id)
+            .map_or(0, |blocks| blocks.len() as u64)
+            != *expected_blocks
+        {
+            return Err(integrity(format!("笔记块数与笔记索引不一致：{note_id}。")));
+        }
+        let blocks = blocks_by_note.get(note_id);
+        for ordinal in 0..*expected_blocks {
+            if !blocks.is_some_and(|blocks| blocks.iter().any(|(value, _)| *value == ordinal)) {
+                return Err(integrity(format!("笔记块序号不连续：{note_id}。")));
+            }
+        }
+        if blocks.is_some_and(|blocks| {
+            blocks
+                .iter()
+                .map(|(ordinal, _)| *ordinal)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != blocks.len()
+        }) {
+            return Err(integrity(format!("笔记块序号重复：{note_id}。")));
+        }
+    }
+    if atom_block_counts.len() != atom_revisions.len()
+        || atom_block_counts.values().any(|count| *count != 1)
+    {
+        return Err(integrity("原子与笔记块不是一一对应。"));
+    }
+    validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
+    validate_source_index(output, run_id, summary)?;
+    validate_overview_links(output, declared, &note_paths)?;
+    let expected_paths = canonical_expected_paths(&concept_ids, precise_request(summary));
+    let actual_paths = declared.keys().cloned().collect::<BTreeSet<_>>();
+    if actual_paths != expected_paths {
+        let missing = expected_paths
+            .difference(&actual_paths)
+            .cloned()
+            .collect::<Vec<_>>();
+        let extra = actual_paths
+            .difference(&expected_paths)
+            .cloned()
+            .collect::<Vec<_>>();
+        return Err(integrity(format!(
+            "导出清单文件集合不是完整束：缺少 [{}]；多出 [{}]。",
+            missing.join("、"),
+            extra.join("、")
+        )));
+    }
+    let precise = precise_request(summary);
+    let locations = validate_source_locations(
+        truth.as_mut(),
+        output,
+        &index,
+        declared,
+        &page_rows,
+        summary,
+        precise,
+        &issue_ids,
+    )?;
+    validate_scope_note(
+        output,
+        summary,
+        declared,
+        &page_order,
+        &page_rows,
+        &issues,
+        &locations,
+        precise,
+    )?;
+    validate_scope_report(output, run_id, summary, declared, &expected_paths)?;
+    Ok(())
+}
+
+fn validate_note_body_markers(
+    output: &Path,
+    note_paths: &BTreeMap<String, String>,
+    blocks_by_note: &BTreeMap<String, Vec<(u64, String)>>,
+) -> Result<(), ProjectError> {
+    for (note_id, path) in note_paths {
+        let absolute = output.join(path);
+        let text = read_text_bounded(&absolute, MAX_NOTE_BYTES, "笔记正文")?;
+        let mut markers = Vec::new();
+        for raw in text.lines() {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if !line.starts_with("<!-- noetome-block") {
+                continue;
+            }
+            let rest = line
+                .strip_prefix("<!-- noetome-block ")
+                .and_then(|rest| rest.strip_suffix(" -->"))
+                .ok_or_else(|| integrity(format!("笔记块标记格式无效：{note_id}。")))?;
+            let mut parts = rest.split(' ');
+            let ordinal = parts
+                .next()
+                .and_then(|part| part.strip_prefix("ordinal="))
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| integrity(format!("笔记块标记缺少序号：{note_id}。")))?;
+            let atom_id = parts
+                .next()
+                .and_then(|part| part.strip_prefix("atom_id="))
+                .filter(|value| valid_marker_atom_id(value))
+                .ok_or_else(|| integrity(format!("笔记块标记缺少原子身份：{note_id}。")))?;
+            if parts.next().is_some() {
+                return Err(integrity(format!("笔记块标记包含多余字段：{note_id}。")));
+            }
+            markers.push((ordinal, atom_id.to_string()));
+        }
+        if markers != blocks_by_note.get(note_id).cloned().unwrap_or_default() {
+            return Err(integrity(format!(
+                "笔记正文块标记与索引不一致：{note_id}。"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn integrity(message: impl Into<String>) -> ProjectError {
+    error("COMPILE_EXPORT_INTEGRITY", message)
+}
+
+fn validate_bundle_path(path: &str) -> Result<(), ProjectError> {
+    if path.is_empty()
+        || path.contains('\\')
+        || path.contains('\0')
+        || Path::new(path).is_absolute()
+        || path.split('/').any(str::is_empty)
+    {
+        return Err(integrity(format!("导出清单路径无效：{path}。")));
+    }
+    let mut components = 0usize;
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(name) if !name.is_empty() => components += 1,
+            _ => return Err(integrity(format!("导出清单路径无效：{path}。"))),
+        }
+    }
+    if components == 0 || path.split('/').count() != components {
+        return Err(integrity(format!("导出清单路径无效：{path}。")));
+    }
+    Ok(())
+}
+
+fn manifest_fingerprint(value: &Value, path: &str) -> Result<(u64, String), ProjectError> {
+    let bytes = value
+        .get("bytes")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| integrity(format!("导出指纹缺少字节数：{path}。")))?;
+    let sha256 = value
+        .get("sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| integrity(format!("导出指纹缺少SHA-256：{path}。")))?;
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(integrity(format!("导出指纹格式无效：{path}。")));
+    }
+    Ok((bytes, sha256.to_ascii_lowercase()))
+}
+
+fn scan_export_tree(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>), ProjectError> {
+    let root_meta = fs::symlink_metadata(root).map_err(|e| ProjectError::io(root, e))?;
+    if project::is_link(&root_meta) || !root_meta.is_dir() {
+        return Err(integrity("导出根不是普通目录。"));
+    }
+    let mut files = BTreeSet::new();
+    let mut directories = BTreeSet::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let entries = fs::read_dir(&directory).map_err(|e| ProjectError::io(&directory, e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| ProjectError::io(&directory, e))?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path).map_err(|e| ProjectError::io(&path, e))?;
+            let relative = relative_path(&path, root)?;
+            if project::is_link(&metadata) {
+                return Err(integrity(format!("导出目录含符号链接：{relative}。")));
+            }
+            if metadata.is_dir() {
+                directories.insert(relative);
+                pending.push(path);
+            } else if metadata.is_file() {
+                files.insert(relative);
+            } else {
+                return Err(integrity(format!("导出目录含非普通文件：{relative}。")));
+            }
+        }
+    }
+    Ok((files, directories))
+}
+
+const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INDEX_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INDEX_ROWS: usize = 1_000_000;
+
+fn index_rows(path: &Path) -> Result<Vec<Value>, ProjectError> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| ProjectError::io(path, e))?;
+    if project::is_link(&metadata) || !metadata.is_file() || metadata.len() > MAX_INDEX_BYTES {
+        return Err(integrity(format!(
+            "导出索引缺失或超过大小上限：{}。",
+            path.display()
+        )));
+    }
+    let bytes = fs::read(path).map_err(|e| ProjectError::io(path, e))?;
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        return Err(integrity(format!(
+            "导出索引在读取时超过大小上限：{}。",
+            path.display()
+        )));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| integrity(format!("导出索引不是UTF-8：{}。", path.display())))?;
+    let mut rows = Vec::new();
+    for (number, raw) in text.lines().enumerate() {
+        if raw.is_empty() {
+            return Err(integrity(format!(
+                "导出索引存在空行：{} 第{}行。",
+                path.display(),
+                number + 1
+            )));
+        }
+        if raw.len() > MAX_INDEX_LINE_BYTES {
+            return Err(integrity(format!(
+                "导出索引行超过大小上限：{} 第{}行。",
+                path.display(),
+                number + 1
+            )));
+        }
+        if rows.len() >= MAX_INDEX_ROWS {
+            return Err(integrity(format!(
+                "导出索引行数超过上限：{}。",
+                path.display()
+            )));
+        }
+        let label = format!("导出索引 {} 第{}行", path.display(), number + 1);
+        let value = strict_json(raw.as_bytes(), &label)?;
+        if !value.is_object() {
+            return Err(integrity(format!(
+                "导出索引行不是对象：{} 第{}行。",
+                path.display(),
+                number + 1
+            )));
+        }
+        rows.push(value);
+    }
+    Ok(rows)
+}
+
+fn field_str<'a>(row: &'a Value, key: &str) -> Result<&'a str, ProjectError> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| integrity(format!("导出索引缺少字段：{key}。")))
+}
+
+fn field_nonempty_str<'a>(row: &'a Value, key: &str) -> Result<&'a str, ProjectError> {
+    let value = field_str(row, key)?;
+    if value.is_empty() {
+        return Err(integrity(format!("导出索引字段为空：{key}。")));
+    }
+    Ok(value)
+}
+
+fn field_array<'a>(row: &'a Value, key: &str) -> Result<&'a Vec<Value>, ProjectError> {
+    row.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| integrity(format!("导出索引字段不是数组：{key}。")))
+}
+
+fn field_u32(row: &Value, key: &str) -> Result<u32, ProjectError> {
+    u32::try_from(field_u64(row, key)?)
+        .map_err(|_| integrity(format!("导出索引字段超出32位范围：{key}。")))
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn field_u64(row: &Value, key: &str) -> Result<u64, ProjectError> {
+    row.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| integrity(format!("导出索引字段不是非负整数：{key}。")))
+}
+
+fn validate_complete_manifest(
+    output: &Path,
+    run_id: &str,
+    manifest: &[Value],
+    required: bool,
+) -> Result<(), ProjectError> {
+    let path = output.join("export-manifest.json");
+    if !path_exists(&path)? {
+        if required {
+            return Err(integrity("导出清单缺失。"));
+        }
+        return Ok(());
+    }
+    let raw = read_bounded(&path, MAX_CONTROL_BYTES, "导出清单")?;
+    let value = strict_json(&raw, "导出清单")?;
+    if !value.is_object()
+        || value.get("schema_version").and_then(Value::as_u64) != Some(1)
+        || value.get("run_id").and_then(Value::as_str) != Some(run_id)
+        || value.get("status").and_then(Value::as_str) != Some("complete")
+        || value.get("self_included").and_then(Value::as_bool) != Some(false)
+    {
+        return Err(integrity("导出清单控制字段无效。"));
+    }
+    let files = value
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| integrity("导出清单缺少文件列表。"))?;
+    if files.as_slice() != manifest {
+        return Err(integrity("导出清单文件列表与传递的声明不一致。"));
+    }
+    Ok(())
+}
+
+fn validate_source_index(
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+) -> Result<(), ProjectError> {
+    let path = output.join("source-index.json");
+    let raw = read_bounded(&path, MAX_CONTROL_BYTES, "来源索引")?;
+    let value = strict_json(&raw, "来源索引")?;
+    if value.get("schema_version").and_then(Value::as_u64) != Some(1)
+        || value.get("run_id").and_then(Value::as_str) != Some(run_id)
+        || value.get("mapping_directory").and_then(Value::as_str) != Some(".noetome-index")
+        || value.get("originals_included").and_then(Value::as_bool) != Some(false)
+    {
+        return Err(integrity("来源索引控制字段无效。"));
+    }
+    let sources = serde_json::to_value(&summary.sources)
+        .map_err(|_| error("COMPILE_ENCODING", "来源范围编码失败。"))?;
+    if value.get("sources") != Some(&sources) {
+        return Err(integrity("来源索引与运行摘要不一致。"));
+    }
+    Ok(())
+}
+
+fn validate_overview_links(
+    output: &Path,
+    declared: &BTreeMap<String, (u64, String)>,
+    note_paths: &BTreeMap<String, String>,
+) -> Result<(), ProjectError> {
+    let path = output.join("学习笔记.md");
+    let overview = read_text_bounded(&path, MAX_NOTE_BYTES, "学习笔记")?;
+    for note_path in note_paths.values() {
+        let needle = format!("]({note_path})");
+        if overview.matches(&needle).count() != 1 {
+            return Err(integrity(format!("学习笔记链接缺失或重复：{note_path}。")));
+        }
+    }
+    let mut rest = overview.as_str();
+    while let Some(start) = rest.find("](知识/") {
+        let after = &rest[start + 2..];
+        let end = after
+            .find(')')
+            .ok_or_else(|| integrity("学习笔记链接缺少右括号。"))?;
+        let target = &after[..end];
+        if !declared.contains_key(target) {
+            return Err(integrity(format!("学习笔记链接指向未声明文件：{target}。")));
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(())
+}
+
+fn validate_scope_report(
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    declared: &BTreeMap<String, (u64, String)>,
+    expected_paths: &BTreeSet<String>,
+) -> Result<(), ProjectError> {
+    let path = output.join("处理范围.json");
+    let raw = read_bounded(&path, MAX_CONTROL_BYTES, "处理范围报告")?;
+    let value = strict_json(&raw, "处理范围报告")?;
+    let expected_scope = if summary.out_of_scope_pages == 0 {
         "all_physical_pages"
     } else {
         "selected_physical_page_ranges"
     };
-    let report = json!({"schema_version":1,"run_id":run_id,"scope":scope_kind,"scope_schema_version":1,"summary":summary,
-        "knowledge_status":summary.knowledge_status,"scientific_quality":summary.scientific_quality,"raw_pdf_included":false,
-        "notes_style":"detailed_supported_candidates","manifest":"export-manifest.json","files":manifest});
-    let scope_json = output.join("处理范围.json");
-    save_artifact(&scope_json, &serde_json::to_vec_pretty(&report).unwrap())?;
-    manifest.push(json!({"path":"处理范围.json","fingerprint":fingerprint(&scope_json)?}));
-    save_artifact(
-        &output.join("export-manifest.json"),
-        &serde_json::to_vec_pretty(&json!({"schema_version":1,"run_id":run_id,"files":manifest,
-        "self_included":false,"status":"complete"}))
-        .unwrap(),
+    if !value.is_object()
+        || value.get("schema_version").and_then(Value::as_u64) != Some(1)
+        || value.get("run_id").and_then(Value::as_str) != Some(run_id)
+        || value.get("scope").and_then(Value::as_str) != Some(expected_scope)
+        || value.get("scope_schema_version").and_then(Value::as_u64) != Some(1)
+        || value.get("raw_pdf_included").and_then(Value::as_bool) != Some(false)
+        || value.get("notes_style").and_then(Value::as_str) != Some("detailed_supported_candidates")
+        || value.get("manifest").and_then(Value::as_str) != Some("export-manifest.json")
+    {
+        return Err(integrity("处理范围报告控制字段无效。"));
+    }
+    let expected_summary = serde_json::to_value(summary)
+        .map_err(|_| error("COMPILE_ENCODING", "运行摘要编码失败。"))?;
+    if value.get("summary") != Some(&expected_summary)
+        || value.get("knowledge_status") != expected_summary.get("knowledge_status")
+        || value.get("scientific_quality") != expected_summary.get("scientific_quality")
+    {
+        return Err(integrity("处理范围报告的摘要与当前运行不一致。"));
+    }
+    let files = value
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| integrity("处理范围报告缺少文件列表。"))?;
+    let mut report_paths = BTreeSet::new();
+    for entry in files {
+        if !entry.is_object() {
+            return Err(integrity("处理范围报告文件条目不是对象。"));
+        }
+        let file_path = field_nonempty_str(entry, "path")?;
+        if file_path == "处理范围.json" || file_path == "export-manifest.json" {
+            return Err(integrity("处理范围报告不能声明自身或导出清单。"));
+        }
+        validate_bundle_path(file_path)?;
+        if !report_paths.insert(file_path.to_string()) {
+            return Err(integrity(format!(
+                "处理范围报告重复声明文件：{file_path}。"
+            )));
+        }
+        let fingerprint = entry
+            .get("fingerprint")
+            .ok_or_else(|| integrity("处理范围报告条目缺少指纹。"))?;
+        let (bytes, sha256) = manifest_fingerprint(fingerprint, file_path)?;
+        match declared.get(file_path) {
+            Some((declared_bytes, declared_sha256))
+                if *declared_bytes == bytes && declared_sha256 == &sha256 => {}
+            _ => {
+                return Err(integrity(format!(
+                    "处理范围报告引用了未声明或不一致的文件：{file_path}。"
+                )));
+            }
+        }
+    }
+    let expected_report_paths = expected_paths
+        .iter()
+        .filter(|path| path.as_str() != "处理范围.json")
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if report_paths != expected_report_paths {
+        return Err(integrity("处理范围报告的文件集合与完整束不一致。"));
+    }
+    Ok(())
+}
+
+fn validate_source_locations(
+    mut truth: Option<&mut PageTruthCache>,
+    output: &Path,
+    index: &Path,
+    declared: &BTreeMap<String, (u64, String)>,
+    pages: &BTreeMap<(String, u32), PageRow>,
+    summary: &RunSummary,
+    precise: bool,
+    issue_ids: &BTreeSet<String>,
+) -> Result<BTreeMap<(String, u32), Value>, ProjectError> {
+    let path = index.join("source-locations.ndjson");
+    let expected = pages
+        .iter()
+        .filter(|(_, page)| page_needs_location(page))
+        .map(|(key, _)| key.clone())
+        .collect::<BTreeSet<_>>();
+    if !path_exists(&path)? {
+        if precise {
+            return Err(integrity("精确导出缺少来源定位索引。"));
+        }
+        return Ok(BTreeMap::new());
+    }
+    if !precise {
+        return Err(integrity("非精确导出不应包含来源定位索引。"));
+    }
+    let relative = relative_path(&path, output)?;
+    if !declared.contains_key(relative.as_str()) {
+        return Err(integrity("来源定位索引未在清单声明。"));
+    }
+    let sources = summary_source_map(summary)?;
+    let mut seen = BTreeSet::<(String, u32)>::new();
+    let mut locations = BTreeMap::<(String, u32), Value>::new();
+    let mut all_region_ids = BTreeSet::<String>::new();
+    for row in index_rows(&path)? {
+        if field_u64(&row, "schema_version")? != 1 {
+            return Err(integrity("来源定位索引版本无效。"));
+        }
+        if field_str(&row, "run_id")? != summary.run_id {
+            return Err(integrity("来源定位索引运行身份不一致。"));
+        }
+        let note_path = field_nonempty_str(&row, "note_path")?;
+        if note_path != "处理范围.md" || !declared.contains_key(note_path) {
+            return Err(integrity(format!(
+                "来源定位索引引用未声明或错误的笔记：{note_path}。"
+            )));
+        }
+        let source_id = field_nonempty_str(&row, "source_id")?;
+        let source = sources
+            .get(source_id)
+            .ok_or_else(|| integrity(format!("来源定位索引引用未知来源：{source_id}。")))?;
+        let page_number = u32::try_from(field_u64(&row, "page_number")?)
+            .map_err(|_| integrity("来源定位页码超出范围。"))?;
+        if page_number == 0 || page_number > source.physical_pages {
+            return Err(integrity("来源定位页码超出物理范围。"));
+        }
+        let key = (source_id.to_string(), page_number);
+        let page = pages
+            .get(&key)
+            .ok_or_else(|| integrity("来源定位索引引用不存在的页面。"))?;
+        if !seen.insert(key.clone()) {
+            return Err(integrity("来源定位索引页面重复。"));
+        }
+        if !page_needs_location(page) {
+            return Err(integrity("来源定位索引包含无需定位的页面。"));
+        }
+        let source_sha = field_str(&row, "source_sha256")?;
+        if source_sha != source.source_sha256
+            || source_sha != page.source_sha256
+            || !is_sha256(source_sha)
+        {
+            return Err(integrity("来源定位索引来源摘要不一致。"));
+        }
+        let page_sha = field_str(&row, "page_sha256")?;
+        if !is_sha256(page_sha) || page.page_sha256.as_deref() != Some(page_sha) {
+            return Err(integrity("来源定位索引页面摘要与页面索引不一致。"));
+        }
+        let status = field_nonempty_str(&row, "status")?;
+        if status != page.status {
+            return Err(integrity("来源定位索引页面状态与页面索引不一致。"));
+        }
+        let units_failed = field_u64(&row, "units_failed")?;
+        let units_pending = field_u64(&row, "units_pending")?;
+        if units_failed != page.units_failed || units_pending != page_pending_units(page) {
+            return Err(integrity("来源定位索引页面计数与页面索引不一致。"));
+        }
+        let location_compile = match row.get("compile_issues") {
+            Some(Value::Array(issues)) => issues.clone(),
+            Some(Value::Null) | None => Vec::new(),
+            Some(_) => return Err(integrity("来源定位索引编译问题不是数组。")),
+        };
+        if location_compile != page.compile_issues {
+            return Err(integrity("来源定位索引编译问题与页面索引不一致。"));
+        }
+        let location_source_issues = field_array(&row, "source_issues")?;
+        if location_source_issues != &page.source_issues {
+            return Err(integrity("来源定位索引来源问题与页面索引不一致。"));
+        }
+        for issue in location_source_issues {
+            if !issue.is_object() {
+                return Err(integrity("来源定位索引来源问题不是对象。"));
+            }
+            validate_issue_reference(issue, issue_ids)?;
+        }
+        for issue in &location_compile {
+            issue
+                .get("cut_byte")
+                .ok_or_else(|| integrity("来源定位索引编译问题缺少切分位置。"))?;
+            validate_issue_reference(issue, issue_ids)?;
+        }
+        let geometry = row
+            .get("geometry")
+            .and_then(Value::as_object)
+            .ok_or_else(|| integrity("来源定位索引缺少几何信息。"))?;
+        let page_width = geometry
+            .get("width_pt")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or_else(|| integrity("来源定位几何字段无效：width_pt。"))?;
+        let page_height = geometry
+            .get("height_pt")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or_else(|| integrity("来源定位几何字段无效：height_pt。"))?;
+        if let Some(rotation) = geometry.get("rotation") {
+            if !rotation.is_null() && !rotation.as_f64().is_some_and(|value| value.is_finite()) {
+                return Err(integrity("来源定位几何字段无效：rotation。"));
+            }
+        }
+        let nested_geometry = geometry
+            .get("geometry")
+            .and_then(Value::as_object)
+            .ok_or_else(|| integrity("来源定位坐标系无效。"))?;
+        for key in ["width_pt", "height_pt"] {
+            if let Some(value) = nested_geometry.get(key) {
+                if !value
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && value > 0.0)
+                {
+                    return Err(integrity(format!("来源定位坐标系字段无效：{key}。")));
+                }
+            }
+        }
+        let localization = row
+            .get("localization")
+            .and_then(Value::as_str)
+            .ok_or_else(|| integrity("来源定位精度标记无效。"))?;
+        if !matches!(localization, "page_only" | "page_with_candidate_regions") {
+            return Err(integrity("来源定位精度标记无效。"));
+        }
+        if row.get("issue_region_mapping").and_then(Value::as_str) != Some("unresolved") {
+            return Err(integrity("来源定位问题区域映射状态无效。"));
+        }
+        for issue in field_array(&row, "source_issues")? {
+            if !issue.is_object() {
+                return Err(integrity("来源定位索引来源问题不是对象。"));
+            }
+        }
+        if let Some(issues) = row.get("compile_issues") {
+            let issues = issues
+                .as_array()
+                .ok_or_else(|| integrity("来源定位索引编译问题不是数组。"))?;
+            for issue in issues {
+                if !issue.is_object() {
+                    return Err(integrity("来源定位索引编译问题不是对象。"));
+                }
+            }
+        }
+        if let Some(truth) = truth.as_deref_mut() {
+            let saved = truth.page(source_id, page_number, page_sha)?;
+            let expected_geometry = page_geometry(saved)?;
+            if row.get("geometry") != Some(&expected_geometry) {
+                return Err(integrity("来源定位几何信息与保存页不一致。"));
+            }
+            let expected_regions = visible_page_regions(saved, page_sha)?;
+            if field_array(&row, "regions")? != &expected_regions {
+                return Err(integrity("来源定位区域与保存页候选区域不一致。"));
+            }
+            let expected_issues = saved["issues"]
+                .as_array()
+                .ok_or_else(|| integrity("保存页问题清单不可读。"))?;
+            if field_array(&row, "source_issues")? != expected_issues {
+                return Err(integrity("来源定位来源问题与保存页不一致。"));
+            }
+        }
+        let regions = field_array(&row, "regions")?;
+        if regions.is_empty() != (localization == "page_only") {
+            return Err(integrity("来源定位精度标记与区域数量不一致。"));
+        }
+        let mut region_ordinals = BTreeSet::new();
+        let mut region_ids = BTreeSet::new();
+        for region in regions {
+            if !region.is_object() {
+                return Err(integrity("来源定位索引区域不是对象。"));
+            }
+            if !matches!(
+                region.get("kind").and_then(Value::as_str),
+                Some("image" | "vector" | "image_body" | "chart_body" | "table_body" | "equation")
+            ) {
+                return Err(integrity("来源定位索引区域类型无效。"));
+            }
+            let bbox = region
+                .get("bbox")
+                .and_then(Value::as_array)
+                .filter(|bbox| bbox.len() == 4)
+                .ok_or_else(|| integrity("来源定位索引区域坐标无效。"))?;
+            let mut coordinates = [0f64; 4];
+            for (index, value) in bbox.iter().enumerate() {
+                coordinates[index] = value
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| integrity("来源定位索引区域坐标无效。"))?;
+            }
+            let [x0, y0, x1, y1] = coordinates;
+            let is_vector_line = region.get("kind").and_then(Value::as_str) == Some("vector");
+            if x1 < x0 || y1 < y0 || (!is_vector_line && (x1 <= x0 || y1 <= y0)) {
+                return Err(integrity("来源定位索引区域面积必须为正。"));
+            }
+            if x0 < -1.0 || y0 < -1.0 || x1 > page_width + 1.0 || y1 > page_height + 1.0 {
+                return Err(integrity("来源定位索引区域坐标超出页面。"));
+            }
+            let ordinal = field_u64(region, "ordinal")?;
+            if !region_ordinals.insert(ordinal) {
+                return Err(integrity(format!("来源定位索引区域序号重复：{ordinal}。")));
+            }
+            let region_id = field_nonempty_str(region, "region_id")?;
+            if !region_ids.insert(region_id.to_string())
+                || !all_region_ids.insert(region_id.to_string())
+            {
+                return Err(integrity(format!(
+                    "来源定位索引区域标识重复：{region_id}。"
+                )));
+            }
+            if let Some(assets) = region.get("assets") {
+                let assets = assets
+                    .as_array()
+                    .ok_or_else(|| integrity("来源定位索引区域资产不是数组。"))?;
+                if assets.iter().any(|asset| {
+                    !asset.as_object().is_some_and(|value| !value.is_empty())
+                        && !asset.as_str().is_some_and(|value| !value.is_empty())
+                }) {
+                    return Err(integrity("来源定位索引区域资产为空或格式无效。"));
+                }
+            }
+            if let Some(scope) = region.get("bbox_scope") {
+                if !matches!(scope.as_str(), Some("region" | "parent_block")) {
+                    return Err(integrity("来源定位索引区域坐标范围无效。"));
+                }
+            }
+        }
+        locations.insert(key, row);
+    }
+    if seen != expected {
+        let missing = expected.difference(&seen).cloned().collect::<Vec<_>>();
+        let extra = seen.difference(&expected).cloned().collect::<Vec<_>>();
+        return Err(integrity(format!(
+            "来源定位索引覆盖不完整：缺少 [{}]；多出 [{}]。",
+            missing
+                .iter()
+                .map(|(source, page)| format!("{source} 第{page}页"))
+                .collect::<Vec<_>>()
+                .join("、"),
+            extra
+                .iter()
+                .map(|(source, page)| format!("{source} 第{page}页"))
+                .collect::<Vec<_>>()
+                .join("、")
+        )));
+    }
+    Ok(locations)
+}
+
+pub(super) fn finalize_export(
+    project: &Path,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+) -> Result<(), ProjectError> {
+    finalize_export_with_operations(project, output, run_id, summary, manifest, |path, bytes| {
+        publish_complete_manifest(output, path, bytes)
+    })
+}
+
+pub(super) fn finalize_export_with_truth(
+    project: &Path,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+    unit_truth: &UnitTruth,
+) -> Result<(), ProjectError> {
+    finalize_export_operations(
+        project,
+        output,
+        run_id,
+        summary,
+        manifest,
+        Some(unit_truth),
+        |path, bytes| publish_complete_manifest(output, path, bytes),
+    )
+}
+
+pub(super) fn finalize_export_with_operations<Publish>(
+    project: &Path,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+    publish: Publish,
+) -> Result<(), ProjectError>
+where
+    Publish: FnOnce(&Path, &[u8]) -> Result<(), ProjectError>,
+{
+    finalize_export_operations(project, output, run_id, summary, manifest, None, publish)
+}
+
+fn finalize_export_operations<Publish>(
+    project: &Path,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+    unit_truth: Option<&UnitTruth>,
+    publish: Publish,
+) -> Result<(), ProjectError>
+where
+    Publish: FnOnce(&Path, &[u8]) -> Result<(), ProjectError>,
+{
+    match finalize_export_inner(
+        project, output, run_id, summary, manifest, unit_truth, publish,
+    ) {
+        Ok(()) => Ok(()),
+        Err(failure) => match record_export_failure(output, run_id, &failure) {
+            Ok(()) => Err(failure),
+            Err(cleanup) => Err(combined_export_failure(failure, cleanup)),
+        },
+    }
+}
+
+fn finalize_export_inner<Publish>(
+    project: &Path,
+    output: &Path,
+    run_id: &str,
+    summary: &RunSummary,
+    manifest: &[Value],
+    unit_truth: Option<&UnitTruth>,
+    publish: Publish,
+) -> Result<(), ProjectError>
+where
+    Publish: FnOnce(&Path, &[u8]) -> Result<(), ProjectError>,
+{
+    let incomplete = output.join(INCOMPLETE_MARKER);
+    let metadata = fs::symlink_metadata(&incomplete)
+        .map_err(|e| integrity(format!("未完成导出缺少 incomplete 标记（{e}）。")))?;
+    if project::is_link(&metadata) || !metadata.is_file() {
+        return Err(integrity("未完成标记不是普通文件。"));
+    }
+    validate_export_bundle_phase(
+        Some(project),
+        output,
+        run_id,
+        summary,
+        manifest,
+        unit_truth,
+        BundlePhase::PreManifest,
     )?;
-    fs::remove_file(&incomplete).map_err(|e| ProjectError::io(&incomplete, e))?;
-    Ok(report)
+    let path = output.join(COMPLETE_MANIFEST);
+    let bytes = serde_json::to_vec_pretty(&json!({
+        "schema_version":1,
+        "run_id":run_id,
+        "files":manifest,
+        "self_included":false,
+        "status":"complete"
+    }))
+    .map_err(|e| error("COMPILE_ENCODING", format!("导出清单编码失败：{e}。")))?;
+    let expected = sha256(&bytes);
+    let temporary = output.join(format!(".export-manifest.{}.tmp", uuid::Uuid::new_v4()));
+    if path_exists(&temporary)? {
+        return Err(integrity("导出清单临时路径已存在。"));
+    }
+    let mut file = new_file(&temporary)?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| ProjectError::io(&temporary, e))?;
+    let read_back = fingerprint_guard(
+        &temporary,
+        crate::compile_identity::read_after_write(&temporary, file)?,
+    )?;
+    if read_back.get("sha256").and_then(Value::as_str) != Some(expected.as_str())
+        || read_back.get("bytes").and_then(Value::as_u64) != Some(bytes.len() as u64)
+    {
+        let _ = remove_if_exists(&temporary);
+        return Err(integrity("导出清单临时文件读回校验失败。"));
+    }
+    remove_file_exact(&temporary)?;
+    if path_exists(&path)? {
+        let _ = remove_if_exists(&temporary);
+        return Err(integrity("导出清单已存在。"));
+    }
+    publish(&path, &bytes)?;
+    sync_output_directory(output)?;
+    // 发布清单后必须重扫整个暂存束。manifest 自身的写入、目录级并发
+    // 修改或注入的测试 hook 都只能在这里被抓到；此时 incomplete 仍然
+    // 存在，任何失败都会留下 complete+incomplete 而不是 complete-only。
+    validate_publish_bundle_with_truth(
+        Some(project),
+        output,
+        run_id,
+        summary,
+        manifest,
+        unit_truth,
+    )?;
+    Ok(())
+}
+
+fn remove_file_exact(path: &Path) -> Result<(), ProjectError> {
+    fs::remove_file(path).map_err(|e| ProjectError::io(path, e))
+}
+
+fn sync_output_directory(output: &Path) -> Result<(), ProjectError> {
+    #[cfg(unix)]
+    {
+        File::open(output)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| ProjectError::io(output, e))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = output;
+    }
+    Ok(())
+}
+
+fn publish_complete_manifest(output: &Path, path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    let expected = json!({"bytes": bytes.len() as u64, "sha256": sha256(bytes)});
+    let temporary = output.join(format!(".export-manifest.{}.tmp", uuid::Uuid::new_v4()));
+    if path_exists(&temporary)? {
+        return Err(integrity("导出清单临时文件已存在。"));
+    }
+    let publish = (|| -> Result<(), ProjectError> {
+        let mut file = new_file(&temporary)?;
+        file.write_all(bytes)
+            .map_err(|e| ProjectError::io(&temporary, e))?;
+        file.sync_all()
+            .map_err(|e| ProjectError::io(&temporary, e))?;
+        if fingerprint_guard(
+            &temporary,
+            crate::compile_identity::read_after_write(&temporary, file)?,
+        )? != expected
+        {
+            return Err(integrity("导出清单临时文件读回校验失败。"));
+        }
+        if path_exists(path)? {
+            return Err(integrity("导出清单目标已存在。"));
+        }
+        fs::rename(&temporary, path).map_err(|e| ProjectError::io(path, e))?;
+        sync_output_directory(output)?;
+        Ok(())
+    })();
+    if let Err(failure) = publish {
+        return match remove_if_exists(&temporary) {
+            Ok(()) => Err(failure),
+            Err(cleanup) => Err(combined_export_failure(failure, cleanup)),
+        };
+    }
+    Ok(())
+}
+
+pub(super) fn record_export_failure(
+    output: &Path,
+    run_id: &str,
+    failure: &ProjectError,
+) -> Result<(), ProjectError> {
+    let incomplete = output.join(INCOMPLETE_MARKER);
+    let display = failure.to_string();
+    let prefix = format!("{}：", failure.code());
+    let message = display
+        .strip_prefix(&prefix)
+        .unwrap_or(&display)
+        .to_string();
+    let marker = json!({
+        "schema_version": 1,
+        "run_id": run_id,
+        "status": "incomplete",
+        "error_code": failure.code(),
+        "error_message": message,
+    });
+    let mut cleanup_errors = Vec::new();
+    let mut marker_written = false;
+    match serde_json::to_vec_pretty(&marker) {
+        Ok(bytes) => match replace_incomplete_marker(&incomplete, &bytes) {
+            Ok(()) => marker_written = true,
+            Err(cleanup) => cleanup_errors.push(format!("未完成标记写入失败：{cleanup}")),
+        },
+        Err(_) => cleanup_errors.push("未完成标记编码失败。".to_string()),
+    }
+    let manifest = output.join(COMPLETE_MANIFEST);
+    let manifest_exists = match path_exists(&manifest) {
+        Ok(exists) => exists,
+        Err(cleanup) => {
+            cleanup_errors.push(format!("导出清单状态读取失败：{cleanup}"));
+            true
+        }
+    };
+    if manifest_exists {
+        match read_bounded(&manifest, MAX_CONTROL_BYTES, "导出清单") {
+            Ok(raw) => match strict_json(&raw, "导出清单") {
+                Ok(value) if value.get("status").and_then(Value::as_str) == Some("complete") => {
+                    // 发布阶段的 complete+incomplete 是合法中间态：目录尚未
+                    // 发布为成功导出，调用方会保留该状态并返回原始错误。
+                    // 这里不把保留完整清单本身当作收尾失败。
+                    if !marker_written {
+                        // A complete manifest without its incomplete marker is the
+                        // one state a failure must never leave behind. If the
+                        // marker cannot be written, remove the complete manifest
+                        // so the failed export cannot be mistaken for success.
+                        match fs::remove_file(&manifest) {
+                            Ok(()) => cleanup_errors.push(
+                                "未完成标记无法写入，已移除完整清单，导出未成功。".to_string(),
+                            ),
+                            Err(cleanup) => cleanup_errors.push(format!(
+                                "未完成标记无法写入且完整清单无法移除：{cleanup}；目录可能同时缺少未完成标记并保留完整清单，状态矛盾"
+                            )),
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(cleanup) => {
+                    cleanup_errors.push(format!("导出清单不可校验：{cleanup}"));
+                    if !marker_written {
+                        match fs::remove_file(&manifest) {
+                            Ok(()) => cleanup_errors.push(
+                                "未完成标记无法写入且清单不可校验，已移除不可信完整清单。".to_string(),
+                            ),
+                            Err(remove) => cleanup_errors.push(format!(
+                                "未完成标记无法写入、清单不可校验且无法移除：{remove}；目录可能同时缺少未完成标记并保留不可信清单，状态矛盾"
+                            )),
+                        }
+                    }
+                }
+            },
+            Err(cleanup) => {
+                cleanup_errors.push(format!("导出清单不可读：{cleanup}"));
+                if !marker_written {
+                    match fs::remove_file(&manifest) {
+                        Ok(()) => cleanup_errors.push(
+                            "未完成标记无法写入且清单不可读，已移除不可信完整清单。".to_string(),
+                        ),
+                        Err(remove) => cleanup_errors.push(format!(
+                            "未完成标记无法写入、清单不可读且无法移除：{remove}；目录可能同时缺少未完成标记并保留不可信清单，状态矛盾"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    if let Err(cleanup) = sync_output_directory(output) {
+        cleanup_errors.push(format!("失败收尾后导出目录同步失败：{cleanup}"));
+    }
+    if cleanup_errors.is_empty() {
+        Ok(())
+    } else {
+        Err(error("COMPILE_EXPORT_CLEANUP", cleanup_errors.join("；")))
+    }
+}
+
+fn replace_incomplete_marker(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            fs::remove_dir(path).map_err(|e| ProjectError::io(path, e))?;
+        }
+        Ok(meta) if project::is_link(&meta) => {
+            return Err(integrity("未完成标记路径是符号链接。"));
+        }
+        Ok(_) => {}
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
+        Err(failure) => return Err(ProjectError::io(path, failure)),
+    }
+    replace_artifact(path, bytes)
+}
+
+fn replace_artifact(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    let mut file = if path.exists() {
+        let file = store::guarded(path, false, false)?;
+        crate::sidecar_workspace::check_links(&file, "COMPILE_INTEGRITY").map_err(|_| {
+            error(
+                "COMPILE_INTEGRITY",
+                "导出诊断文件拥有多个硬链接或不能核对链接数。",
+            )
+        })?;
+        file
+    } else {
+        new_file(path)?
+    };
+    file.set_len(0).map_err(|e| ProjectError::io(path, e))?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| ProjectError::io(path, e))?;
+    file.write_all(bytes)
+        .map_err(|e| ProjectError::io(path, e))?;
+    file.sync_all().map_err(|e| ProjectError::io(path, e))?;
+    let expected = json!({"bytes": bytes.len() as u64, "sha256": sha256(bytes)});
+    let actual = fingerprint_guard(path, crate::compile_identity::read_after_write(path, file)?)?;
+    if actual != expected {
+        return Err(integrity("导出诊断文件读回校验失败。"));
+    }
+    Ok(())
 }

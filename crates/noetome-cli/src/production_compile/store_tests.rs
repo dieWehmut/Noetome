@@ -976,6 +976,7 @@ fn assert_export_keeps_source_and_candidate_markdown_literal(precise_strategy: u
         let id = entry["note_id"].as_str().unwrap();
         assert_eq!(entry["title"], TITLE);
         let atom = read_index("atoms.ndjson");
+        let atom_id = atom["atom_id"].as_str().unwrap();
         assert_eq!(atom["content"], CONTENT);
         assert_eq!(atom["qualifiers"], json!([QUALIFIER]));
         let evidence = read_index("evidence.ndjson");
@@ -1017,7 +1018,7 @@ fn assert_export_keeps_source_and_candidate_markdown_literal(precise_strategy: u
         assert_eq!(
             note,
             format!(
-                "# {title}\n\n相关称谓：{alias}。\n\n## {section}\n\n{content}\n\n适用条件、单位与例外：{qualifier}。\n\n{source}"
+                "# {title}\n\n相关称谓：{alias}。\n\n## {section}\n\n<!-- noetome-block ordinal=0 atom_id={atom_id} -->\n{content}\n\n适用条件、单位与例外：{qualifier}。\n\n{source}"
             )
         );
         let overview = fs::read_to_string(output.join("学习笔记.md")).unwrap();
@@ -1138,7 +1139,10 @@ fn assert_export_preserves_unresolved_source_locations_and_legacy_output(strateg
                     &fixture.pages[number as usize - 1].2,
                     "needs_ocr",
                     vec![],
-                    vec![],
+                    source_issues[number as usize - 1]
+                        .as_array()
+                        .unwrap()
+                        .clone(),
                 )
                 .unwrap();
         }
@@ -1198,7 +1202,9 @@ fn assert_export_preserves_unresolved_source_locations_and_legacy_output(strateg
         }
     }
     assert_eq!(records[0]["localization"], "page_with_candidate_regions");
-    assert_eq!(records[0]["regions"], json!([image, equation]));
+    let mut expected_image = image.clone();
+    expected_image["region_id"] = json!(format!("{}:r0", fixture.pages[1].2));
+    assert_eq!(records[0]["regions"], json!([expected_image, equation]));
     assert!(with_candidates.contains("页级问题尚未逐项对应到区域"));
     assert!(with_candidates.contains("VISUAL-REVIEW：图义尚待核对。"));
     assert!(with_candidates.contains("FORMULA-REVIEW：公式符号尚待核对。"));
@@ -3087,4 +3093,2361 @@ fn recovery_global_failure_stops_before_later_receipt() {
             BudgetAttemptState::Sent
         );
     }
+}
+
+fn export_tree_files(root: &Path) -> Vec<String> {
+    fn walk(directory: &Path, root: &Path, files: &mut Vec<String>) {
+        let mut entries = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.file_type().is_dir() {
+                walk(&path, root, files);
+            } else {
+                files.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    let mut files = vec![];
+    walk(root, root, &mut files);
+    files
+}
+
+fn committed_fixture(_name: &str) -> (Fixture, Store, String) {
+    let mut fixture = Fixture::new(&[("Diffusion is authored evidence.", "text_ready")]);
+    fixture.config.request_strategy_version = None;
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    let units = fixture.prepare_all(&store, &run);
+    let unit = &units[0];
+    let (attempt, batch) = fixture.sealed(&store, &run, unit, &[], |_| {});
+    store.commit_batch(&run, unit, &attempt, batch).unwrap();
+    (fixture, store, run)
+}
+
+fn exported_fixture(name: &str) -> (Fixture, PathBuf, RunSummary, Vec<Value>) {
+    let (fixture, store, run) = committed_fixture(name);
+    drop(store);
+    let output = fixture._temp.path().join(name);
+    let report = super::super::export(&fixture.project, &run, &output).unwrap();
+    let summary: RunSummary = serde_json::from_value(report["summary"].clone()).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["run_id"], run);
+    assert_eq!(manifest["status"], "complete");
+    assert_eq!(manifest["self_included"], false);
+    let files = manifest["files"].as_array().unwrap().clone();
+    (fixture, output, summary, files)
+}
+
+fn manifest_files(output: &Path) -> Vec<Value> {
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    manifest["files"].as_array().unwrap().clone()
+}
+
+fn write_manifest_files(output: &Path, files: &[Value]) {
+    let path = output.join("export-manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["files"] = Value::Array(files.to_vec());
+    fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+}
+
+fn rewrite_export_artifact(output: &Path, relative: &str, bytes: &[u8]) -> Vec<Value> {
+    fs::write(output.join(relative), bytes).unwrap();
+    let mut files = manifest_files(output);
+    let entry = files
+        .iter_mut()
+        .find(|entry| entry["path"] == relative)
+        .unwrap_or_else(|| panic!("manifest does not declare {relative}"));
+    entry["fingerprint"] = json!({"bytes": bytes.len() as u64, "sha256": sha256(bytes)});
+    write_manifest_files(output, &files);
+    files
+}
+
+fn remove_export_artifact(output: &Path, relative: &str, files: &mut Vec<Value>) {
+    fs::remove_file(output.join(relative)).unwrap();
+    let before = files.len();
+    files.retain(|entry| entry["path"] != relative);
+    assert_eq!(
+        files.len(),
+        before - 1,
+        "manifest did not declare {relative}"
+    );
+    write_manifest_files(output, files);
+}
+
+fn index_lines(output: &Path, kind: &str) -> Vec<Value> {
+    fs::read_to_string(output.join(format!(".noetome-index/{kind}.ndjson")))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn write_index_lines(output: &Path, kind: &str, rows: &[Value]) -> Vec<Value> {
+    let mut bytes = Vec::new();
+    for row in rows {
+        bytes.extend_from_slice(&serde_json::to_vec(row).unwrap());
+        bytes.push(b'\n');
+    }
+    rewrite_export_artifact(output, &format!(".noetome-index/{kind}.ndjson"), &bytes)
+}
+
+fn prepare_pre_manifest_state(output: &Path, run: &str) {
+    fs::remove_file(output.join("export-manifest.json")).unwrap();
+    let marker = json!({
+        "schema_version": 1,
+        "run_id": run,
+        "status": "incomplete",
+    });
+    fs::write(
+        output.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+}
+
+fn precise_exported_fixture(
+    name: &str,
+    status: &str,
+) -> (Fixture, PathBuf, RunSummary, Vec<Value>) {
+    let mut fixture = Fixture::new(&[("Diffuse evidence remains authored.", status)]);
+    fixture.config.request_strategy_version = Some(2);
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    let units = fixture.prepare_all(&store, &run);
+    for unit in &units {
+        let (attempt, batch) = fixture.sealed(&store, &run, unit, &[], |_| {});
+        store.commit_batch(&run, unit, &attempt, batch).unwrap();
+    }
+    drop(store);
+    let output = fixture._temp.path().join(name);
+    let report = super::super::export(&fixture.project, &run, &output).unwrap();
+    let summary: RunSummary = serde_json::from_value(report["summary"].clone()).unwrap();
+    let files = manifest_files(&output);
+    (fixture, output, summary, files)
+}
+
+fn rewrite_artifact_and_report(output: &Path, relative: &str, bytes: &[u8]) -> Vec<Value> {
+    fs::write(output.join(relative), bytes).unwrap();
+    let mut files = manifest_files(output);
+    let entry = files
+        .iter_mut()
+        .find(|entry| entry["path"] == relative)
+        .unwrap_or_else(|| panic!("manifest does not declare {relative}"));
+    entry["fingerprint"] = json!({"bytes": bytes.len() as u64, "sha256": sha256(bytes)});
+    write_manifest_files(output, &files);
+    if relative != "处理范围.json" {
+        let report_path = "处理范围.json";
+        let mut report: Value =
+            serde_json::from_slice(&fs::read(output.join(report_path)).unwrap()).unwrap();
+        let report_entry = report["files"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["path"] == relative)
+            .unwrap_or_else(|| panic!("scope report does not declare {relative}"));
+        report_entry["fingerprint"] = json!({"bytes": bytes.len() as u64, "sha256": sha256(bytes)});
+        let report_bytes = serde_json::to_vec_pretty(&report).unwrap();
+        fs::write(output.join(report_path), &report_bytes).unwrap();
+        let mut files = manifest_files(output);
+        let entry = files
+            .iter_mut()
+            .find(|entry| entry["path"] == report_path)
+            .unwrap();
+        entry["fingerprint"] =
+            json!({"bytes": report_bytes.len() as u64, "sha256": sha256(&report_bytes)});
+        write_manifest_files(output, &files);
+    }
+    manifest_files(output)
+}
+
+fn remove_artifact_and_report(output: &Path, relative: &str) -> Vec<Value> {
+    fs::remove_file(output.join(relative)).unwrap();
+    let mut files = manifest_files(output);
+    files.retain(|entry| entry["path"] != relative);
+    write_manifest_files(output, &files);
+    let report_path = "处理范围.json";
+    let mut report: Value =
+        serde_json::from_slice(&fs::read(output.join(report_path)).unwrap()).unwrap();
+    report["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["path"] != relative);
+    let report_bytes = serde_json::to_vec_pretty(&report).unwrap();
+    fs::write(output.join(report_path), &report_bytes).unwrap();
+    let mut files = manifest_files(output);
+    let entry = files
+        .iter_mut()
+        .find(|entry| entry["path"] == report_path)
+        .unwrap();
+    entry["fingerprint"] =
+        json!({"bytes": report_bytes.len() as u64, "sha256": sha256(&report_bytes)});
+    write_manifest_files(output, &files);
+    manifest_files(output)
+}
+
+fn add_artifact_and_report(output: &Path, relative: &str, bytes: &[u8]) -> Vec<Value> {
+    fs::write(output.join(relative), bytes).unwrap();
+    let mut files = manifest_files(output);
+    files.push(json!({
+        "path": relative,
+        "fingerprint": {"bytes": bytes.len() as u64, "sha256": sha256(bytes)}
+    }));
+    write_manifest_files(output, &files);
+    let report_path = "处理范围.json";
+    let mut report: Value =
+        serde_json::from_slice(&fs::read(output.join(report_path)).unwrap()).unwrap();
+    report["files"].as_array_mut().unwrap().push(json!({
+        "path": relative,
+        "fingerprint": {"bytes": bytes.len() as u64, "sha256": sha256(bytes)}
+    }));
+    let report_bytes = serde_json::to_vec_pretty(&report).unwrap();
+    fs::write(output.join(report_path), &report_bytes).unwrap();
+    let mut files = manifest_files(output);
+    let entry = files
+        .iter_mut()
+        .find(|entry| entry["path"] == report_path)
+        .unwrap();
+    entry["fingerprint"] =
+        json!({"bytes": report_bytes.len() as u64, "sha256": sha256(&report_bytes)});
+    write_manifest_files(output, &files);
+    manifest_files(output)
+}
+
+fn ndjson_bytes(rows: &[Value]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for row in rows {
+        bytes.extend_from_slice(&serde_json::to_vec(row).unwrap());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+#[test]
+fn complete_export_manifest_matches_actual_files_without_incomplete() {
+    let (_fixture, output, summary, files) = exported_fixture("complete-manifest");
+    let actual = export_tree_files(&output);
+    assert_eq!(
+        files.len() + 1,
+        actual.len(),
+        "declared {files:?}, actual {actual:?}"
+    );
+    assert!(!output.join("compile-export.incomplete.json").exists());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["run_id"], summary.run_id);
+    assert_eq!(manifest["status"], "complete");
+    assert_eq!(manifest["self_included"], false);
+    for entry in &files {
+        let path = entry["path"].as_str().unwrap();
+        assert!(output.join(path).is_file(), "missing declared file {path}");
+    }
+}
+
+#[test]
+fn read_snapshot_isolates_summary_query_evidence_and_config() {
+    let (fixture, store, run) = committed_fixture("snapshot-isolation");
+    let snapshot = store.read_snapshot().unwrap();
+    let before = snapshot.summary(&run).unwrap();
+    assert_eq!(
+        (
+            before.units_total,
+            before.units_confirmed,
+            before.units_failed,
+            before.atoms
+        ),
+        (1, 1, 0, 1)
+    );
+    let before_units = snapshot.query(&run, "units", 0, 50, "").unwrap();
+    assert_eq!(before_units["items"][0]["status"], "confirmed");
+    let before_evidence = snapshot.query(&run, "evidence", 0, 50, "").unwrap();
+    let evidence_id = before_evidence["items"][0]["evidence_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(snapshot.evidence(&run, &evidence_id).is_ok());
+    assert_eq!(
+        snapshot.config(&run).unwrap().strategy_version().unwrap(),
+        1
+    );
+    let database = Connection::open(store.root.join("compile.sqlite")).unwrap();
+    database
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        database
+            .execute(
+                "UPDATE units SET status='failed' WHERE run_id=?1",
+                params![&run],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        database
+            .execute("DELETE FROM atom_concepts WHERE run_id=?1", params![&run],)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        database
+            .execute("DELETE FROM atoms WHERE run_id=?1", params![&run])
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        database
+            .execute("DELETE FROM evidence WHERE run_id=?1", params![&run])
+            .unwrap(),
+        1
+    );
+    let mut changed_config = fixture.config.clone();
+    changed_config.request_strategy_version = Some(2);
+    let raw_config = serde_json::to_string(&changed_config).unwrap();
+    assert_eq!(
+        database
+            .execute(
+                "UPDATE runs SET config_json=?1,config_sha256=?2 WHERE run_id=?3",
+                params![&raw_config, sha256(raw_config.as_bytes()), &run],
+            )
+            .unwrap(),
+        1
+    );
+    let during = snapshot.summary(&run).unwrap();
+    assert_eq!(
+        (during.units_confirmed, during.units_failed, during.atoms),
+        (1, 0, 1)
+    );
+    let during_units = snapshot.query(&run, "units", 0, 50, "").unwrap();
+    assert_eq!(during_units["items"][0]["status"], "confirmed");
+    assert!(snapshot.evidence(&run, &evidence_id).is_ok());
+    assert_eq!(
+        snapshot.config(&run).unwrap().strategy_version().unwrap(),
+        1
+    );
+    drop(snapshot);
+    let after = store.summary(&run).unwrap();
+    assert_eq!(
+        (after.units_confirmed, after.units_failed, after.atoms),
+        (0, 1, 0)
+    );
+    let after_units = store.query(&run, "units", 0, 50, "").unwrap();
+    assert_eq!(after_units["items"][0]["status"], "failed");
+    assert!(store.evidence(&run, &evidence_id).is_err());
+    assert_eq!(store.config(&run).unwrap().strategy_version().unwrap(), 2);
+}
+
+#[test]
+fn bundle_validation_rejects_modified_declared_file() {
+    let (_fixture, output, summary, files) = exported_fixture("modified-declared-file");
+    let run = summary.run_id.clone();
+    let overview = output.join("学习笔记.md");
+    let mut changed = fs::read(&overview).unwrap();
+    changed.extend_from_slice(b"tampered");
+    fs::write(&overview, changed).unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &run, &summary, &files).unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_missing_declared_file() {
+    let (_fixture, output, summary, files) = exported_fixture("missing-declared-file");
+    let run = summary.run_id.clone();
+    fs::remove_file(output.join("学习笔记.md")).unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &run, &summary, &files).unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_unknown_file() {
+    let (_fixture, output, summary, files) = exported_fixture("unknown-file");
+    let run = summary.run_id.clone();
+    fs::write(output.join("unknown.txt"), b"unexpected").unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &run, &summary, &files).unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_replaced_hardlink_and_symlink() {
+    let (fixture, output, summary, files) = exported_fixture("replaced-links");
+    let run = summary.run_id.clone();
+    let overview = output.join("学习笔记.md");
+    let external = fixture._temp.path().join("external-copy.md");
+    fs::write(&external, fs::read(&overview).unwrap()).unwrap();
+    fs::remove_file(&overview).unwrap();
+    fs::hard_link(&external, &overview).unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &run, &summary, &files).unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(&overview).unwrap();
+        std::os::unix::fs::symlink(&external, &overview).unwrap();
+        let failure = super::super::export::validate_export_bundle(&output, &run, &summary, &files)
+            .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    }
+}
+
+#[test]
+fn bundle_validation_rejects_broken_note_mapping() {
+    let (_fixture, output, summary, _files) = exported_fixture("broken-note-mapping");
+    let run = summary.run_id.clone();
+    let notes_path = output.join(".noetome-index/notes.ndjson");
+    let mut note: Value = serde_json::from_slice(&fs::read(&notes_path).unwrap()).unwrap();
+    note["note_id"] = json!(Uuid::new_v4().to_string());
+    let mut changed = serde_json::to_vec(&note).unwrap();
+    changed.push(b'\n');
+    fs::write(&notes_path, &changed).unwrap();
+
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    let mut updated_files = manifest["files"].as_array().unwrap().clone();
+    for entry in &mut updated_files {
+        if entry["path"] == ".noetome-index/notes.ndjson" {
+            entry["fingerprint"] = json!({
+                "bytes": changed.len() as u64,
+                "sha256": sha256(&changed),
+            });
+        }
+    }
+    manifest["files"] = Value::Array(updated_files.clone());
+    fs::write(
+        output.join("export-manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let failure =
+        super::super::export::validate_export_bundle(&output, &run, &summary, &updated_files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_finalize_failure_keeps_incomplete_marker_without_complete_manifest() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-failure");
+    let run = summary.run_id.clone();
+    fs::remove_file(output.join("export-manifest.json")).unwrap();
+    let marker = json!({
+        "schema_version": 1,
+        "run_id": run,
+        "status": "incomplete",
+    });
+    fs::write(
+        output.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+    fs::write(output.join("unknown.txt"), b"unexpected").unwrap();
+
+    let failure =
+        super::super::export::finalize_export(&fixture.project, &output, &run, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["schema_version"], 1);
+    assert_eq!(marker["run_id"], run);
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+    assert!(!marker["error_message"].as_str().unwrap().is_empty());
+    let manifest = output.join("export-manifest.json");
+    let complete = manifest.is_file()
+        && serde_json::from_slice::<Value>(&fs::read(&manifest).unwrap()).unwrap()["status"]
+            == "complete";
+    assert!(
+        !complete,
+        "complete manifest must not survive a failed finalize"
+    );
+}
+
+#[test]
+fn bundle_rejects_complete_and_incomplete_coexistence() {
+    let (fixture, output, summary, files) = exported_fixture("coexisting-controls");
+    fs::write(
+        output.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "run_id": summary.run_id,
+            "status": "incomplete"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let failure = super::super::export::validate_export_bundle_with_project(
+        Some(&fixture.project),
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("同时存在"));
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("同时存在"));
+}
+
+#[test]
+fn bundle_rejects_incomplete_marker_claiming_complete() {
+    let (_fixture, output, summary, files) = exported_fixture("marker-claims-complete");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    fs::write(
+        output.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "run_id": summary.run_id,
+            "status": "complete",
+            "error_code": "COMPILE_EXPORT_INTEGRITY"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("incomplete 状态"));
+}
+
+#[test]
+fn bundle_rejects_incomplete_marker_with_nonstring_error_code() {
+    let (_fixture, output, summary, files) = exported_fixture("marker-bad-error-code");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    fs::write(
+        output.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "run_id": summary.run_id,
+            "status": "incomplete",
+            "error_code": 7
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("错误代码必须是字符串"));
+}
+
+#[test]
+fn bundle_rejects_invalid_incomplete_marker_with_complete_manifest() {
+    let (_fixture, output, summary, files) = exported_fixture("invalid-coexisting-controls");
+    fs::write(
+        output.join("compile-export.incomplete.json"),
+        b"{\"schema_version\":1,\"status\":\"incomplete\"}",
+    )
+    .unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_unknown_file_after_manifest_publish() {
+    let (_fixture, output, summary, files) = exported_fixture("post-manifest-unknown");
+    fs::write(output.join(".noetome-index/unexpected.ndjson"), b"{}\n").unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_replaced_index_after_manifest_publish() {
+    let (_fixture, output, summary, _files) = exported_fixture("post-manifest-index");
+    let relative = ".noetome-index/pages.ndjson";
+    let raw = fs::read(output.join(relative)).unwrap();
+    let mut changed = raw.clone();
+    changed.extend_from_slice(&raw);
+    let files = rewrite_export_artifact(&output, relative, &changed);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_scope_report_missing_file_entry() {
+    let (_fixture, output, summary, _files) = exported_fixture("scope-report-missing");
+    let path = "处理范围.json";
+    let mut report: Value = serde_json::from_slice(&fs::read(output.join(path)).unwrap()).unwrap();
+    let entries = report["files"].as_array_mut().unwrap();
+    assert!(entries.len() > 1);
+    entries.pop();
+    let files =
+        rewrite_export_artifact(&output, path, &serde_json::to_vec_pretty(&report).unwrap());
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("文件集合"));
+}
+
+#[test]
+fn bundle_validation_rejects_scope_report_duplicate_file_entry() {
+    let (_fixture, output, summary, _files) = exported_fixture("scope-report-duplicate");
+    let path = "处理范围.json";
+    let mut report: Value = serde_json::from_slice(&fs::read(output.join(path)).unwrap()).unwrap();
+    let entries = report["files"].as_array_mut().unwrap();
+    let first = entries.first().unwrap().clone();
+    entries.push(first);
+    let files =
+        rewrite_export_artifact(&output, path, &serde_json::to_vec_pretty(&report).unwrap());
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_source_index_originals_claim() {
+    let (_fixture, output, summary, _files) = exported_fixture("source-index-originals");
+    let path = "source-index.json";
+    let mut index: Value = serde_json::from_slice(&fs::read(output.join(path)).unwrap()).unwrap();
+    index["originals_included"] = json!(true);
+    let files = rewrite_export_artifact(&output, path, &serde_json::to_vec_pretty(&index).unwrap());
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_duplicate_and_empty_issue_identity() {
+    let (_fixture, output, summary, _files) = exported_fixture("issues-identity");
+    let duplicate = json!({
+        "issue_id": "same-issue",
+        "scope": "authored",
+        "code": "AUTHORED",
+        "detail": {},
+        "resolution": "pending",
+    });
+    let files = write_index_lines(&output, "issues", &[duplicate.clone(), duplicate]);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+
+    let empty = json!({
+        "issue_id": "",
+        "scope": "authored",
+        "code": "AUTHORED",
+        "detail": {},
+        "resolution": "pending",
+    });
+    let files = write_index_lines(&output, "issues", &[empty]);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_missing_atom_from_note_blocks() {
+    let (_fixture, output, summary, _files) = exported_fixture("missing-atom");
+    let mut atoms = index_lines(&output, "atoms");
+    atoms[0]["atom_id"] = json!(Uuid::new_v4().to_string());
+    let files = write_index_lines(&output, "atoms", &atoms);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_duplicate_atom_identity() {
+    let (_fixture, output, mut summary, _files) = exported_fixture("duplicate-atom");
+    let mut atoms = index_lines(&output, "atoms");
+    let duplicate = atoms[0].clone();
+    atoms.push(duplicate);
+    summary.atoms = 2;
+    let files = write_index_lines(&output, "atoms", &atoms);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_wrong_atom_concept() {
+    let (_fixture, output, summary, _files) = exported_fixture("wrong-atom-concept");
+    let mut atoms = index_lines(&output, "atoms");
+    atoms[0]["concept_ids"] = json!([Uuid::new_v4().to_string()]);
+    let files = write_index_lines(&output, "atoms", &atoms);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_note_body_block_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("note-body-block");
+    let notes = index_lines(&output, "notes");
+    let note_path = notes[0]["path"].as_str().unwrap();
+    let body = fs::read_to_string(output.join(note_path)).unwrap();
+    let changed = body.replacen("ordinal=0", "ordinal=1", 1);
+    assert_ne!(body, changed);
+    let files = rewrite_export_artifact(&output, note_path, changed.as_bytes());
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_page_source_identity() {
+    let (_fixture, output, summary, _files) = exported_fixture("page-source");
+    let mut pages = index_lines(&output, "pages");
+    pages[0]["source_id"] = json!(Uuid::new_v4().to_string());
+    let files = write_index_lines(&output, "pages", &pages);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_out_of_range_page_number() {
+    let (_fixture, output, summary, _files) = exported_fixture("page-number");
+    let mut pages = index_lines(&output, "pages");
+    pages[0]["page_number"] = json!(999);
+    let files = write_index_lines(&output, "pages", &pages);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_duplicate_unit_identity() {
+    let (_fixture, output, mut summary, _files) = exported_fixture("duplicate-unit");
+    let mut units = index_lines(&output, "units");
+    let duplicate = units[0].clone();
+    units.push(duplicate);
+    summary.units_total = 2;
+    summary.units_confirmed = 2;
+    let files = write_index_lines(&output, "units", &units);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_unit_status_lie() {
+    let (_fixture, output, summary, _files) = exported_fixture("unit-status");
+    let mut units = index_lines(&output, "units");
+    units[0]["status"] = json!("failed");
+    let files = write_index_lines(&output, "units", &units);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_validation_rejects_duplicate_json_keys() {
+    let (_fixture, output, summary, _files) = exported_fixture("duplicate-json-key");
+    let relative = ".noetome-index/notes.ndjson";
+    let files = rewrite_export_artifact(
+        &output,
+        relative,
+        b"{\"note_id\":\"first\",\"note_id\":\"second\"}\n",
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_validation_rejects_backslash_and_non_utf8_names() {
+    let (_fixture, output, summary, files) = exported_fixture("bad-file-names");
+    fs::write(output.join("知识/a\\b.md"), b"unexpected").unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+
+    fs::remove_file(output.join("知识/a\\b.md")).unwrap();
+    use std::os::unix::ffi::OsStringExt;
+    let name = std::ffi::OsString::from_vec(b"bad\xff.md".to_vec());
+    fs::write(output.join("知识").join(name), b"unexpected").unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn precise_bundle_requires_source_locations() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-missing-locations", "needs_review");
+    let report_path = "处理范围.json";
+    let mut report: Value =
+        serde_json::from_slice(&fs::read(output.join(report_path)).unwrap()).unwrap();
+    report["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["path"] != ".noetome-index/source-locations.ndjson");
+    let mut files = rewrite_export_artifact(
+        &output,
+        report_path,
+        &serde_json::to_vec_pretty(&report).unwrap(),
+    );
+    remove_export_artifact(
+        &output,
+        ".noetome-index/source-locations.ndjson",
+        &mut files,
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("完整束"));
+    assert!(failure.to_string().contains("source-locations"));
+}
+
+#[test]
+fn precise_bundle_rejects_forged_source_location_note_path() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-forged-location", "needs_review");
+    let mut rows = index_lines(&output, "source-locations");
+    assert!(!rows.is_empty());
+    rows[0]["note_path"] = json!("学习笔记.md");
+    let mut bytes = Vec::new();
+    for row in &rows {
+        bytes.extend_from_slice(&serde_json::to_vec(row).unwrap());
+        bytes.push(b'\n');
+    }
+    let files = rewrite_export_artifact(&output, ".noetome-index/source-locations.ndjson", &bytes);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn precise_bundle_rejects_out_of_range_source_location_page() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-page-location", "needs_review");
+    let mut rows = index_lines(&output, "source-locations");
+    rows[0]["page_number"] = json!(999);
+    let mut bytes = Vec::new();
+    for row in &rows {
+        bytes.extend_from_slice(&serde_json::to_vec(row).unwrap());
+        bytes.push(b'\n');
+    }
+    let files = rewrite_export_artifact(&output, ".noetome-index/source-locations.ndjson", &bytes);
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn failure_cleanup_replaces_marker_directory_and_keeps_publish_state() {
+    let (_fixture, output, summary, _files) = exported_fixture("cleanup-marker");
+    fs::create_dir(output.join("compile-export.incomplete.json")).unwrap();
+    super::super::export::record_export_failure(
+        &output,
+        &summary.run_id,
+        &error("COMPILE_EXPORT_INTEGRITY", "injected cleanup failure"),
+    )
+    .unwrap();
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["status"], "complete");
+}
+
+#[test]
+fn failure_cleanup_reports_manifest_removal_failure() {
+    let (_fixture, output, summary, _files) = exported_fixture("cleanup-manifest");
+    let manifest = output.join("export-manifest.json");
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir(&manifest).unwrap();
+    let failure = super::super::export::record_export_failure(
+        &output,
+        &summary.run_id,
+        &error(
+            "COMPILE_EXPORT_INTEGRITY",
+            "injected manifest cleanup failure",
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_CLEANUP");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[cfg(unix)]
+#[test]
+fn failure_cleanup_reports_contradictory_complete_only_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_fixture, output, summary, _files) = exported_fixture("cleanup-contradiction");
+    let manifest = output.join("export-manifest.json");
+    let marker = output.join("compile-export.incomplete.json");
+    assert!(manifest.is_file());
+    assert!(!marker.exists());
+    fs::set_permissions(&output, fs::Permissions::from_mode(0o555)).unwrap();
+    let failure = super::super::export::record_export_failure(
+        &output,
+        &summary.run_id,
+        &error("COMPILE_EXPORT_INTEGRITY", "injected marker failure"),
+    )
+    .unwrap_err();
+    fs::set_permissions(&output, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_CLEANUP");
+    assert!(failure.to_string().contains("状态矛盾"));
+    assert!(manifest.is_file());
+    assert!(!marker.exists());
+}
+
+#[test]
+fn finalize_publish_failure_leaves_incomplete_only() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-publish-failure");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    let failure = super::super::export::finalize_export_with_operations(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+        |_path, _bytes| {
+            Err(error(
+                "COMPILE_EXPORT_INTEGRITY",
+                "injected publish failure",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(!output.join("export-manifest.json").exists());
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        marker["error_message"]
+            .as_str()
+            .unwrap()
+            .contains("injected publish failure")
+    );
+}
+
+#[test]
+fn finalize_publish_error_after_writing_manifest_keeps_incomplete_marker() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-publish-then-error");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    let failure = super::super::export::finalize_export_with_operations(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+        |path, bytes| {
+            fs::write(path, bytes).map_err(|e| ProjectError::io(path, e))?;
+            Err(error(
+                "COMPILE_EXPORT_INTEGRITY",
+                "injected error after manifest publish",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    let complete: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(complete["status"], "complete");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+}
+
+#[test]
+fn finalize_publishes_complete_and_keeps_incomplete_until_directory_publish() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-publish-state");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    let marker = output.join("compile-export.incomplete.json");
+    super::super::export::finalize_export_with_operations(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+        |path, bytes| {
+            assert!(
+                marker.is_file(),
+                "incomplete marker must exist during publish"
+            );
+            assert!(
+                !output.join("export-manifest.json").exists(),
+                "complete manifest must not exist before publish"
+            );
+            fs::write(path, bytes).map_err(|e| ProjectError::io(path, e))
+        },
+    )
+    .unwrap();
+    assert!(output.join("export-manifest.json").is_file());
+    assert!(marker.is_file());
+    let complete: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(complete["status"], "complete");
+    let marker_value: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    assert_eq!(marker_value["status"], "incomplete");
+    super::super::export::validate_publish_bundle(
+        Some(&fixture.project),
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap();
+}
+
+#[test]
+fn finalize_revalidates_tree_after_complete_manifest_publish() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-post-publish-tree");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    let extra = output.join(".noetome-index/review-undeclared.ndjson");
+    let failure = super::super::export::finalize_export_with_operations(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+        |path, bytes| {
+            fs::write(path, bytes).map_err(|e| ProjectError::io(path, e))?;
+            fs::write(&extra, b"{}\n").map_err(|e| ProjectError::io(&extra, e))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    let complete: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(complete["status"], "complete");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+    assert!(extra.is_file());
+}
+
+#[test]
+fn finalize_revalidates_declared_fingerprint_after_complete_manifest_publish() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-post-publish-tamper");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    let note = output.join("学习笔记.md");
+    let failure = super::super::export::finalize_export_with_operations(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+        |path, bytes| {
+            fs::write(path, bytes).map_err(|e| ProjectError::io(path, e))?;
+            let mut changed = fs::read(&note).map_err(|e| ProjectError::io(&note, e))?;
+            changed.extend_from_slice("\nforged after validation\n".as_bytes());
+            fs::write(&note, changed).map_err(|e| ProjectError::io(&note, e))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    let complete: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(complete["status"], "complete");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(output.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        fs::read_to_string(&note)
+            .unwrap()
+            .ends_with("forged after validation\n")
+    );
+}
+
+#[test]
+fn finalize_success_leaves_publish_state_for_directory_publish() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-success");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    super::super::export::finalize_export(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap();
+    assert!(output.join("export-manifest.json").is_file());
+    assert!(output.join("compile-export.incomplete.json").is_file());
+    super::super::export::validate_publish_bundle(
+        Some(&fixture.project),
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap();
+}
+
+#[test]
+fn finalize_pre_manifest_tamper_is_rejected_without_publish() {
+    let (fixture, output, summary, files) = exported_fixture("finalize-pre-tamper");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    let note = output.join("学习笔记.md");
+    let mut changed = fs::read(&note).unwrap();
+    changed.extend_from_slice(b"tampered");
+    fs::write(&note, changed).unwrap();
+    let failure = super::super::export::finalize_export(
+        &fixture.project,
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(!output.join("export-manifest.json").exists());
+    assert!(output.join("compile-export.incomplete.json").is_file());
+}
+
+#[test]
+fn failed_staging_records_incomplete_without_destination() {
+    let parent = TempDir::new();
+    let staging = parent.path().join(".noetome-export-staging-failure");
+    fs::create_dir(&staging).unwrap();
+    fs::write(
+        staging.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "run_id": "run-failure",
+            "status": "incomplete"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let destination = parent.path().join("failure-output");
+    let identity = super::super::export::directory_identity(&staging).unwrap();
+    let failure = super::super::export::record_failed_staging(
+        &staging,
+        "run-failure",
+        error("COMPILE_EXPORT_INTEGRITY", "injected staging failure"),
+        Some(identity),
+    );
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        failure
+            .to_string()
+            .contains(".noetome-export-staging-failure")
+    );
+    assert!(staging.is_dir());
+    assert!(!destination.exists());
+    assert!(!staging.join("export-manifest.json").exists());
+    let marker: Value =
+        serde_json::from_slice(&fs::read(staging.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn staging_failure_keeps_concurrent_destination_untouched() {
+    let parent = TempDir::new();
+    let staging = parent.path().join(".noetome-export-staging-concurrent");
+    fs::create_dir(&staging).unwrap();
+    fs::write(
+        staging.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "run_id": "run-concurrent",
+            "status": "incomplete"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let destination = parent.path().join("concurrent-output");
+    fs::create_dir(&destination).unwrap();
+    fs::write(destination.join("sentinel.txt"), b"owned by another export").unwrap();
+    let identity = super::super::export::directory_identity(&staging).unwrap();
+    let failure = super::super::export::record_failed_staging(
+        &staging,
+        "run-concurrent",
+        error("COMPILE_EXPORT_INTEGRITY", "injected"),
+        Some(identity),
+    );
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        failure
+            .to_string()
+            .contains(".noetome-export-staging-concurrent")
+    );
+    assert_eq!(
+        fs::read(destination.join("sentinel.txt")).unwrap(),
+        b"owned by another export"
+    );
+    assert!(staging.join("compile-export.incomplete.json").is_file());
+}
+
+#[test]
+fn publish_directory_noreplace_rejects_existing_empty_destination() {
+    let parent = TempDir::new();
+    let staging = parent.path().join("staging-source");
+    let destination = parent.path().join("concurrent-empty");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("sentinel.txt"), b"staged bytes").unwrap();
+    fs::create_dir(&destination).unwrap();
+    super::super::export::publish_directory_noreplace(&staging, &destination).unwrap_err();
+    assert!(staging.join("sentinel.txt").is_file());
+    assert!(destination.is_dir());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+}
+
+#[test]
+fn record_failed_staging_without_identity_refuses_marker() {
+    let parent = TempDir::new();
+    let staging = parent.path().join(".noetome-export-staging-no-identity");
+    fs::create_dir(&staging).unwrap();
+    let failure = super::super::export::record_failed_staging(
+        &staging,
+        "run-no-identity",
+        error("COMPILE_EXPORT_INTEGRITY", "injected"),
+        None,
+    );
+    assert_eq!(failure.code(), "COMPILE_EXPORT_PATH");
+    assert!(failure.to_string().contains("身份未经验证"));
+    assert!(staging.is_dir());
+    assert!(!staging.join("compile-export.incomplete.json").exists());
+    assert!(!staging.join("export-manifest.json").exists());
+}
+
+#[test]
+fn directory_identity_detects_replacement() {
+    let first = TempDir::new();
+    let second = TempDir::new();
+    let identity = super::super::export::directory_identity(first.path()).unwrap();
+    super::super::export::verify_directory_identity_data(first.path(), identity).unwrap();
+    let failure =
+        super::super::export::verify_directory_identity_data(second.path(), identity).unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("被替换"));
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_directory_noreplace_rejects_symlink_source() {
+    use std::os::unix::fs::symlink;
+    let parent = TempDir::new();
+    let real = parent.path().join("real-source");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("sentinel.txt"), b"real bytes").unwrap();
+    let staging = parent.path().join("symlink-source");
+    symlink(&real, &staging).unwrap();
+    let destination = parent.path().join("symlink-destination");
+    let failure =
+        super::super::export::publish_directory_noreplace(&staging, &destination).unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("真实目录"));
+    assert!(staging.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(!destination.exists());
+    assert_eq!(fs::read(real.join("sentinel.txt")).unwrap(), b"real bytes");
+}
+
+#[test]
+fn export_publish_race_leaves_complete_and_incomplete_staging() {
+    let (fixture, store, run) = committed_fixture("export-publish-race");
+    drop(store);
+    let destination = fixture._temp.path().join("publish-race-output");
+    let parent = destination.parent().unwrap().to_path_buf();
+    let destination_for_thread = destination.clone();
+    let watcher = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if let Ok(entries) = fs::read_dir(&parent) {
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".noetome-export-staging-")
+                    {
+                        let staging = entry.path();
+                        fs::create_dir(&destination_for_thread).unwrap();
+                        return staging;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("export staging directory never appeared");
+    });
+    let failure = super::super::export(&fixture.project, &run, &destination).unwrap_err();
+    let staging = watcher.join().unwrap();
+    assert!(
+        failure.to_string().contains(".noetome-export-staging-"),
+        "failure must name the retained staging directory: {failure}"
+    );
+    assert!(destination.is_dir());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    assert!(staging.is_dir());
+    let complete: Value =
+        serde_json::from_slice(&fs::read(staging.join("export-manifest.json")).unwrap()).unwrap();
+    assert_eq!(complete["status"], "complete");
+    let marker: Value =
+        serde_json::from_slice(&fs::read(staging.join("compile-export.incomplete.json")).unwrap())
+            .unwrap();
+    assert_eq!(marker["status"], "incomplete");
+    assert_eq!(marker["error_code"], "COMPILE_EXPORT_PATH");
+}
+
+#[test]
+fn failed_staging_identity_does_not_lock_directory() {
+    let parent = TempDir::new();
+    let staging = parent.path().join(".noetome-export-staging-handle");
+    fs::create_dir(&staging).unwrap();
+    fs::write(
+        staging.join("compile-export.incomplete.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "run_id": "run-handle",
+            "status": "incomplete"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let destination = parent.path().join("handle-output");
+    let identity = super::super::export::directory_identity(&staging).unwrap();
+    let failure = super::super::export::record_failed_staging(
+        &staging,
+        "run-handle",
+        error("COMPILE_EXPORT_INTEGRITY", "injected"),
+        Some(identity),
+    );
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(staging.is_dir());
+    assert!(!destination.exists());
+    let renamed = parent.path().join(".noetome-export-staging-handle-reused");
+    fs::rename(&staging, &renamed).unwrap();
+    assert!(renamed.join("compile-export.incomplete.json").is_file());
+}
+
+#[test]
+fn pre_manifest_state_requires_incomplete_marker() {
+    let (_fixture, output, summary, files) = exported_fixture("pre-manifest-missing-marker");
+    prepare_pre_manifest_state(&output, &summary.run_id);
+    fs::remove_file(output.join("compile-export.incomplete.json")).unwrap();
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_extra_declared_note_file() {
+    let (_fixture, output, summary, _files) = exported_fixture("canonical-extra-note");
+    let files = add_artifact_and_report(&output, "知识/forged.md", b"# forged\n");
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_missing_required_scope_note() {
+    let (_fixture, output, summary, _files) = exported_fixture("canonical-missing-scope-note");
+    remove_artifact_and_report(&output, "处理范围.md");
+    let failure = super::super::export::validate_export_bundle(
+        &output,
+        &summary.run_id,
+        &summary,
+        &manifest_files(&output),
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_missing_notes_index() {
+    let (_fixture, output, summary, _files) = exported_fixture("canonical-missing-notes");
+    remove_artifact_and_report(&output, ".noetome-index/notes.ndjson");
+    let failure = super::super::export::validate_export_bundle(
+        &output,
+        &summary.run_id,
+        &summary,
+        &manifest_files(&output),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        failure.code(),
+        "COMPILE_EXPORT_INTEGRITY" | "PROJECT_IO_ERROR"
+    ));
+}
+
+#[test]
+fn bundle_rejects_empty_scope_note() {
+    let (_fixture, output, summary, _files) = exported_fixture("scope-note-empty");
+    let files = rewrite_artifact_and_report(&output, "处理范围.md", b"");
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("处理范围"));
+}
+
+#[test]
+fn bundle_rejects_truncated_scope_note() {
+    let (_fixture, output, summary, _files) = exported_fixture("scope-note-truncated");
+    let mut text = fs::read_to_string(output.join("处理范围.md")).unwrap();
+    text.truncate(text.find("\n\n").unwrap_or(1));
+    let files = rewrite_artifact_and_report(&output, "处理范围.md", text.as_bytes());
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_scope_note_number_tamper() {
+    let (_fixture, output, summary, _files) = exported_fixture("scope-note-tamper");
+    let text = fs::read_to_string(output.join("处理范围.md"))
+        .unwrap()
+        .replacen("原书共 1 个物理页", "原书共 9 个物理页", 1);
+    let files = rewrite_artifact_and_report(&output, "处理范围.md", text.as_bytes());
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn precise_bundle_rejects_empty_source_locations() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-locations-empty", "needs_review");
+    let files = rewrite_artifact_and_report(&output, ".noetome-index/source-locations.ndjson", b"");
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn precise_bundle_rejects_duplicate_source_location_page() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-locations-duplicate", "needs_review");
+    let rows = index_lines(&output, "source-locations");
+    let mut duplicated = rows.clone();
+    duplicated.push(rows[0].clone());
+    let files = rewrite_artifact_and_report(
+        &output,
+        ".noetome-index/source-locations.ndjson",
+        &ndjson_bytes(&duplicated),
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("重复"));
+}
+
+#[test]
+fn bundle_rejects_noncanonical_concept_identity() {
+    let (_fixture, output, summary, _files) = exported_fixture("concept-noncanonical");
+    let mut rows = index_lines(&output, "concepts");
+    assert!(!rows.is_empty());
+    rows[0]["concept_id"] = json!("a/b");
+    let files = rewrite_artifact_and_report(
+        &output,
+        ".noetome-index/concepts.ndjson",
+        &ndjson_bytes(&rows),
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("规范UUID"));
+}
+
+#[test]
+fn precise_bundle_rejects_source_issues_mismatch_with_pages() {
+    let (_fixture, output, summary, _files) =
+        region_exported_fixture("precise-locations-issues-mismatch");
+    let mut rows = index_lines(&output, "source-locations");
+    assert!(!rows.is_empty());
+    let source_issues = rows[0]["source_issues"].as_array_mut().unwrap();
+    assert!(!source_issues.is_empty());
+    source_issues[0]["code"] = json!("TAMPERED");
+    let files = rewrite_artifact_and_report(
+        &output,
+        ".noetome-index/source-locations.ndjson",
+        &ndjson_bytes(&rows),
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("来源问题与页面索引不一致"));
+}
+
+#[test]
+fn precise_bundle_rejects_extra_source_location_page() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-locations-extra", "needs_review");
+    let mut rows = index_lines(&output, "source-locations");
+    rows[0]["page_number"] = json!(2);
+    let files = rewrite_artifact_and_report(
+        &output,
+        ".noetome-index/source-locations.ndjson",
+        &ndjson_bytes(&rows),
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn precise_bundle_rejects_source_location_field_mismatch() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-locations-field", "needs_review");
+    let mut rows = index_lines(&output, "source-locations");
+    rows[0]["units_pending"] = json!(rows[0]["units_pending"].as_u64().unwrap() + 1);
+    let files = rewrite_artifact_and_report(
+        &output,
+        ".noetome-index/source-locations.ndjson",
+        &ndjson_bytes(&rows),
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("计数"));
+}
+
+#[test]
+fn precise_bundle_rejects_unknown_page_source_issue_reference() {
+    let (_fixture, output, summary, _files) =
+        precise_exported_fixture("precise-locations-issue-ref", "needs_review");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["source_issues"] = json!([{"issue_id": "missing-issue", "code": "AUTHORED"}]);
+    let files =
+        rewrite_artifact_and_report(&output, ".noetome-index/pages.ndjson", &ndjson_bytes(&rows));
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("未知事项"));
+}
+
+#[test]
+fn bundle_rejects_source_locations_for_legacy_export() {
+    let (_fixture, output, summary, _files) = exported_fixture("legacy-locations-present");
+    let files = add_artifact_and_report(
+        &output,
+        ".noetome-index/source-locations.ndjson",
+        b"{\"schema_version\":1}\n",
+    );
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_invalid_page_status() {
+    let (_fixture, output, summary, _files) = exported_fixture("page-status-invalid");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["status"] = json!("mystery");
+    let files =
+        rewrite_artifact_and_report(&output, ".noetome-index/pages.ndjson", &ndjson_bytes(&rows));
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("状态"));
+}
+
+#[test]
+fn bundle_rejects_page_aggregate_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("page-aggregate-mismatch");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["in_scope"] = json!(false);
+    let files =
+        rewrite_artifact_and_report(&output, ".noetome-index/pages.ndjson", &ndjson_bytes(&rows));
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_page_unit_aggregate_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("page-unit-aggregate-mismatch");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["units_total"] = json!(0);
+    rows[0]["units_confirmed"] = json!(0);
+    rows[0]["units_failed"] = json!(0);
+    let files =
+        rewrite_artifact_and_report(&output, ".noetome-index/pages.ndjson", &ndjson_bytes(&rows));
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains("汇总"), "{failure}");
+}
+
+#[test]
+fn bundle_rejects_page_compile_issue_reference() {
+    let (_fixture, output, summary, _files) = exported_fixture("page-issue-reference");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["compile_issues"] = json!([{"issue_id": "missing-issue", "cut_byte": 0}]);
+    let files =
+        rewrite_artifact_and_report(&output, ".noetome-index/pages.ndjson", &ndjson_bytes(&rows));
+    let failure =
+        super::super::export::validate_export_bundle(&output, &summary.run_id, &summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+}
+
+#[test]
+fn bundle_rejects_page_source_issue_not_in_saved_page() {
+    let (fixture, output, summary, _files) = exported_fixture("page-source-issue-truth");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["source_issues"] = json!([{"code":"FORGED","message":"伪造的页级问题。"}]);
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/pages.ndjson",
+        &rows,
+        "页面来源问题与保存页不一致",
+    );
+}
+
+#[test]
+fn bundle_rejects_page_source_issue_removed_from_index() {
+    let (fixture, output, summary, _files) = region_exported_fixture("page-source-issue-removed");
+    let mut rows = index_lines(&output, "pages");
+    assert!(!rows[0]["source_issues"].as_array().unwrap().is_empty());
+    rows[0]["source_issues"] = json!([]);
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/pages.ndjson",
+        &rows,
+        "页面来源问题与保存页不一致",
+    );
+}
+
+#[test]
+fn bundle_rejects_forged_compile_issue_fields() {
+    let (_fixture, output, summary, _files) = exported_fixture("compile-issue-shape");
+    let mut rows = index_lines(&output, "pages");
+    let source_id = rows[0]["source_id"].clone();
+    let page_number = rows[0]["page_number"].clone();
+    let page_sha = rows[0]["page_sha256"].clone();
+    rows[0]["compile_issues"] = json!([{
+        "code": FRAGMENT_BOUNDARY_CODE,
+        "message": "伪造编译问题。",
+        "source_id": source_id,
+        "page_number": page_number,
+        "page_sha256": page_sha,
+        "cut_byte": 1,
+        "forged": true
+    }]);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/pages.ndjson",
+        &rows,
+        "页面编译问题包含未知字段",
+    );
+}
+
+fn region_exported_fixture(name: &str) -> (Fixture, PathBuf, RunSummary, Vec<Value>) {
+    let mut fixture = Fixture::new(&[("Authored region page.", "needs_review")]);
+    fixture.config.request_strategy_version = Some(PRECISE_REQUEST_STRATEGY);
+    let source_id = fixture.scope.source_id.clone();
+    let geometry = json!({"coordinate_space":"pdf-display-pt","crop_box":[0,0,792,612]});
+    let image = json!({"ordinal":0,"kind":"image","text":"","bbox":[10,20,200,100],"assets":[]});
+    let text_region = json!({"ordinal":1,"kind":"text","text":"","bbox":[20,110,310,130]});
+    let equation = json!({"ordinal":2,"region_id":"saved-equation-2","kind":"equation",
+        "text":"","bbox":[25,140,380,190],"bbox_scope":"region","assets":[]});
+    let vector_rule =
+        json!({"ordinal":3,"kind":"vector","text":"","bbox":[10,300,200,300],"assets":[]});
+    let source_issues = json!([{"code":"REGION-REVIEW","message":"Authored region review."}]);
+    let page = json!({"schema_version":1,"source_id":source_id,"page_number":1,
+        "status":"needs_review","text":"Authored region page.","width_pt":612,"height_pt":792,
+        "rotation":0,"geometry":geometry,"regions":[image,text_region,equation,vector_rule],
+        "issues":source_issues.clone()});
+    let raw = encoded(&page).unwrap();
+    let page_sha = sha256(raw.as_bytes());
+    let corpus_db =
+        Connection::open(fixture.project.join(".noetome-corpus/corpus.sqlite")).unwrap();
+    assert_eq!(
+        corpus_db
+            .execute(
+                "UPDATE pages SET page_json=?1,page_sha256=?2 WHERE source_id=?3 AND page_number=1",
+                params![raw, page_sha, source_id],
+            )
+            .unwrap(),
+        1
+    );
+    drop(corpus_db);
+    fixture.pages[0].2 = page_sha;
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    store
+        .save_page(
+            &run,
+            &fixture.scope,
+            1,
+            &fixture.pages[0].2,
+            "needs_review",
+            vec![],
+            source_issues.as_array().unwrap().clone(),
+        )
+        .unwrap();
+    drop(store);
+    let output = fixture._temp.path().join(name);
+    let report = super::super::export(&fixture.project, &run, &output).unwrap();
+    let summary: RunSummary = serde_json::from_value(report["summary"].clone()).unwrap();
+    let files = manifest_files(&output);
+    (fixture, output, summary, files)
+}
+
+fn region_rows(output: &Path) -> Vec<Value> {
+    let rows = index_lines(output, "source-locations");
+    assert!(!rows.is_empty());
+    assert!(!rows[0]["regions"].as_array().unwrap().is_empty());
+    rows
+}
+
+fn assert_integrity_failure(
+    output: &Path,
+    summary: &RunSummary,
+    relative: &str,
+    rows: &[Value],
+    needle: &str,
+) {
+    let files = rewrite_artifact_and_report(output, relative, &ndjson_bytes(rows));
+    let failure =
+        super::super::export::validate_export_bundle(output, &summary.run_id, summary, &files)
+            .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains(needle), "{failure}");
+}
+
+#[test]
+fn bundle_rejects_atom_without_evidence_links() {
+    let (_fixture, output, summary, _files) = exported_fixture("atom-no-links");
+    let mut rows = index_lines(&output, "atoms");
+    rows[0].as_object_mut().unwrap().remove("evidence_links");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/atoms.ndjson",
+        &rows,
+        "evidence_links",
+    );
+}
+
+#[test]
+fn bundle_rejects_atom_with_empty_evidence_links() {
+    let (_fixture, output, summary, _files) = exported_fixture("atom-empty-links");
+    let mut rows = index_lines(&output, "atoms");
+    rows[0]["evidence_links"] = json!([]);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/atoms.ndjson",
+        &rows,
+        "缺少支持证据",
+    );
+}
+
+#[test]
+fn bundle_rejects_atom_without_supporting_evidence() {
+    let (_fixture, output, summary, _files) = exported_fixture("atom-no-support");
+    let mut rows = index_lines(&output, "atoms");
+    rows[0]["evidence_links"][0]["relation"] = json!("qualifies");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/atoms.ndjson",
+        &rows,
+        "缺少支持证据",
+    );
+}
+
+#[test]
+fn bundle_rejects_atom_with_unknown_evidence() {
+    let (_fixture, output, summary, _files) = exported_fixture("atom-unknown-evidence");
+    let mut rows = index_lines(&output, "atoms");
+    rows[0]["evidence_links"][0]["evidence_id"] = json!(Uuid::new_v4().to_string());
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/atoms.ndjson",
+        &rows,
+        "未知证据",
+    );
+}
+
+#[test]
+fn bundle_rejects_atom_with_forged_evidence_relation() {
+    let (_fixture, output, summary, _files) = exported_fixture("atom-forged-relation");
+    let mut rows = index_lines(&output, "atoms");
+    rows[0]["evidence_links"][0]["relation"] = json!("causes");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/atoms.ndjson",
+        &rows,
+        "证据关系无效",
+    );
+}
+
+#[test]
+fn bundle_rejects_note_block_without_evidence_links() {
+    let (_fixture, output, summary, _files) = exported_fixture("note-block-no-links");
+    let mut rows = index_lines(&output, "note-blocks");
+    rows[0].as_object_mut().unwrap().remove("evidence_links");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/note-blocks.ndjson",
+        &rows,
+        "evidence_links",
+    );
+}
+
+#[test]
+fn bundle_rejects_note_block_relation_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("note-block-relation");
+    let mut rows = index_lines(&output, "note-blocks");
+    rows[0]["evidence_links"][0]["relation"] = json!("qualifies");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/note-blocks.ndjson",
+        &rows,
+        "证据链接与原子",
+    );
+}
+
+#[test]
+fn bundle_rejects_note_block_with_extra_evidence_link() {
+    let (_fixture, output, summary, _files) = exported_fixture("note-block-extra-link");
+    let mut rows = index_lines(&output, "note-blocks");
+    let link = rows[0]["evidence_links"][0].clone();
+    rows[0]["evidence_links"].as_array_mut().unwrap().push(link);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/note-blocks.ndjson",
+        &rows,
+        "证据链接与原子",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_page_out_of_range() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-page-range");
+    let mut rows = index_lines(&output, "evidence");
+    rows[0]["page_number"] = json!(2);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "页码超出物理范围",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_page_sha_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-page-sha");
+    let mut rows = index_lines(&output, "evidence");
+    rows[0]["page_sha256"] = json!(sha256(b"forged page"));
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "页面摘要",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_source_sha_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-source-sha");
+    let mut rows = index_lines(&output, "evidence");
+    rows[0]["source_sha256"] = json!(sha256(b"forged source"));
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "来源摘要",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_unknown_unit() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-unit");
+    let mut rows = index_lines(&output, "evidence");
+    rows[0]["unit_id"] = json!(Uuid::new_v4().to_string());
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "未知单元",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_offset_outside_unit() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-offset");
+    let mut rows = index_lines(&output, "evidence");
+    let end = rows[0]["end_byte"].as_u64().unwrap();
+    rows[0]["end_byte"] = json!(end + 1);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "超出单元",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_quote_tamper() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-quote");
+    let mut rows = index_lines(&output, "evidence");
+    let quote = rows[0]["quote"].as_str().unwrap().to_string();
+    let mut chars = quote.chars();
+    let first = chars.next().unwrap();
+    rows[0]["quote"] = json!(format!("X{}", chars.as_str()));
+    assert_ne!(first, 'X');
+    assert_eq!(quote.len(), rows[0]["quote"].as_str().unwrap().len());
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "引文摘要",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_quote_length_mismatch() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-quote-length");
+    let mut rows = index_lines(&output, "evidence");
+    let quote = rows[0]["quote"].as_str().unwrap().to_string();
+    rows[0]["quote"] = json!(format!("{quote}x"));
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "字节长度",
+    );
+}
+
+#[test]
+fn bundle_rejects_evidence_excerpt_sha_tamper() {
+    let (_fixture, output, summary, _files) = exported_fixture("evidence-excerpt");
+    let mut rows = index_lines(&output, "evidence");
+    rows[0]["excerpt_sha256"] = json!(sha256(b"forged excerpt"));
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "引文摘要",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_out_of_page_region_bbox() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-bbox-outside");
+    let mut rows = region_rows(&output);
+    rows[0]["regions"][0]["bbox"] = json!([10, 20, 700, 100]);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "超出页面",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_negative_region_bbox() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-bbox-negative");
+    let mut rows = region_rows(&output);
+    rows[0]["regions"][0]["bbox"] = json!([200, 100, 100, 50]);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "面积必须为正",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_duplicate_region_ordinal() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-ordinal");
+    let mut rows = region_rows(&output);
+    let ordinal = rows[0]["regions"][0]["ordinal"].clone();
+    rows[0]["regions"][1]["ordinal"] = ordinal;
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "序号重复",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_duplicate_region_identity() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-identity");
+    let mut rows = region_rows(&output);
+    let region_id = rows[0]["regions"][0]["region_id"].clone();
+    rows[0]["regions"][1]["region_id"] = region_id;
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "标识重复",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_localization_count_mismatch() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-localization");
+    let mut rows = region_rows(&output);
+    rows[0]["localization"] = json!("page_only");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "精度标记",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_invalid_page_geometry() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-geometry");
+    let mut rows = region_rows(&output);
+    rows[0]["geometry"]["width_pt"] = json!(-1);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "width_pt",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_invalid_nested_geometry() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-nested-geometry");
+    let mut rows = region_rows(&output);
+    rows[0]["geometry"]["geometry"]["height_pt"] = json!(0);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "坐标系字段",
+    );
+}
+
+fn assert_integrity_failure_with_project(
+    fixture: &Fixture,
+    output: &Path,
+    summary: &RunSummary,
+    relative: &str,
+    rows: &[Value],
+    needle: &str,
+) {
+    let files = rewrite_artifact_and_report(output, relative, &ndjson_bytes(rows));
+    let failure = super::super::export::validate_export_bundle_with_project(
+        Some(&fixture.project),
+        output,
+        &summary.run_id,
+        summary,
+        &files,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(failure.to_string().contains(needle), "{failure}");
+}
+
+#[test]
+fn bundle_rejects_atom_concepts_not_backed_by_database() {
+    let (fixture, output, summary, files) = exported_fixture("atom-concept-db");
+    let database = fixture.project.join(".noetome-compile/compile.sqlite");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    let removed = connection.execute("DELETE FROM atom_concepts", []).unwrap();
+    assert!(removed > 0, "fixture must record atom concept links");
+    drop(connection);
+    let failure = super::super::export::validate_export_bundle_with_project(
+        Some(&fixture.project),
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        failure.to_string().contains("原子概念关联与编译库不一致"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn read_snapshot_reports_stale_running_as_interrupted_under_lease() {
+    let fixture = Fixture::new(&[("Diffusion text.", "text_ready")]);
+    let (store, run) = fixture.run();
+    let _unit = fixture.prepare_all(&store, &run).remove(0);
+    store.set_status(&run, "running", "extract").unwrap();
+    let lease = store.lease(&run).unwrap();
+    let snapshot = store.read_snapshot().unwrap();
+    assert_eq!(
+        snapshot.summary_with_lease(&run).unwrap().status,
+        "interrupted"
+    );
+    // Without the lease flag the probe opens the worker lock itself and sees
+    // the live lease as an active compiler, so the raw status stays running.
+    assert_eq!(snapshot.summary(&run).unwrap().status, "running");
+    drop(snapshot);
+    drop(lease);
+}
+
+#[test]
+fn bundle_rejects_evidence_quote_forged_with_matching_digest() {
+    let (fixture, output, summary, _files) = exported_fixture("evidence-quote-truth");
+    let mut rows = index_lines(&output, "evidence");
+    let quote = rows[0]["quote"].as_str().unwrap().to_string();
+    let mut bytes = quote.as_bytes().to_vec();
+    let index = bytes
+        .iter()
+        .position(u8::is_ascii_alphabetic)
+        .expect("fixture evidence quote must contain an ASCII letter");
+    bytes[index] = if bytes[index] == b'A' { b'B' } else { b'A' };
+    let forged = String::from_utf8(bytes).unwrap();
+    assert_ne!(forged, quote);
+    rows[0]["quote"] = json!(forged);
+    rows[0]["excerpt_sha256"] = json!(sha256(forged.as_bytes()));
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/evidence.ndjson",
+        &rows,
+        "证据引文与保存页原文不一致",
+    );
+}
+
+#[test]
+fn bundle_rejects_unit_identity_not_bound_to_database() {
+    let (fixture, output, summary, _files) = exported_fixture("unit-identity-truth");
+    let mut rows = index_lines(&output, "units");
+    rows[0]["unit_id"] = json!(Uuid::new_v4().to_string());
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/units.ndjson",
+        &rows,
+        "单元身份不在编译库中",
+    );
+}
+
+#[test]
+fn bundle_rejects_unit_excerpt_digest_without_page_truth() {
+    let (fixture, output, summary, _files) = exported_fixture("unit-excerpt-truth");
+    let mut rows = index_lines(&output, "units");
+    rows[0]["excerpt_sha256"] = json!(sha256(b"forged unit excerpt"));
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/units.ndjson",
+        &rows,
+        "单元摘录摘要与保存页原文不一致",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_geometry_not_matching_saved_page() {
+    let (fixture, output, summary, _files) = region_exported_fixture("region-geometry-truth");
+    let mut rows = region_rows(&output);
+    rows[0]["geometry"]["width_pt"] = json!(1.0);
+    rows[0]["geometry"]["height_pt"] = json!(1.0);
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "来源定位几何信息与保存页不一致",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_region_not_matching_saved_page() {
+    let (fixture, output, summary, _files) = region_exported_fixture("region-truth");
+    let mut rows = region_rows(&output);
+    rows[0]["regions"][0]["bbox"] = json!([11, 21, 201, 101]);
+    assert_integrity_failure_with_project(
+        &fixture,
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "来源定位区域与保存页候选区域不一致",
+    );
+}
+
+#[test]
+fn bundle_rejects_appended_scope_note_claiming_completion() {
+    let (fixture, output, summary, _files) = exported_fixture("scope-note-appended");
+    let path = output.join("处理范围.md");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("\n全部完成。\n");
+    let files = rewrite_artifact_and_report(&output, "处理范围.md", text.as_bytes());
+    let failure = super::super::export::validate_export_bundle_with_project(
+        Some(&fixture.project),
+        &output,
+        &summary.run_id,
+        &summary,
+        &files,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        failure
+            .to_string()
+            .contains("处理范围.md正文与运行摘要不一致")
+    );
+}
+
+#[test]
+fn bundle_rejects_duplicate_atom_evidence_links() {
+    let (_fixture, output, summary, _files) = exported_fixture("atom-link-duplicate");
+    let mut rows = index_lines(&output, "atoms");
+    let duplicate = rows[0]["evidence_links"][0].clone();
+    rows[0]["evidence_links"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/atoms.ndjson",
+        &rows,
+        "原子证据链接重复",
+    );
+}
+
+#[test]
+fn bundle_rejects_page_issue_with_ledger_fields() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("page-issue-ledger");
+    let mut rows = index_lines(&output, "pages");
+    rows[0]["source_issues"][0]["scope"] = json!("page:forged:1:0");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/pages.ndjson",
+        &rows,
+        "页级问题包含事项表字段",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_zero_area_region_bbox() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-zero-area");
+    let mut rows = region_rows(&output);
+    rows[0]["regions"][0]["bbox"] = json!([100, 20, 100, 50]);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "面积必须为正",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_empty_region_asset() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-empty-asset");
+    let mut rows = region_rows(&output);
+    rows[0]["regions"][0]["assets"] = json!([""]);
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "资产为空或格式无效",
+    );
+}
+
+#[test]
+fn precise_bundle_rejects_unknown_bbox_scope() {
+    let (_fixture, output, summary, _files) = region_exported_fixture("region-bbox-scope");
+    let mut rows = region_rows(&output);
+    rows[0]["regions"][0]["bbox_scope"] = json!("page");
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &rows,
+        "坐标范围无效",
+    );
 }

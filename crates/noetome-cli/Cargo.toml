@@ -26,6 +26,9 @@ win32job = "=2.0.3"
 winapi-util = "=0.1.11"
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["fs"] }
+
 [build-dependencies]
 sha2 = "=0.10.9"
 

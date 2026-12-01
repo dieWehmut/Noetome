@@ -136,6 +136,76 @@ pub(super) fn guarded(path: &Path, create: bool, directory: bool) -> Result<File
     Ok(file)
 }
 
+pub(super) struct ReadSnapshot<'a> {
+    store: &'a Store,
+    transaction: Option<Transaction<'a>>,
+}
+impl ReadSnapshot<'_> {
+    fn connection(&self) -> &Connection {
+        &**self
+            .transaction
+            .as_ref()
+            .expect("read snapshot transaction remains open")
+    }
+    pub(super) fn summary(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
+        self.store.summary_in(self.connection(), run_id, false)
+    }
+    /// Summary for a caller that already owns the run lease. A persisted
+    /// `running` status is stale in that case: the lease proves no live
+    /// compiler owns the worker lock, so report it as interrupted instead of
+    /// probing the same lock again (which the lease itself would block).
+    pub(super) fn summary_with_lease(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
+        self.store.summary_in(self.connection(), run_id, true)
+    }
+    pub(super) fn config(&self, run_id: &str) -> Result<CompileConfig, ProjectError> {
+        self.store.config_in(self.connection(), run_id)
+    }
+    pub(super) fn evidence(&self, run_id: &str, id: &str) -> Result<Value, ProjectError> {
+        self.store.evidence_in(self.connection(), run_id, id)
+    }
+    pub(super) fn query(
+        &self,
+        run_id: &str,
+        kind: &str,
+        offset: u64,
+        limit: u32,
+        search: &str,
+    ) -> Result<Value, ProjectError> {
+        self.store
+            .query_in(self.connection(), run_id, kind, offset, limit, search)
+    }
+    /// Concept links are stored separately from the atom JSON. The exporter
+    /// must prove the two agree rather than trusting either copy alone.
+    pub(super) fn atom_concept_links(
+        &self,
+        run_id: &str,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, ProjectError> {
+        self.store.run_directory_in(self.connection(), run_id)?;
+        let mut statement = self
+            .connection()
+            .prepare("SELECT atom_id,concept_id FROM atom_concepts WHERE run_id=?1 ORDER BY atom_id,concept_id")
+            .map_err(db)?;
+        let mut links = BTreeMap::<String, BTreeSet<String>>::new();
+        for row in statement
+            .query_map(params![run_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db)?
+        {
+            let (atom_id, concept_id) = row.map_err(db)?;
+            links.entry(atom_id).or_default().insert(concept_id);
+        }
+        Ok(links)
+    }
+}
+impl Drop for ReadSnapshot<'_> {
+    fn drop(&mut self) {
+        if let Some(transaction) = self.transaction.take() {
+            let _ = transaction.rollback();
+        }
+    }
+}
+
 impl Store {
     pub(super) fn open(project: &Path) -> Result<Option<Self>, ProjectError> {
         Self::open_inner(project, false)
@@ -316,11 +386,27 @@ impl Store {
         self.verify()?;
         Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate).map_err(db)
     }
-    pub(super) fn run_directory(&self, run_id: &str) -> Result<PathBuf, ProjectError> {
-        uuid(run_id)?;
+    pub(super) fn read_snapshot(&self) -> Result<ReadSnapshot<'_>, ProjectError> {
         self.verify()?;
-        let expected: String = self
-            .connection
+        let transaction =
+            Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)
+                .map_err(db)?;
+        Ok(ReadSnapshot {
+            store: self,
+            transaction: Some(transaction),
+        })
+    }
+    pub(super) fn run_directory(&self, run_id: &str) -> Result<PathBuf, ProjectError> {
+        self.verify()?;
+        self.run_directory_in(&self.connection, run_id)
+    }
+    fn run_directory_in(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+    ) -> Result<PathBuf, ProjectError> {
+        uuid(run_id)?;
+        let expected: String = connection
             .query_row(
                 "SELECT directory_identity FROM runs WHERE run_id=?1",
                 [run_id],
@@ -399,9 +485,16 @@ impl Store {
         Ok(run_id)
     }
     pub(super) fn config(&self, run_id: &str) -> Result<CompileConfig, ProjectError> {
-        self.run_directory(run_id)?;
-        let (raw, hash): (String, String) = self
-            .connection
+        self.verify()?;
+        self.config_in(&self.connection, run_id)
+    }
+    fn config_in(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+    ) -> Result<CompileConfig, ProjectError> {
+        self.run_directory_in(connection, run_id)?;
+        let (raw, hash): (String, String) = connection
             .query_row(
                 "SELECT config_json,config_sha256 FROM runs WHERE run_id=?1",
                 [run_id],
@@ -413,8 +506,14 @@ impl Store {
         Ok(config)
     }
     fn sources(&self, run_id: &str) -> Result<Vec<SourceScope>, ProjectError> {
-        let mut query = self
-            .connection
+        self.sources_in(&self.connection, run_id)
+    }
+    fn sources_in(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+    ) -> Result<Vec<SourceScope>, ProjectError> {
+        let mut query = connection
             .prepare("SELECT scope_json,scope_sha256 FROM sources WHERE run_id=?1 ORDER BY ordinal")
             .map_err(db)?;
         query
@@ -444,16 +543,32 @@ impl Store {
         ids.iter().map(|id| self.summary(id)).collect()
     }
     fn count(&self, sql: &str, run_id: &str) -> Result<u64, ProjectError> {
-        let value: i64 = self
-            .connection
+        self.count_in(&self.connection, sql, run_id)
+    }
+    fn count_in(
+        &self,
+        connection: &Connection,
+        sql: &str,
+        run_id: &str,
+    ) -> Result<u64, ProjectError> {
+        let value: i64 = connection
             .query_row(sql, [run_id], |r| r.get(0))
             .map_err(db)?;
         u64::try_from(value).map_err(|_| invalid("负计数。"))
     }
     pub(super) fn summary(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
-        self.run_directory(run_id)?;
-        let (mut status,stage,created_at,revision,code,message,paused,cancelled):(String,String,String,i64,Option<String>,Option<String>,bool,bool)=self.connection.query_row("SELECT status,stage,created_at,ir_revision,error_code,error_message,pause_requested!=0,cancel_requested!=0 FROM runs WHERE run_id=?1",[run_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).map_err(db)?;
-        let sources = self.sources(run_id)?;
+        self.verify()?;
+        self.summary_in(&self.connection, run_id, false)
+    }
+    fn summary_in(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+        lease_held: bool,
+    ) -> Result<RunSummary, ProjectError> {
+        self.run_directory_in(connection, run_id)?;
+        let (mut status,stage,created_at,revision,code,message,paused,cancelled):(String,String,String,i64,Option<String>,Option<String>,bool,bool)=connection.query_row("SELECT status,stage,created_at,ir_revision,error_code,error_message,pause_requested!=0,cancel_requested!=0 FROM runs WHERE run_id=?1",[run_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).map_err(db)?;
+        let sources = self.sources_in(connection, run_id)?;
         let physical_pages = sources.iter().try_fold(0u64, |n, s| {
             n.checked_add(s.physical_pages as u64)
                 .ok_or_else(|| invalid("物理页计数溢出。"))
@@ -465,13 +580,17 @@ impl Store {
         let out_of_scope_pages = physical_pages
             .checked_sub(selected_pages)
             .ok_or_else(|| invalid("所选页数超过原书总页数。"))?;
-        let request_strategy_version = self.config(run_id)?.strategy_version()?;
-        let prepared_pages = self.count("SELECT count(*) FROM pages WHERE run_id=?1", run_id)?;
+        let request_strategy_version = self.config_in(connection, run_id)?.strategy_version()?;
+        let prepared_pages = self.count_in(
+            connection,
+            "SELECT count(*) FROM pages WHERE run_id=?1",
+            run_id,
+        )?;
         if prepared_pages > selected_pages {
             return Err(invalid("已准备页数超过固定范围。"));
         }
         let unprepared_pages = selected_pages - prepared_pages;
-        let failed_pages = self.count("SELECT count(*) FROM pages p WHERE p.run_id=?1 AND (p.status='failed' OR EXISTS (SELECT 1 FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='failed'))", run_id)?;
+        let failed_pages = self.count_in(connection, "SELECT count(*) FROM pages p WHERE p.run_id=?1 AND (p.status='failed' OR EXISTS (SELECT 1 FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='failed'))", run_id)?;
         if cancelled {
             status = "cancelled".into();
         } else if code.is_some()
@@ -480,11 +599,17 @@ impl Store {
             // A pause is a scheduling request, not permission to clear a global stop.
         } else if paused {
             status = "paused".into();
-        } else if status == "running" && !self.active(run_id)? {
-            status = "interrupted".into();
+        } else if status == "running" {
+            if lease_held || !self.active(run_id)? {
+                status = "interrupted".into();
+            }
         }
-        let atoms = self.count("SELECT count(*) FROM atoms WHERE run_id=?1", run_id)?;
-        let unresolved_prepared_count: i64 = self.connection.query_row(
+        let atoms = self.count_in(
+            connection,
+            "SELECT count(*) FROM atoms WHERE run_id=?1",
+            run_id,
+        )?;
+        let unresolved_prepared_count: i64 = connection.query_row(
             "SELECT count(*) FROM pages p WHERE p.run_id=?1 AND (
                 p.status IN ('pending','needs_ocr','needs_review','failed')
                 OR EXISTS (SELECT 1 FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status!='confirmed')
@@ -508,24 +633,43 @@ impl Store {
             prepared_pages,
             unprepared_pages,
             failed_pages,
-            units_total: self.count("SELECT count(*) FROM units WHERE run_id=?1", run_id)?,
-            units_confirmed: self.count(
+            units_total: self.count_in(
+                connection,
+                "SELECT count(*) FROM units WHERE run_id=?1",
+                run_id,
+            )?,
+            units_confirmed: self.count_in(
+                connection,
                 "SELECT count(*) FROM units WHERE run_id=?1 AND status='confirmed'",
                 run_id,
             )?,
-            units_failed: self.count(
+            units_failed: self.count_in(
+                connection,
                 "SELECT count(*) FROM units WHERE run_id=?1 AND status='failed'",
                 run_id,
             )?,
-            pending_ocr_pages: self.count(
+            pending_ocr_pages: self.count_in(
+                connection,
                 "SELECT count(*) FROM pages WHERE run_id=?1 AND status='needs_ocr'",
                 run_id,
             )?,
             unresolved_pages: unprepared_pages + unresolved_prepared_pages,
-            concepts: self.count("SELECT count(*) FROM concepts WHERE run_id=?1", run_id)?,
+            concepts: self.count_in(
+                connection,
+                "SELECT count(*) FROM concepts WHERE run_id=?1",
+                run_id,
+            )?,
             atoms,
-            evidence: self.count("SELECT count(*) FROM evidence WHERE run_id=?1", run_id)?,
-            attempts: self.count("SELECT count(*) FROM attempts WHERE run_id=?1", run_id)?,
+            evidence: self.count_in(
+                connection,
+                "SELECT count(*) FROM evidence WHERE run_id=?1",
+                run_id,
+            )?,
+            attempts: self.count_in(
+                connection,
+                "SELECT count(*) FROM attempts WHERE run_id=?1",
+                run_id,
+            )?,
             ir_revision: u64::try_from(revision).map_err(|_| invalid("IR修订号无效。"))?,
             knowledge_status: if atoms > 0 { "unverified" } else { "pending" }.into(),
             scientific_quality: "not_run".into(),
@@ -1512,7 +1656,19 @@ impl Store {
         limit: u32,
         search: &str,
     ) -> Result<Value, ProjectError> {
-        self.run_directory(run_id)?;
+        self.verify()?;
+        self.query_in(&self.connection, run_id, kind, offset, limit, search)
+    }
+    fn query_in(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+        kind: &str,
+        offset: u64,
+        limit: u32,
+        search: &str,
+    ) -> Result<Value, ProjectError> {
+        self.run_directory_in(connection, run_id)?;
         if !(1..=50).contains(&limit) || search.len() > 4096 {
             return Err(error(
                 "COMPILE_QUERY",
@@ -1523,7 +1679,7 @@ impl Store {
             if !search.is_empty() {
                 return Err(error("COMPILE_QUERY", "物理范围分页不提供全文搜索。"));
             }
-            return self.scope_query(run_id, kind, offset, limit);
+            return self.scope_query_in(connection, run_id, kind, offset, limit);
         }
         let table = match kind {
             "concepts" => "concepts",
@@ -1535,8 +1691,7 @@ impl Store {
         let sql = format!(
             "SELECT count(*) FROM {table} WHERE run_id=?1 AND instr(lower(json),lower(?2))>0"
         );
-        let total: i64 = self
-            .connection
+        let total: i64 = connection
             .query_row(&sql, params![run_id, search], |r| r.get(0))
             .map_err(db)?;
         let order = match kind {
@@ -1555,7 +1710,7 @@ impl Store {
         // Legacy queries retain their original UUID ordering and stored bytes.
         let sql = if kind == "atoms"
             && matches!(
-                self.config(run_id)?.strategy_version()?,
+                self.config_in(connection, run_id)?.strategy_version()?,
                 PRECISE_REQUEST_STRATEGY
                     | ANCHOR_REQUEST_STRATEGY
                     | COMPACT_REQUEST_STRATEGY
@@ -1575,7 +1730,7 @@ impl Store {
                 "SELECT {columns} FROM {table} WHERE run_id=?1 AND instr(lower(json),lower(?2))>0 ORDER BY {order} LIMIT ?3 OFFSET ?4"
             )
         };
-        let mut query = self.connection.prepare(&sql).map_err(db)?;
+        let mut query = connection.prepare(&sql).map_err(db)?;
         let mut items = vec![];
         for row in query
             .query_map(params![run_id, search, limit, integer(offset)?], |r| {
@@ -1602,8 +1757,9 @@ impl Store {
             json!({"schema_version":1,"run_id":run_id,"kind":kind,"offset":offset,"limit":limit,"total":total,"items":items}),
         )
     }
-    fn scope_query(
+    fn scope_query_in(
         &self,
+        connection: &Connection,
         run_id: &str,
         kind: &str,
         offset: u64,
@@ -1613,8 +1769,8 @@ impl Store {
         let total;
         if kind == "pages" {
             let sentence_boundaries =
-                uses_sentence_boundaries(self.config(run_id)?.strategy_version()?);
-            let sources = self.sources(run_id)?;
+                uses_sentence_boundaries(self.config_in(connection, run_id)?.strategy_version()?);
+            let sources = self.sources_in(connection, run_id)?;
             total = sources.iter().try_fold(0u64, |n, source| {
                 n.checked_add(u64::from(source.physical_pages))
                     .ok_or_else(|| invalid("物理范围计数溢出。"))
@@ -1629,7 +1785,7 @@ impl Store {
                 let first = skip as u32 + 1;
                 skip = 0;
                 for number in first..=source.physical_pages {
-                    let saved:Option<(String,String,i64,i64,i64,String)>=self.connection.query_row("SELECT p.page_sha256,p.status,(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number),(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='confirmed'),(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='failed'),p.issues_json FROM pages p WHERE p.run_id=?1 AND p.source_id=?2 AND p.page_number=?3",params![run_id,source.source_id,number],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(db)?;
+                    let saved:Option<(String,String,i64,i64,i64,String)>=connection.query_row("SELECT p.page_sha256,p.status,(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number),(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='confirmed'),(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='failed'),p.issues_json FROM pages p WHERE p.run_id=?1 AND p.source_id=?2 AND p.page_number=?3",params![run_id,source.source_id,number],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(db)?;
                     let in_scope = source.contains_page(number);
                     if !in_scope && saved.is_some() {
                         return Err(invalid("固定范围外出现已准备页。"));
@@ -1659,17 +1815,29 @@ impl Store {
                             None,
                         ));
                     let mut item = json!({"source_id":source.source_id,"source_sha256":source.source_sha256,"page_number":number,"page_sha256":sha,"in_scope":in_scope,"status":status,"units_total":units,"units_confirmed":confirmed,"units_failed":failed});
-                    if sentence_boundaries {
-                        item["compile_issues"] = match saved_issues {
-                            Some(raw) => {
-                                let saved: Value = decode(&raw)?;
-                                let issues = saved["compile_issues"]
+                    let (compile_issues, source_issues) = match saved_issues {
+                        Some(raw) => {
+                            let saved: Value = decode(&raw)?;
+                            if sentence_boundaries {
+                                let source = saved["source_issues"]
+                                    .as_array()
+                                    .ok_or_else(|| invalid("固定页缺少原页问题清单。"))?;
+                                let compile = saved["compile_issues"]
                                     .as_array()
                                     .ok_or_else(|| invalid("固定页缺少编译切分问题清单。"))?;
-                                json!(issues)
+                                (Some(json!(compile)), json!(source))
+                            } else {
+                                let source = saved
+                                    .as_array()
+                                    .ok_or_else(|| invalid("固定页问题清单不是数组。"))?;
+                                (None, json!(source))
                             }
-                            None => json!([]),
-                        };
+                        }
+                        None => (None, json!([])),
+                    };
+                    item["source_issues"] = source_issues;
+                    if let Some(compile_issues) = compile_issues {
+                        item["compile_issues"] = compile_issues;
                     }
                     items.push(item);
                     if items.len() == limit as usize {
@@ -1681,8 +1849,12 @@ impl Store {
                 }
             }
         } else {
-            total = self.count("SELECT count(*) FROM units WHERE run_id=?1", run_id)?;
-            let mut query=self.connection.prepare("SELECT u.unit_json,u.unit_sha256,u.status FROM units u JOIN sources s ON s.run_id=u.run_id AND s.source_id=u.source_id WHERE u.run_id=?1 ORDER BY s.ordinal,u.page_number,u.ordinal LIMIT ?2 OFFSET ?3").map_err(db)?;
+            total = self.count_in(
+                connection,
+                "SELECT count(*) FROM units WHERE run_id=?1",
+                run_id,
+            )?;
+            let mut query=connection.prepare("SELECT u.unit_json,u.unit_sha256,u.status FROM units u JOIN sources s ON s.run_id=u.run_id AND s.source_id=u.source_id WHERE u.run_id=?1 ORDER BY s.ordinal,u.page_number,u.ordinal LIMIT ?2 OFFSET ?3").map_err(db)?;
             for row in query
                 .query_map(params![run_id, limit, integer(offset)?], |r| {
                     Ok((
@@ -1703,10 +1875,18 @@ impl Store {
         )
     }
     pub(super) fn evidence(&self, run_id: &str, id: &str) -> Result<Value, ProjectError> {
-        self.run_directory(run_id)?;
+        self.verify()?;
+        self.evidence_in(&self.connection, run_id, id)
+    }
+    fn evidence_in(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+        id: &str,
+    ) -> Result<Value, ProjectError> {
+        self.run_directory_in(connection, run_id)?;
         uuid(id)?;
-        let (raw, hash): (String, String) = self
-            .connection
+        let (raw, hash): (String, String) = connection
             .query_row(
                 "SELECT json,sha256 FROM evidence WHERE run_id=?1 AND evidence_id=?2",
                 params![run_id, id],
