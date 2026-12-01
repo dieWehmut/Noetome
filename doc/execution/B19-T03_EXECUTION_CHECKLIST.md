@@ -12,7 +12,7 @@
 | 项 | 状态 |
 | --- | --- |
 | 导出一致性实现（快照、staging、no-replace 发布、全量校验） | 完成，WSL production_compile 252 passed |
-| 三路对抗审查 | rev-export-b GO；rev-export-a2、rev-export-c 的 P1 已修；P1-1 复核子代理（c2/c3）中途死亡，**修复尚无独立复核结论** |
+| 三路对抗审查 | rev-export-b GO；rev-export-a2、rev-export-c 的 P1 已修；P1-1 经 rev-p11-final 只读复核 **GO** |
 | 真实导出 + 独立审计 + 独立回读 | 完成（t03 Vault，AUDIT PASS，35,900 checks / 0 mismatch） |
 | Obsidian 最低支持 1.6.7 + 当前稳定 1.15.1 阅读最终测试 Vault | 完成（两版 413/413 链接，0 未解析，0 控制台错误） |
 | 安装版章节闭环、干净安装/卸载/重装、`0.3.0-test.2` | **阻塞**：本机缺 Windows MSVC 工具链，无法构建 Windows CLI/桌面/安装器 |
@@ -40,7 +40,7 @@
 | --- | --- | --- | --- |
 | rev-export-b | 发布状态机与失败路径 | **GO**，无 P0/P1 | 7 个 P2：失败 destination 标记无身份核对且零覆盖；marker 原地重写非原子；三个测试名/分支 overclaim（已改名其一）；Unix NOREPLACE 在 v9fs 报 EINVAL 无回退；finalize 与 publish 重复写 manifest；失败 staging 无 GC；P3 若干 |
 | rev-export-a2 | 渲染保真 | 原 **NO-GO**（唯一 P1：ExportTruth 载入从未读取的字段） | P1 已修（字段与查询删除）；其余逐项核对等价：笔记路径/标题/别名、precise 单章与三段章节、块标记、notes_index blocks、学习笔记链接、append_precise_details 文本、遍历顺序、emitted_atoms 作用域 |
-| rev-export-c | ReadSnapshot 与测试强度 | 原 **NO-GO**（唯一阻断 P1-1：attempt_units/atom_concept_links 载入后从不读取，DB 级跨表校验未落地） | P1-1 已修：删除死字段与死方法，新增 `load_atom_concept_truth` 并接入 `validate_export_indexes`；新增两个测试（DB 篡改触发 `COMPILE_EXPORT_INTEGRITY`、持 lease 时 stale running 报 interrupted）；**复核未完成**：c2 运行约 40 分钟后死亡，精简复核 c3 亦无收尾消息 |
+| rev-export-c | ReadSnapshot 与测试强度 | 原 **NO-GO**（唯一阻断 P1-1：attempt_units/atom_concept_links 载入后从不读取，DB 级跨表校验未落地） | P1-1 已修：删除死字段与死方法，新增 `load_atom_concept_truth` 并接入 `validate_export_indexes`；新增两个测试（DB 篡改触发 `COMPILE_EXPORT_INTEGRITY`、持 lease 时 stale running 报 interrupted）；复核：c2 运行约 40 分钟后死亡，精简 c3 亦无收尾消息；rev-p11-final 只读复核 **GO**——比对经 `required`→`read_snapshot` 读 compile.sqlite、逐原子双向比集合、测试真删行且断言错误码与消息、252 passed |
 
 ## 已执行检查（2026-12-01，WSL）
 
@@ -95,7 +95,7 @@
 
 ## 下一轮执行顺序
 
-1. 重派 P1-1 独立复核（子代理连续死亡）；有 P0/P1 立即修并复跑 252 项与 fmt/check。
+1. P1-1 已复核 GO；若后续改动涉及导出校验，复跑 252 项与 fmt/check。
 2. VS Build Tools 装好后：修 `build-release.ps1` P0-1/P1 → 复审 GO → 在 D: clean worktree 构建安装器 → 分阶段安装到隔离新根 → 安装版 UI 章节闭环 → 对安装版 Vault 跑 independent-readback 与 Obsidian 双版本 → 卸载/重装/恢复回执。
 3. 更新 `doc/validation/B19-T03.md`、STATUS/TODO/DONE/tasks.json、NEXT_STEPS；`python scripts/devlog.py complete` 与 `check`；最终提交、打 tag `v0.3.0-test.2`、推送并核对远端。
 
