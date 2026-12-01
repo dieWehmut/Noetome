@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B19-T02"
       ],
@@ -5746,6 +5746,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "本轮先实现导出一致性：同一 SQLite 读快照、manifest 前完整文件/大小/SHA/映射链接对账、失败保留 incomplete；再做安装版章节、Obsidian 阅读与安装卸载重装回执",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-01T10:46:28Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "导出实现、真实导出、独立审计/回读与 Obsidian 双版本阅读已完成并推送 37affa6；安装版章节闭环、干净安装/卸载/重装与 0.3.0-test.2 因本机缺 Windows MSVC 工具链（vswhere 空、无 link.exe/msvcrt.lib、非管理员不能静默安装）阻塞，等待用户手动安装 VS Build Tools 2022（C++ 桌面开发）后 reopen。P1-1 修复仍缺独立复核（c2/c3 子代理中途死亡）。",
           "validation": [],
           "artifacts": []
         }
