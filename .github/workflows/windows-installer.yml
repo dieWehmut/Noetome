@@ -47,7 +47,13 @@ jobs:
           $taskPayloadReceipt | ConvertTo-Json -Depth 8 | Set-Content "$env:TASK_EVIDENCE_DIR/payload-stage-receipt.json" -Encoding utf8
           if ($taskPayloadReceipt.manifest_sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Structured preparation receipt SHA is missing.' }
           "NOETOME_INSTALLER_MANIFEST_SHA256=$($taskPayloadReceipt.manifest_sha256)" >> $env:GITHUB_ENV
-          & $env:NOETOME_TEST_PYTHON -I -B -X utf8 scripts/verify_windows_installer_payload.py target/windows-installer-payload --json --probe-runtime --manifest-sha256 $taskPayloadReceipt.manifest_sha256 *>&1 | Tee-Object "$env:TASK_EVIDENCE_DIR/payload-audit.json"
+          $taskStagedManifest = "target/windows-installer-payload/payload-manifest.json"
+          $taskStagedManifestHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $taskStagedManifest).Hash.ToLowerInvariant()
+          if ($taskStagedManifestHash -ne $taskPayloadReceipt.manifest_sha256) { throw "Staged payload manifest does not match the preparation receipt SHA." }
+          # CI stages the payload in this same run, so no external runtime-tree pin can exist here. This audit
+          # therefore runs the legacy static scope and is not release evidence; a release build passes
+          # --manifest-sha256, --runtime-tree-manifest and --runtime-tree-sha256 from approved inputs.
+          & $env:NOETOME_TEST_PYTHON -I -B -X utf8 scripts/verify_windows_installer_payload.py target/windows-installer-payload --json --probe-runtime *>&1 | Tee-Object "$env:TASK_EVIDENCE_DIR/payload-audit.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item target/windows-installer-payload/payload-manifest.json "$env:TASK_EVIDENCE_DIR/"
       - name: Build native NSIS with offline WebView2 installer

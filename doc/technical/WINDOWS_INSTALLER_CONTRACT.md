@@ -24,7 +24,7 @@
 
 清单 schema_version=1、producer=`noetome-windows-installer-payload`，记录 source_commit（完整40位）、target=`x86_64-pc-windows-msvc`、build_profile、version、source_inputs、totals 和按 POSIX 路径排序的 files。每行为 `{path,bytes,sha256,source}`。`payload-manifest.json` 自身及派生 `payload-manifest.sha256` 不进入 files，避免自引用；其摘要还应保留到构建外部 receipt。安装器和源构建的 SHA 分别记录，清单不等于代码签名。
 
-独立审计器 `python scripts/verify_windows_installer_payload.py <root> --json` 必须核对精确清单、摘要、普通无链接文件、全部冻结资源原字节、Python/CLI/VC 的 x64 PE、运行环境锁与许可证；失败退出非零。`--manifest-sha256` 可提供构建外部可信摘要；原生 Windows 再加 `--probe-runtime` 真实检查版本、包与许可证。样例仅证明作者工程链路，真实模型调用、科学正确率、安装后原生 UI 分别取证。
+独立审计器 `python scripts/verify_windows_installer_payload.py <root> --json` 必须核对精确清单、摘要、普通无链接文件、全部冻结资源原字节、Python/CLI/VC 的 x64 PE、运行环境锁与许可证；失败退出非零。发布证据必须同时提供 `--manifest-sha256`、`--runtime-tree-manifest` 与 `--runtime-tree-sha256`：三个钉值齐全且全部检查通过时结果才输出 `release_eligible=true` 与 `audit_scope=release`，更细范围记在 `audit_scope_detail`；三者缺一即 `invalid-arguments` 并失败；完全不给钉值时按 `legacy-static` 运行（`release_eligible=false`），仅作静态自查，不能作为发布证据。原生 Windows 再加 `--probe-runtime` 真实检查版本、包与许可证。样例仅证明作者工程链路，真实模型调用、科学正确率、安装后原生 UI 分别取证。
 
 WebView2 构建选用 `offlineInstaller` 且 silent=true，把固定架构安装器纳入 NSIS；下载发生在构建阶段。只有实际打包和缺 WebView2 安装验证完成后，才能确认该安装路径无需运行时下载。基础配置、用户原有设置和当前用户安装模式保持独立约束。
 
