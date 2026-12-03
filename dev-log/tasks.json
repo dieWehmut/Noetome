@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B19-T02"
       ],
@@ -5755,6 +5755,24 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "导出实现、真实导出、独立审计/回读与 Obsidian 双版本阅读已完成并推送 37affa6；安装版章节闭环、干净安装/卸载/重装与 0.3.0-test.2 因本机缺 Windows MSVC 工具链（vswhere 空、无 link.exe/msvcrt.lib、非管理员不能静默安装）阻塞，等待用户手动安装 VS Build Tools 2022（C++ 桌面开发）后 reopen。P1-1 修复仍缺独立复核（c2/c3 子代理中途死亡）。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-02T12:18:16Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "Windows x64 MSVC/SDK 编译、链接和运行已通过，解除原工具链阻塞。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-02T12:18:16Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "恢复 B19-T03，继续构建门禁修复和独立复审；尚未正式构建。",
           "validation": [],
           "artifacts": []
         }
