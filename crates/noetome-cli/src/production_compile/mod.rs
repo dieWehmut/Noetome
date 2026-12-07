@@ -12,6 +12,8 @@ mod model;
 mod precise_evidence;
 #[cfg(test)]
 mod precise_tests;
+#[cfg(test)]
+mod preflight_tests;
 mod provider;
 #[cfg(test)]
 mod scope_tests;
@@ -156,8 +158,34 @@ pub fn list(project: &Path) -> Result<Vec<RunSummary>, ProjectError> {
 }
 pub fn status(project: &Path, run_id: &str) -> Result<RunSummary, ProjectError> {
     let store = required(project)?;
-    let mut summary = store.summary(run_id)?;
+    let summary = store.summary(run_id)?;
     let config = store.config(run_id)?;
+    status_with_budget(summary, &config)
+}
+
+/// Preflight order is validate, then budget open, then bind. The pinned
+/// configuration is loaded first, `provider::validate_config` rejects an
+/// unusable provider configuration before any budget authority is opened, the
+/// budget authority is opened next, and only then does `bind` run. A rejected
+/// configuration or an unusable ledger therefore never leaves a launcher bound.
+/// The launcher and the budget preflight use the same configuration snapshot.
+pub fn preflight_run_launch<T>(
+    project: &Path,
+    run_id: &str,
+    bind: impl FnOnce(&CompileConfig) -> Result<T, String>,
+) -> Result<T, String> {
+    let store = required(project).map_err(|error| error.to_string())?;
+    let config = store.config(run_id).map_err(|error| error.to_string())?;
+    provider::validate_config(&config).map_err(|error| error.to_string())?;
+    let summary = store.summary(run_id).map_err(|error| error.to_string())?;
+    status_with_budget(summary, &config).map_err(|error| error.to_string())?;
+    bind(&config)
+}
+
+fn status_with_budget(
+    mut summary: RunSummary,
+    config: &CompileConfig,
+) -> Result<RunSummary, ProjectError> {
     let mut budget = BudgetAuthority::open(&config.usage_ledger)?;
     summary.budget = Some(
         serde_json::to_value(budget.status()?)
