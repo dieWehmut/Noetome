@@ -39,6 +39,7 @@ PACKAGE_JSON = "package.json"
 ACCEPTANCE = "doc/standards/DESKTOP_ACCEPTANCE.md"
 FROZEN = "crates/noetome-desktop/packaging-frozen.json"
 INSTALL_CONFIG = "crates/noetome-desktop/tauri.install.conf.json"
+INSTALLER_PAYLOAD_SOURCE = "../../target/windows-installer-payload/"
 INSTALLER_SURFACE = (
     INSTALL_CONFIG,
     "scripts/prepare_windows_installer_payload.ps1",
@@ -535,10 +536,17 @@ def check_installer_overlay(root: Path, report: Report) -> None:
     else:
         report.ok("installer-scope", "显式安装配置，不修改窗口、标识或权限")
     bundle = overlay.get("bundle", {})
-    if bundle.get("resources") == {"../../target/windows-installer-payload/": ""}:
-        report.ok("installer-resource-layout", "目录映射保留完整运行时层级")
+    resources = bundle.get("resources")
+    if not isinstance(resources, dict):
+        report.fail("installer-resource-layout", "完整payload必须使用目录映射对象")
+        return
+    # Tauri 2.10.2 ResourcePathsIter::resource_from_path joins this target to
+    # the path relative to the source directory. Only the installation root
+    # keeps payload/noetome-desktop.exe beside the PDF runtime.
+    if resources == {INSTALLER_PAYLOAD_SOURCE: "."}:
+        report.ok("installer-resource-layout", "完整payload映射到安装根，目录映射保留嵌套运行时层级")
     else:
-        report.fail("installer-resource-layout", "完整payload必须用目录映射，不能用会扁平化的glob")
+        report.fail("installer-resource-layout", "完整payload只能以安装根'.'为目标；拒绝空值、app、父目录或额外glob")
     windows = bundle.get("windows")
     if isinstance(windows, dict) and windows.get("webviewInstallMode") == {"type": "offlineInstaller", "silent": True}:
         report.ok("installer-webview", "随包离线WebView2安装器")

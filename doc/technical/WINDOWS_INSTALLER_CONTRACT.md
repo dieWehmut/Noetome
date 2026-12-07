@@ -2,7 +2,7 @@
 
 2026-11-10 的 `v0.1.0-test.1` 按用户最新指令交付已验证的 `6fe4983` 安装包，允许当前电脑已有 VC 运行库；跨机器依赖独立部署和静态 VC 改造后续单独验收，不作为本次测试交付前置条件。范围见[已采纳决定](../requirements/DECISIONS.md)和[测试版说明](../windows/TEST_RELEASE.md)。
 
-目标为 Windows 11 x64、当前用户 NSIS 安装。安装构建显式追加 `--config crates/noetome-desktop/tauri.install.conf.json`；该文件不自动覆盖普通 Cargo、开发或 `--no-bundle` 构建。资源映射使用完整目录 `../../target/windows-installer-payload/` 到安装根空字符串，保留所有嵌套目录；禁止改用会按 basename 展平文件的 glob。
+目标为 Windows 11 x64、当前用户 NSIS 安装。安装构建显式追加 `--config crates/noetome-desktop/tauri.install.conf.json`；该文件不自动覆盖普通 Cargo、开发或 `--no-bundle` 构建。资源映射使用完整目录 `../../target/windows-installer-payload/` 到安装根 `"."`，保留所有嵌套目录；禁止改用会按 basename 展平文件的 glob。
 
 `prepare_windows_installer_payload.ps1` 接受 `-CliBinary`、`-RuntimeDir`、`-SourceCommit`，可选 `-OutputDir`、`-Quickstart`、`-BuildProfile release|debug`（默认 release）、`-PassThru`。RuntimeDir 必须是 `prepare_windows_runtime.ps1` 的完整已验证输出。所有输出写入尚不存在的独立目录，既有目录拒绝覆盖，失败现场保留。CLI 使用普通复制形成单链接文件，完整 Python 环境与许可证保留；不安装或修改用户项目、凭据、预算、现有 Noetome。
 
@@ -30,4 +30,6 @@ WebView2 构建选用 `offlineInstaller` 且 silent=true，把固定架构安装
 
 Windows 进程退出确认使用精确锁定的 `winsafe 0.0.29`，仅启用 kernel、无默认功能或传递依赖。本仓库继续禁止本地 unsafe。解析器与桌面宿主仅为当前 Job 清单内的进程打开查询/同步句柄，并在持有句柄期间复查同一 Job 成员身份；终止后在原有界清理期限内检查原进程的真实退出信号，不把清单为空当作所有内核对象已退出。库的完整许可随安装资源保留，字节进入载荷清单。
 
-目录映射与 `offlineInstaller` 语义以本仓库锁定的 `tauri-utils 2.10.2` 的 `resources.rs` 与 `config.rs` 为工程依据；对应公开源码见 [Tauri resources](https://github.com/tauri-apps/tauri/blob/tauri-utils-v2.10.2/crates/tauri-utils/src/resources.rs) 与 [配置参考](https://v2.tauri.app/reference/config/) 。
+完整 payload 的源目录 `../../target/windows-installer-payload/` 必须只映射到 `"."`，即安装根。不得使用空目标、`app`、任何父目录目标或额外 glob。锁定的 `tauri-utils 2.10.2` `ResourcePathsIter::resource_from_path` 对目录遍历执行 `dest.join(relative)`：源目录本身不增加一层，嵌套相对路径完整保留。因此 `pdf-python/...` 与 `noetome-desktop.exe` 同级，符合桌面 `current_exe().parent().join(installed)` 的寻址；空目标曾使 NSIS 生成 `app/` 子目录，不能继续使用。只读打包审计须显式拒绝回归目标，但静态检查不代替新安装器的真实安装验证。
+
+目录映射与 `offlineInstaller` 语义以本仓库锁定的 `tauri-utils 2.10.2` 的 `resources.rs` 与 `config.rs` 为工程依据；对应公开源码见 [Tauri resources](https://github.com/tauri-apps/tauri/blob/tauri-utils-v2.10.2/crates/tauri-utils/src/resources.rs) 与 [配置参考](https://v2.tauri.app/reference/config/) 。安装合同及其余打包面变更须用 `python3 scripts/verify_desktop_package.py --freeze` 显式重冻结；该文件只有文件 SHA256/长度，不是安装器签名，也不证明安装通过。

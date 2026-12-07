@@ -42,8 +42,32 @@
 
 - 官方 payload 首次真实运行 exit1，Tauri 未启动：新源码快照的 `target` 尚不存在，`prepare_windows_installer_payload.ps1` 内嵌驱动在 `out.mkdir()` 前遍历祖先并 `lstat`，触发 `FileNotFoundError`。已最小调整为先创建缺失父目录、仍拒绝已存在最终 payload；新增覆盖保护负例，Windows 原生 8 项测试及既有 payload 审计 38 项通过。旧 `b6e73bc` 快照的失败保留，只有新固定提交重跑成功才算通过。
 
+- `2a07e7b` 的真实 payload 已成功生成：4381 文件、138,329,918 B、manifest SHA256 `8550324dd6db1a7044108bc90a9493bba41881f957a7c3d13ff56c3321fc213e`，CLI SHA 与真实编译一致。官方 payload 不生成桌面二进制；另行从已核验的同一产品/配置构建复制 `noetome-desktop.exe` 至 `app/noetome-desktop.exe`，SHA256 `f27d974ba50ae06ba71107aae9f6baa6fb1337674878efc7e96fed3c24dfaf48`，单独保存 `desktop-addition.json`，不篡改官方清单。
+- 首次 Tauri 真实调用因新快照无 `node_modules` 而在 `beforeBuildCommand` 的 TypeScript 检查失败，尚无安装器。先执行锁定 `npm ci --ignore-scripts` 并保留真实 Web 构建，不用 `--no-bundle` 或跳过类型检查冒充安装器。
+
+## 真实安装器与当前安装验收边界
+
+- 固定 `2a07e7b83f0b53b2be24a90ddcfa0bd143e4071c` 的 payload 父目录修复已推送，真实官方 payload 4381 文件/138,329,918 B，manifest SHA256 `8550324dd6db1a7044108bc90a9493bba41881f957a7c3d13ff56c3321fc213e`。额外 `app/noetome-desktop.exe` 的输入与 SHA 另记 `D:\NoetomeBuilds\b19-t03-r4-output-2a07e7b\desktop-addition.json`，不把该附加步骤冒充完整 release audit。
+- 真实 Tauri 构建遇到 WebView2 `Peer disconnected`，锁定源码证明 HEAD 先计算 GUID；通过本机已核验 Clash 代理重试后下载 294,666,976 B WebView2，SHA256 `e5b687c6ac28691e4d367f2f697e702f387cac7d41c3eacb28a81af1661ad81b`、Microsoft 签名有效。旧缓存 SHA `d3cbe8fe…` 未冒充当前下载。
+- 真实 NSIS `Noetome_0.3.0_x64-setup.exe` 已生成，349,361,361 B、SHA256 `df2c31d62b3ffe4d6abe7b18bf4c1f25c06f90d0618edca53556a04c6a724a90`，Tauri exit0。安装器未进行代码签名，不能称为已签名发布。
+- Tauri 后桌面二进制必须重新固定：`noetome-desktop.exe` 23,813,120 B、SHA256 `2c75afce92020da52dc4dc42815db67a6d5f90df5f49d72f39ae13eeecb49e07`，不得沿用打包前 SHA `f27d974b…`。
+- 官方 payload 审计此前 `release_eligible=false`：自建 runtime-tree 不是固定 v1 shape，附加桌面不在官方 manifest，probe 未运行；已生成固定 v1 runtime tree（4323 文件/112,310,522 B/tree SHA `df822101…`），但须用正确参数重跑，尚未宣称 payload release 通过。
+- 本机存在旧 B19 测试安装 `Noetome-B19-T03-775717a4`，因此当前验收是隔离新安装根 + 保留旧安装/注册备份，**不是干净用户目录**。新安装/卸载/重装只针对本轮新安装器，真实模型与 Obsidian 仍未开始。
+- 旧 NSIS 已实际安装到 `D:\NoetomeBuilds\b19-t03-install`，但官方 `verify_payload` 拒绝 `app/noetome-desktop.exe`。根目录已有主程序，Tauri 把完整 payload 放入 `app/`，桌面却按 exe 同级寻找运行时。该次安装失败已保留，不能作为安装验收通过。
+- 2026-12-07 用户恢复多子代理协作，规则已提交并推送为 `e28314ca9e6f5df05851cc7b0f096372da44e731`。当前 `task-9` 由实现子代理修复 NSIS 根目录映射；`task-10` 独立审查初次因 `active child limit: 3` 未能启动。已分别停止两个旧 Ralph 子会话，未停止主会话或当前实现者，并尝试复用既有 `windows-final-a` 审查会话，但消息仍被活动名额限制拒绝；停止操作后的工具容量尚未释放，实际独立结论未交付前不能算 PASS。
+- 本轮共享任务：实现仅写 Tauri 安装资源映射、对应审计/测试和安装合同；独立审查只读核对锁定 Tauri 源码和桌面寻址。主代理负责状态文档、最终差异复核、真实重建和后续安装/卸载重装，不把静态测试或代理启动当作产品验收。
+
+### 当前执行清单
+
+1. 实现子代理 `task-9` 已完成：资源目标 `"."`、嵌套路径和非法目标负例，冻结清单真实重生成；主代理复跑 WSL/Windows 桌面 44 项、实际审计 122 项及 Windows 发布 focused 8 项均通过。
+2. `task-11` 已由 `windows-final-a` 独立静态/聚焦审查 PASS：Windows 原生桌面 34 项与安装核验 19 项通过；WSL 安装核验仍有 Windows Interop 环境失败，不计为通过。`task-10` 的 `layout-resource-fix` 审查会话 SERVER 503，后补交静态源码 PASS，未作为任务完成凭证。`task-12` 已由 `windows-release-audit-a` 替换独立复核 PASS：接受最终合同 SHA `625f06415790485ed6e1d9dbc3d12c2689afeda90c0b34782554b1004aff0970` 与冻结 SHA `b24199c0204c9c88424743ff1c880ea44f8b529616dfeffc4c9b4c37f5ddef01`，原生 Windows 52 项通过、审计 122 项无失败。以上是源码/官方模板与聚焦测试审查，不是新安装器、运行时、模型或 Obsidian 验收。
+3. 主代理在通过审查后只提交布局相关文件，生成新固定快照与 SourceManifest，运行真实 Windows ValidateOnly 和完整构建。旧 `2a07e7b` 安装器及隔离安装不作为新候选证据。
+4. 2026-12-07 22:35 主代理一次额外 Windows 复跑误用旧 `D:\NoetomeBuilds\b19-t03-r4-2a07e7b` 快照，桌面审计因旧合同/prepare 冻结漂移出现 6 failures；该结果明确不作新候选证据。后续只在新提交快照原生执行全部 Windows focused 测试，不以旧快照失败替代当前结果。
+4. 新安装器在全新隔离根完成官方 payload/PE/快捷方式/卸载重装检查；不是干净用户目录，真实模型和 Obsidian 仍未验收。
+
 ## 已知失败和未完成边界
 
 - `cargo test --workspace` 有界 60 秒退出 124，未通过；WSL Python 3.10 不满足 PDF worker 3.12.14，排除 PDF 后仍有 knowledge conflicts 序列化错误。不能宣称全量 Rust/Python 通过。
 - 先前跨盘逐文件导出超时；Windows `tar.exe` 解包中文路径失败。后续统一 WSL 原生归档、一次复制、Windows Python UTF-8 解包，并以全文件集合对账拒绝残留。
-- 当前 B19-T03 尚未完成一致导出、真实模型、同源安装版章节闭环、暂停/恢复、安装卸载重装或最低支持/当前稳定 Obsidian 阅读验收。真实构建、安装器指纹和真实 Vault 尚未开始。
+- 当前 B19-T03 尚未完成一致导出、真实模型、同源安装版章节闭环、暂停/恢复、安装卸载重装或最低支持/当前稳定 Obsidian 阅读验收。真实 Web、CLI、桌面、payload 和旧布局 NSIS 已生成；旧布局真实隔离安装未通过，未运行真实模型或真实 Vault。
+- 布局修复期间运行 WSL `python3 -m unittest -v tests.test_verify_windows_installation`：18 项通过，1 项 `test_real_powershell_shortcut_boundary` 失败，`FileNotFoundError: /tmp/.../evidence/native-shortcuts.stdout.log`。该测试需要 `NOETOME_INSTALLATION_TEST_EVIDENCE` 指向新证据目录并调用原生 PowerShell；当前环境未满足，不能计为通过，未放宽白名单。

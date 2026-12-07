@@ -13,7 +13,7 @@ import json
 import shutil
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -122,6 +122,22 @@ class PackagingTest(unittest.TestCase):
         overlay["bundle"]["resources"] = {"../../target/windows-installer-payload/**/*": ""}
         self.store(V.INSTALL_CONFIG, overlay)
         self.assert_fails("installer-resource-layout")
+
+    def test_installer_payload_maps_to_install_root_and_preserves_nested_paths(self) -> None:
+        overlay = self.load(V.INSTALL_CONFIG)
+        resources = overlay["bundle"]["resources"]
+        self.assertEqual(resources, {V.INSTALLER_PAYLOAD_SOURCE: "."})
+        nested = "pdf-python/python/Lib/site-packages/fitz/__init__.py"
+        destination = PurePosixPath(resources[V.INSTALLER_PAYLOAD_SOURCE]) / nested
+        self.assertEqual(destination.as_posix(), nested)
+
+    def test_installer_resource_target_rejects_empty_subdirectory_and_parent(self) -> None:
+        overlay = self.load(V.INSTALL_CONFIG)
+        for target in ("", "app", "../app", "payload/../app", "./app"):
+            with self.subTest(target=target):
+                overlay["bundle"]["resources"] = {V.INSTALLER_PAYLOAD_SOURCE: target}
+                self.store(V.INSTALL_CONFIG, overlay)
+                self.assert_fails("installer-resource-layout")
 
     def test_installer_bootstrapper_cannot_replace_offline_runtime(self) -> None:
         overlay = self.load(V.INSTALL_CONFIG)
