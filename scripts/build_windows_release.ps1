@@ -7,7 +7,9 @@ param(
     [Parameter(Mandatory=$true)][string]$TargetDir,
     [Parameter(Mandatory=$true)][string]$RuntimeDir,
     [string]$PythonExe,
-    [Parameter(Mandatory=$true)][string]$ToolDir,
+    [Parameter(Mandatory=$true)][string]$NpmCmd,
+    [Parameter(Mandatory=$true)][string]$CargoExe,
+    [Parameter(Mandatory=$true)][string]$TauriCmd,
     [ValidateRange(1, 14400)][int]$TimeoutSeconds = 600,
     [ValidateSet('validate-only','timeout')][string]$SelfTest,
     [switch]$ValidateOnly
@@ -87,7 +89,6 @@ if ($OutputRoot.TrimEnd('\') -eq $SourceTree.TrimEnd('\') -or $OutputRoot.Starts
 if ($OutputRoot.TrimEnd('\') -eq $TargetDir.TrimEnd('\') -or $OutputRoot.StartsWith($TargetDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or $TargetDir.StartsWith($OutputRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'OutputRoot and TargetDir must not overlap' }
 if (Test-Path -LiteralPath $TargetDir) { throw 'TargetDir already exists; never reuse or overwrite a target' }
 $RuntimeDir = Assert-NativeDirectory $RuntimeDir 'RuntimeDir'
-$ToolDir = Assert-NativeDirectory $ToolDir 'ToolDir'
 if (Test-Path -LiteralPath (Join-Path $SourceTree '.git')) { throw 'SourceTree must be an isolated snapshot without .git' }
 if (Test-Path -LiteralPath (Join-Path $SourceTree 'node_modules')) {
     $nodeModules = Get-Item -LiteralPath (Join-Path $SourceTree 'node_modules') -Force
@@ -127,10 +128,13 @@ Assert-PlainFile $runtimePython | Out-Null
 Assert-PlainFile $runtimeReceipt | Out-Null
 if ([string](Read-Json $runtimeReceipt).identity.python_version -ne '3.12.14') { throw 'PDF_RUNTIME_IDENTITY' }
 if ($PythonExe) { Assert-PlainFile ([IO.Path]::GetFullPath($PythonExe)) | Out-Null } else { $PythonExe = $runtimePython }
-$npm = Join-Path $ToolDir 'npm.cmd'
-$cargoExe = Join-Path $ToolDir 'cargo.exe'
-$tauri = Join-Path $ToolDir 'tauri.cmd'
-foreach ($tool in @($npm,$cargoExe,$tauri)) { Assert-PlainFile $tool | Out-Null }
+$npm = [IO.Path]::GetFullPath($NpmCmd)
+$cargoExe = [IO.Path]::GetFullPath($CargoExe)
+$tauri = [IO.Path]::GetFullPath($TauriCmd)
+foreach ($tool in @($npm,$cargoExe,$tauri)) {
+    if ($tool.StartsWith('\\') -or $tool -notmatch '^[A-Za-z]:\\') { throw 'Build tools must use native absolute Windows paths' }
+    Assert-PlainFile $tool | Out-Null
+}
 . (Join-Path $PSScriptRoot 'text_api_support.ps1')
 $contained = $true
 $plan = @(

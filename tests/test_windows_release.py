@@ -57,8 +57,13 @@ class WindowsReleaseTests(unittest.TestCase):
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
             "-SourceTree", str(source), "-SourceManifestPath", str(manifest),
             "-OutputRoot", str(root / "output"), "-TargetDir", target,
-            "-RuntimeDir", str(runtime), "-ToolDir", str(tools), "-ValidateOnly",
+            "-RuntimeDir", str(runtime), "-NpmCmd", str(tools / "npm.cmd"),
+            "-CargoExe", str(tools / "cargo.exe"), "-TauriCmd", str(tools / "tauri.cmd"), "-ValidateOnly",
         ]
+        for tool_name, tool_file in (("-NpmCmd", "npm.cmd"), ("-CargoExe", "cargo.exe"), ("-TauriCmd", "tauri.cmd")):
+            if tool_name in extra:
+                command[command.index(str(tools / tool_file))] = extra[extra.index(tool_name) + 1]
+                del extra[extra.index(tool_name):extra.index(tool_name) + 2]
         if "-TargetDir" in extra:
             del extra[extra.index("-TargetDir"):extra.index("-TargetDir") + 2]
         if extra:
@@ -104,12 +109,6 @@ class WindowsReleaseTests(unittest.TestCase):
             self.assertIn("TargetDir already exists", result.stdout + result.stderr)
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
 
-    def test_tool_directory_must_be_explicit_and_isolated(self):
-        script = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("[Parameter(Mandatory=$true)][string]$ToolDir", script)
-        self.assertNotIn("ToolDir = 'D:\\Noetome", script)
-        self.assertIn("$ToolDir = Assert-NativeDirectory $ToolDir 'ToolDir'", script)
-
     def test_rejects_changed_source_sha(self):
         with tempfile.TemporaryDirectory(prefix="noetome-release-sha-") as temporary:
             root = Path(temporary)
@@ -142,6 +141,24 @@ class WindowsReleaseTests(unittest.TestCase):
             self.assertRegex(result.stdout + result.stderr, r"BUILD_TIMEOUT_PID step=selftest-timeout pid=\d+")
             self.assertNotIn("BUILD_TIMEOUT_CHILD_ALIVE", result.stdout + result.stderr)
             self.assertNotIn("BUILD_TIMEOUT_UNCONFIRMED", result.stdout + result.stderr)
+
+    def test_tool_paths_must_be_explicit_and_native(self):
+        script = SCRIPT.read_text(encoding="utf-8")
+        for name in ("NpmCmd", "CargoExe", "TauriCmd"):
+            self.assertIn(f"[Parameter(Mandatory=$true)][string]${name}", script)
+        self.assertNotIn("D:\\Noetome\\node_modules", script)
+        self.assertIn("Build tools must use native absolute Windows paths", script)
+        self.assertNotIn("Join-Path $ToolDir", script)
+        with tempfile.TemporaryDirectory(prefix="noetome-release-tools-") as temporary:
+            root = Path(temporary)
+            source, manifest, runtime, tools = self.fixture(root)
+            result = self.invoke(
+                root, source, manifest, runtime, tools,
+                ["-TauriCmd", "\\\\server\\tools\\tauri.cmd"],
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("native absolute Windows paths", result.stdout + result.stderr)
+            self.assertFalse((root / "output").exists())
 
     def test_bounded_process_uses_job_and_deadline(self):
         script = SCRIPT.read_text(encoding="utf-8")
