@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_FILES = 32768
@@ -375,6 +375,40 @@ def registrations() -> list[dict]:
             except FileNotFoundError:
                 pass
     return found
+
+
+def silent_uninstall_command(install: Path) -> list[str]:
+    """Run NSIS in place; _?= must be last and is never quoted, even with spaces."""
+    selected = str(install)
+    windows_path = PureWindowsPath(selected)
+    if (
+        not isinstance(install, (Path, PureWindowsPath))
+        or not re.fullmatch(r"[A-Za-z]:\\[^/]+", selected)
+        or not windows_path.is_absolute()
+        or windows_path.drive != selected[:2]
+        or windows_path.root != "\\"
+        or not selected[2:].startswith("\\")
+        or any(part in ("", ".", "..") for part in selected[3:].split("\\"))
+        or selected.endswith(("/", "\\"))
+        or any(character in selected for character in ('"', "\r", "\n", "\x00"))
+    ):
+        raise ValueError("NSIS uninstall requires a canonical absolute installation path")
+    return [str(install / "uninstall.exe"), "/S", f"_?={selected}"]
+
+
+def finish_owned_nsis_uninstall(install: Path, expected_uninstaller: dict) -> None:
+    """NSIS _?= cannot delete itself; remove only the exact pinned leftover."""
+    if not install.exists():
+        return
+    uninstaller = install / "uninstall.exe"
+    if not install.is_dir() or list(install.iterdir()) != [uninstaller]:
+        raise ValueError("owned uninstall left unexpected installation content")
+    if uninstaller.is_symlink() or not uninstaller.is_file():
+        raise ValueError("owned uninstaller is not a regular file; preserved the site")
+    if fingerprint(uninstaller) != expected_uninstaller:
+        raise ValueError("owned uninstaller changed; preserved the site")
+    uninstaller.unlink()
+    install.rmdir()
 
 
 def shortcut_paths(environment: dict) -> list[Path]:
@@ -964,17 +998,16 @@ def main(argv=None) -> int:
                     before = snapshot(work)
                 runner.run(
                     "uninstall",
-                    [str(install / "uninstall.exe"), "/S"],
+                    silent_uninstall_command(install),
                     environment,
                     timeout=180,
                 )
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline and (
-                    install.exists()
-                    or registrations()
-                    or any(path.exists() for path in shortcuts)
+                    registrations() or any(path.exists() for path in shortcuts)
                 ):
                     time.sleep(0.2)
+                finish_owned_nsis_uninstall(install, uninstaller_pin)
                 if (
                     install.exists()
                     or registrations()

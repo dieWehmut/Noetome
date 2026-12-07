@@ -15,7 +15,7 @@ import tempfile
 import types
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -460,6 +460,67 @@ $hash=Get-FileHash -LiteralPath $InputFile -Algorithm SHA256
         with self.assertRaises(ValueError):
             SMOKE.ensure_clean_install(self.root / "outside", local, [], [], [])
         SMOKE.ensure_clean_install(target, local, [], [], [])
+
+    def test_silent_uninstall_binds_installdir_without_quoting_spaces(self):
+        install = PureWindowsPath("D:/Noetome Tests/owned installation with spaces")
+        self.assertEqual(
+            SMOKE.silent_uninstall_command(install),
+            [str(install / "uninstall.exe"), "/S", f"_?={install}"],
+        )
+        for selected in (
+            PureWindowsPath("relative/install"),
+            PureWindowsPath("//server/share/install"),
+            PureWindowsPath("D:/"),
+        ):
+            with self.assertRaisesRegex(ValueError, "canonical absolute"):
+                SMOKE.silent_uninstall_command(selected)
+        if os.name != "nt":
+            return
+        for selected in (
+            Path('"' + str(install) + '"'),
+            Path(str(install) + "\n/S"),
+            Path("D:\\test\\..\\other"),
+        ):
+            with self.assertRaisesRegex(ValueError, "canonical absolute"):
+                SMOKE.silent_uninstall_command(selected)
+
+    def test_nsis_in_place_cleanup_removes_only_pinned_uninstaller(self):
+        for item in self.install.iterdir():
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        uninstaller = self.install / "uninstall.exe"
+        uninstaller.write_bytes(b"pinned uninstaller")
+        pin = SMOKE.fingerprint(uninstaller)
+        SMOKE.finish_owned_nsis_uninstall(self.install, pin)
+        self.assertFalse(self.install.exists())
+        SMOKE.finish_owned_nsis_uninstall(self.install, pin)
+
+    def test_nsis_cleanup_refuses_changed_or_extra_content(self):
+        for item in self.install.iterdir():
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        uninstaller = self.install / "uninstall.exe"
+        uninstaller.write_bytes(b"pinned uninstaller")
+        pin = SMOKE.fingerprint(uninstaller)
+        for name in ("payload.exe", "nested"):
+            target = self.install / name
+            if name == "nested":
+                target.mkdir()
+            else:
+                target.write_bytes(b"preserve payload")
+            with self.assertRaisesRegex(ValueError, "unexpected installation content"):
+                SMOKE.finish_owned_nsis_uninstall(self.install, pin)
+            self.assertTrue(uninstaller.is_file())
+            self.assertTrue(target.exists())
+            target.rmdir() if target.is_dir() else target.unlink()
+        uninstaller.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            SMOKE.finish_owned_nsis_uninstall(self.install, pin)
+        self.assertEqual(uninstaller.read_bytes(), b"changed")
 
     def test_runner_retains_real_nonzero_exit_and_raw_stderr(self):
         runner = SMOKE.Runner(self.root)

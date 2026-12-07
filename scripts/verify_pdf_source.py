@@ -16,6 +16,8 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -202,10 +204,72 @@ class Verifier:
         }
         self.import_order: dict[Path, list[str]] = {}
 
+
+    @contextmanager
+    def missing_installed_runtime(self, enabled: bool):
+        """Keep an installed source payload unchanged while testing its real CLI."""
+        if not enabled:
+            yield None
+            return
+        installation = self.binary.resolve(strict=True).parent
+        manifest_path = installation / "payload-manifest.json"
+        checksum_path = installation / "payload-manifest.sha256"
+        if not manifest_path.exists() and not checksum_path.exists():
+            assert not (installation / "pdf-python").exists(), (
+                "Sibling runtime without payload provenance is not a missing-runtime negative"
+            )
+            yield None
+            return
+        assert manifest_path.is_file() and checksum_path.is_file(), "Incomplete payload provenance"
+        manifest_bytes = manifest_path.read_bytes()
+        manifest_digest = sha(manifest_bytes)
+        assert checksum_path.read_bytes() == (manifest_digest + "\n").encode("ascii")
+        manifest = json.loads(manifest_bytes)
+        source_commit = manifest["source_commit"]
+        assert re.fullmatch(r"[0-9a-f]{40}", source_commit), source_commit
+        rows = {row["path"]: row for row in manifest["files"]}
+        assert len(rows) == len(manifest["files"]) and set(rows) >= {"noetome.exe", "vcruntime140.dll", "pdf-python/python.exe"}
+        before = snapshot(installation)
+        actual_files = {name for name, item in before.items() if item["kind"] == "file"}
+        installer_extras = {"noetome-desktop.exe", "uninstall.exe", manifest_path.name, checksum_path.name}
+        assert actual_files == set(rows) | installer_extras, "Installed payload inventory differs from manifest and official installer extras"
+        for name, row in rows.items():
+            assert before[name]["fingerprint"] == {"sha256": row["sha256"], "byte_length": row["bytes"]}, name
+        assert rows["noetome.exe"]["sha256"] == sha(self.binary.read_bytes())
+        isolated = self.root / "isolated-missing-runtime-cli" / uuid.uuid4().hex
+        isolated.mkdir(parents=True)
+        copied = isolated / self.binary.name
+        shutil.copy2(self.binary, copied)
+        # Windows needs this adjacent loader DLL just to start the copied CLI.
+        shutil.copy2(installation / "vcruntime140.dll", isolated / "vcruntime140.dll")
+        provenance = {
+            "mode": "audit_owned_real_cli_copy_without_sibling_runtime",
+            "source_commit": source_commit,
+            "installation": str(installation),
+            "cli_sha256": rows["noetome.exe"]["sha256"],
+            "payload_manifest_sha256": manifest_digest,
+            "source_runtime_sha256": rows["pdf-python/python.exe"]["sha256"],
+            "source_before": before,
+        }
+        original = self.binary
+        try:
+            self.binary = copied
+            yield provenance
+        finally:
+            self.binary = original
+            after = snapshot(installation)
+            assert after == before, "The source installation changed during the negative probe"
+            provenance["source_after"] = after
+
     def assert_sentinel(self) -> None:
         assert snapshot(self.sentinel) == self.sentinel_before
 
-    def call(self, *arguments, expected: int | None = 0, report: bool = True, runtime: bool = True):
+    def call(self, *arguments, expected: int | None = 0, report: bool = True, runtime: bool = True, isolated: bool = False):
+        assert not isolated or (expected == 3 and not runtime and report), "Isolation is reserved for the missing-runtime negative"
+        with self.missing_installed_runtime(isolated) as runtime_provenance:
+            return self.execute(*arguments, expected=expected, report=report, runtime=runtime, runtime_provenance=runtime_provenance)
+
+    def execute(self, *arguments, expected: int | None = 0, report: bool = True, runtime: bool = True, runtime_provenance: dict | None = None):
         command = [str(self.binary), *map(str, arguments)]
         environment = os.environ.copy()
         if not runtime:
@@ -220,6 +284,7 @@ class Verifier:
             "stderr": output.stderr.decode("utf8", errors="replace"),
             "stdout_base64": base64.b64encode(output.stdout).decode("ascii"),
             "stderr_base64": base64.b64encode(output.stderr).decode("ascii"),
+            "runtime_negative": runtime_provenance,
         }
         self.facts["calls"].append(record)
         if expected is None:
@@ -229,6 +294,10 @@ class Verifier:
             if expected == 0:
                 assert not output.stderr, record
         self.assert_sentinel()
+        if runtime_provenance:
+            parsed = json.loads(output.stdout)
+            assert parsed["error"] and parsed["error"]["code"] == "PDF_RUNTIME", record
+            assert not (self.binary.parent / "pdf-python").exists()
         return json.loads(output.stdout) if report else record
 
     def project(self, name: str) -> tuple[Path, dict]:
@@ -247,13 +316,13 @@ class Verifier:
         write_new(path, raw)
         return path
 
-    def import_file(self, project: Path, selected: Path, *, expected: int = 0, source_id: str | None = None, reparse: bool = False, runtime: bool = True) -> dict:
+    def import_file(self, project: Path, selected: Path, *, expected: int = 0, source_id: str | None = None, reparse: bool = False, runtime: bool = True, isolated: bool = False) -> dict:
         arguments = ["source", "import", project, selected]
         if source_id:
             arguments.extend(["--source-id", source_id])
         if reparse:
             arguments.append("--reparse")
-        result = self.call(*arguments, expected=expected, runtime=runtime)
+        result = self.call(*arguments, expected=expected, runtime=runtime, isolated=isolated)
         uuid4(result["import_id"])
         self.import_order[project].append(result["import_id"])
         return result
@@ -610,7 +679,7 @@ def acquisition_boundaries(verifier: Verifier) -> None:
         verifier.check("Unread acquisition creates no fake Version: " + mode, {"project": str(project), "failed_import": failed, "counts_after_recovery": counts(project)})
     project, _ = verifier.project("missing-runtime")
     selected = verifier.selected("runtime-input.pdf", "single-page.pdf")
-    failed = verifier.import_file(project, selected, expected=3, runtime=False)
+    failed = verifier.import_file(project, selected, expected=3, runtime=False, isolated=True)
     verifier.acquisition(project, failed, selected.read_bytes())
     pdf = failed["pdf"]
     assert failed["status"] == "failed" and failed["error"]["code"] == "PDF_RUNTIME"
@@ -621,7 +690,7 @@ def acquisition_boundaries(verifier: Verifier) -> None:
     verifier.resources(project, failed, root, validated=False)
     assert pdf["outcome_sha256"] == sha((root / "failure.json").read_bytes())
     old = snapshot(root)
-    again = verifier.import_file(project, selected, expected=3, runtime=False)
+    again = verifier.import_file(project, selected, expected=3, runtime=False, isolated=True)
     verifier.acquisition(project, again, selected.read_bytes())
     assert again["version_id"] == failed["version_id"] and again["import_id"] != failed["import_id"]
     assert again["pdf"]["parse_id"] != failed["pdf"]["parse_id"] and not again["pdf"]["reused"]
