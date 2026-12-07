@@ -29,7 +29,7 @@ class WindowsReleaseTests(unittest.TestCase):
             "package.json": {"version": "0.3.0"},
             "package-lock.json": {"name": "offline-fixture"},
             "crates/noetome-desktop/tauri.conf.json": {"version": "0.3.0"},
-            "crates/noetome-desktop/tauri.install.conf.json": {"version": "0.3.0", "bundle": {"resources": {"../../target/windows-installer-payload/": ""}}},
+            "crates/noetome-desktop/tauri.install.conf.json": {"bundle": {"resources": {"../../target/windows-installer-payload/": ""}}},
             "scripts/prepare_windows_installer_payload.ps1": "# fixture\n",
             "sidecars/pdf_parser/runtime-lock.json": {"python_version": "3.12.14"},
         }

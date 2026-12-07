@@ -122,9 +122,7 @@ $version = [string](Read-Json (Join-Path $SourceTree 'package.json')).version
 $cargo = Get-Content -LiteralPath (Join-Path $SourceTree 'Cargo.toml') -Raw
 if ($cargo -notmatch '(?m)^version = "([^"]+)"' -or $Matches[1] -ne $version) { throw 'PRODUCT_VERSION_MISMATCH' }
 $installConfig = Join-Path $SourceTree 'crates\noetome-desktop\tauri.install.conf.json'
-foreach ($name in @('tauri.conf.json','tauri.install.conf.json')) {
-    if ([string](Read-Json (Join-Path $SourceTree ('crates/noetome-desktop/' + $name))).version -ne $version) { throw 'PRODUCT_VERSION_MISMATCH' }
-}
+if ([string](Read-Json (Join-Path $SourceTree 'crates/noetome-desktop/tauri.conf.json')).version -ne $version) { throw 'PRODUCT_VERSION_MISMATCH' }
 $payloadRelative = Join-Path 'target' 'windows-installer-payload'
 $payload = Join-Path $SourceTree $payloadRelative
 $installResources = [string]@((Read-Json $installConfig).bundle.resources.PSObject.Properties.Name)
