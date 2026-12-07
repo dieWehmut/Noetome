@@ -1,48 +1,38 @@
 # B19-T03 Ralph 接续状态与执行清单（2026-12-07）
 
-## 范围
+## 当前固定来源与边界
 
-- Ralph 总目标：持续实现并验收 `doc/requirements/PRD.md`、已采纳决策及全部 FR/NFR/AC；每轮只推进一个有界小任务，局部验收不等于全产品完成。
-- 当前唯一账本任务：B19-T03；本小步只验证本地模型预检的真实握手。禁止 OCR、无关 GUI、全模型 SDK、知识图谱及旧 D 盘大脚本修复。
-- 唯一源码、正式脚本、文档、账本与 Git 权威树：`/home/lyinn/project/Noetome-mainline`，分支 `codex/b19-t03-local-provider`，HEAD `ffdf6109691c66c08900668f32a22aadac56299c`。
+- 总目标仍为持续实现并验收全部原始 PRD、已采纳决策和 FR/NFR/AC；当前仅 B19-T03 的有界小步，不能将局部通过当作整项或全产品完成。
+- 权威树 `/home/lyinn/project/Noetome-mainline`，分支 `codex/b19-t03-local-provider`，当前 HEAD 与远端均为 `f5700d42a08ff20024f612ab76cd5671ba9d9edb`。B19-T03 的真实 dev-log 账本仍为 `in_progress`。
+- 保留既有 `crates/noetome-cli/src/production_compile/mod.rs`、`sidecars/corpus_pdf/worker.py`、`tests/test_corpus_pdf.py`、`doc/execution/B19-T03_HANDOFF_20261201.md` 及未跟踪 `preflight_tests.rs`、`B19-T03_WSL_CONTINUATION_20261207.md`，不 reset/clean/checkout。
+- 按用户后续指令，不再派发子代理；实现、对抗性边界审核、失败路径、回归风险和验收范围由主代理亲自执行。WSL/Git/普通 Python 使用 bash；只有 Windows 原生 PowerShell 构建及锁定 Windows Python 使用 pwsh。
 
-## 已核验输入
+## 已完成的小步及真实验证
 
-- `/mnt/d/Noetome/B19_T03_HANDOFF_20261207_1239.md`：12064 B、115 行，SHA256 `d56f039ac28db8621560df3043a337fbc2820ed5ade169f108cd6aff9b5f1dd4`，只作历史交接。
-- `dev-log/tasks.json`：SHA256 `359942bfc0817b9b1114ab443c89919ee33fde6b6a8af56ac4354fb81d53f5b6`；B19-T03 当前 `in_progress`，最近记录为 `2026-12-07T10:47:14+08:00` 的 start。真实安装、真实模型、恢复、双版 Obsidian 均未验收。
-- `dev-log/STATUS.md`、`dev-log/TODO.md`、`doc/execution/NEXT_STEPS.md`、`doc/README.md`、`doc/execution/KNOWN_GAPS.md`、`doc/standards/TESTING.md` 和 `doc/standards/WORKFLOW.md` 已读取。产品文档仍是旧规划，不能替代本清单中的当前握手入口。
-- 全部子代理模型和推理强度跟随父智能体；不得指定 provider/model/effort。
+1. 本地 provider 真实回环握手已提交 `d3b0bb9c26f18df31d5203ed0daa66fe895cbcc2` 并推送。历史甲、乙独立审查 PASS；focused 4、桌面 62、格式/差异/账本检查通过。握手限定回环、真实 `GET /v1/models`、连接 2 秒/整体 5 秒、禁代理和重定向、65536 字节上限、精确模型匹配，ready 由生产 BudgetAuthority 决定。未做真实模型调用、Windows 安装或 Obsidian 验收。
+2. Windows 构建入口的来源隔离与工具路径修复已提交并推送：
+   - `c339ffddb074fca422f71c957e7b06c4766cb390`：主代理负责实现与审核。
+   - `7d5921b7292cdf9f117fd09cb2fce757f5e48cbe`：显式原生 `NpmCmd`/`CargoExe`/`TauriCmd`，保留真实模块相对路径。
+   - `aef5f96327f0d4a85d14985e4559f898f4999c24`：全文件集合对账，拒绝清单外未知新增文件；PowerShell 5.1 路径兼容。
+   - `f5700d42a08ff20024f612ab76cd5671ba9d9edb`：正确读取 Tauri 主配置版本，接受无 `version` 的安装覆盖配置。
+   每个上述代码候选均在 Windows 原生 PowerShell 5.1 用锁定 CPython 3.12.14 实际运行 `python -m unittest -v tests.test_windows_release`，7 项通过，包含来源 SHA/缺失/未知新增、嵌套或 UNC manifest、预存 TargetDir、工具 UNC、动态超时及 Job Object 进程树终止/PID 不可复用。
+3. 固定提交 `f5700d4` 的真实 Windows `ValidateOnly` 已实际通过：
+   - 隔离快照 `D:\NoetomeBuilds\b19-t03-r4-f5700d4`，由该提交的 Git archive 在 Windows Python UTF-8 解包，**19808 个文件、无 `.git`**。
+   - 归档 SHA256 `fe72fe840bcdced6597ff1a7829e4e6b80eb1c62f6a8a6aab11deefafe06e586`；外部 manifest `D:\NoetomeBuilds\b19-t03-r4-f5700d4-manifest.json`，SHA256 `14e81941dee25a6b90fdd9ae52e87227605f04b912fe1411055ee7a27f044a66`。
+   - 官方运行时 `D:\Noetome\.artifacts\b17-payload-runtime-20261118`：完整回执存在，`python/python.exe` SHA256 `1326cf78aeef6a027dee9fc991cdf275b113a7360e6d7db3c3e196b49fad1b10`；实际运行确认 CPython 3.12.14、pdfplumber 0.11.9、pdfminer.six 20251230。当前提交 runtime-lock SHA256 `6ab5c620ea4bd0dbe048df567909f7f771ec5047038e40651f835e9b53064309`、requirements-lock SHA256 `7deece8e669fcdcfe1ff18e6b4280df876b2b37c4fbc11f58df7100b35333fe7` 与回执一致。
+   - 已核验工具 `npm 11.16.0`、`cargo 1.98.1`、`tauri-cli 2.12.4`。Tauri 工具必须保留 `node_modules` 目录层级，不能单拷启动器。
+   - 实际回执 `status=validated_only`、`source_commit=f5700d42a08ff20024f612ab76cd5671ba9d9edb`、`source_files=19808`、`product_version=0.3.0`、`real_build_started=false`；OutputRoot/TargetDir/PayloadDir 均未创建。
 
-## 保留边界
+## 当前执行清单：隔离 npm 与真实 Web 构建
 
-不得 reset、clean、checkout 或覆盖交接列出的既有改动。另保留交接后出现的 `doc/execution/B19-T03_WSL_CONTINUATION_20261207.md`。`D:\Noetome` 只作历史证据和隔离 Windows 验收产物位置。
+- 仅推进 `f5700d4` 同一固定快照的 `npm ci --ignore-scripts` 和 `npm run web:build`，使用独立 `D:\NoetomeBuilds\b19-t03-r4-output` 日志，不复用权威树符号链接。
+- 每步使用进程级超时及 Job Object；失败保留日志、非零退出、未运行项，不能把旧 D 盘脚本或离线 fake 测试当真实构建证据。
+- 第一次有界启动脚本在当前 .NET 因 `ProcessStartInfo.UseNewEnvironment` 不存在而于子进程创建前失败；第二次 `Start-Process` 因 `NO_PROXY`/`no_proxy` 大小写重复环境键失败；均未创建 `node_modules`、未运行 npm/Rust/安装器。保留日志，按正式入口先清除大小写代理变量，再以 `Start-Process` + `TextInvokeJob` 重跑，不把失败当构建通过。
+- Web 构建已真实通过：`npm ci --ignore-scripts` 安装 30 个包；`npm run web:build` 完成 TypeScript 检查及 Vite，生成 `index.html`、24.38 kB CSS、402.18 kB JS。回执 `D:\NoetomeBuilds\b19-t03-r4-output\web-build-receipt.json` 固定 `f5700d4`，`rust_started=false`、`installer_started=false`；日志位于同一输出目录 `logs/`。
+- 下一小步是独立 CARGO_TARGET_DIR 的 Rust CLI/desktop 编译。编译、payload、安装器、真实模型、安装/恢复和双版 Obsidian 均未验收，不提前宣称。
 
-## 2026-12-07 16:08 候选复核
+## 已知失败和未完成边界
 
-- 原候选握手已独立甲审 PASS（workbench SHA256 `8f50e5e02f33048ed48426582244702b9a53b9a362ff843ea2d0d9cbec7194e5`），随后为隔离交接前 dirty diff 原样拆到 `crates/noetome-desktop/src/workbench/local_probe.rs`，只增加 `Read` 导入和 `pub(super)` 可见性。
-- 当前固定 SHA256：probe `9a73186057e6f85dd786de85a92f9f4d44984d50808e03911ff7c3162b2e975f`；测试 `2245e64bd3093743b1a727e53d0d39dfa7abf9055aa0b5eeb93078b22de5f372`；workbench `fcbc557f2da4ff25ab2f3e65e2afac8994c6134d53d661ff50e9664663f4d0e4`。请求整体超时为 5 秒，连接 2 秒，上限 65536 B。
-- `timeout 60 cargo test -p noetome-desktop --bin noetome-desktop local_status_ -- --test-threads=1`：4 passed，含真实回环、未监听、错误模型、非 200、超限和权威 ready gate。`timeout 60 cargo test -p noetome-desktop --bin noetome-desktop`：62 passed；`cargo check -p noetome-desktop`、`cargo fmt --all --check`、`git diff --check`、`python3 scripts/devlog.py check` 均 exit 0。均有现存 warning。
-- Python 全量检查不是通过：60 秒退出 124；PDF focused 检查退出 1，原因是 WSL Python 3.10 不满足 worker 要求的 3.12.14。排除 PDF 后的检查另有 `test_knowledge_conflicts_verifier` 序列化错误（45 秒超时栈见 `/tmp/noetome-python-tests-verbose2.log`），不能记为通过。
-- 交接时已有本地 provider 配置、账本隔离和编译入口的 workbench dirty diff，已与本小步接线作为连贯候选审查；未丢弃这些既有改动，也未提交其他 PDF、runner 或 AGENTS 改动。
-- `handshake-final-a` 于 2026-12-07 对固定三文件候选复核 PASS：focused 4 passed，probe 拆分前后语义一致，HTTP/1.1 CRLF fixture 与动态负例有效。`probe-review-quota-retry` 于 2026-12-07 独立乙审 PASS：focused 4 passed，确认未监听、错误模型、非 200、超限拒绝、精确模型匹配和权威 ready gate，共享任务 task-2 已完成。此前 `handshake-final-negative` 的 `QUOTA` 失败没有结论，不计作审查。
-- 整合者实际运行：`cargo check --workspace`、`cargo fmt --all --check`、`git diff --check`、`python3 scripts/devlog.py check` 均 exit 0。`timeout 60 cargo test --workspace` exit 124，日志 `/tmp/noetome-b19-workspace-tests.log` 已显示 PDF/sidecar 等多项 FAILED，不能记为工作区测试通过；不借此关闭 B19-T03。真实模型、Windows 安装/恢复、双版 Obsidian 仍未执行。
-
-## 当前小步：本地模型预检握手
-
-1. Ralph 首轮已真实复现：桌面 `local_model_status` 旧逻辑只读账本、不探测实际回环服务，负例测试缺少 `DESKTOP_LOCAL_PROVIDER_HANDSHAKE`。
-2. 候选仅在 `workbench.rs` 增加 `/v1/models` 握手和测试，并在桌面 `Cargo.toml` 引入与 CLI 锁定的 `reqwest =0.13.5`。请求约束：回环、显式端口、禁止重定向/代理、连接 2 秒、整体请求 5 秒、响应上限 65536 B。
-3. 初候选 SHA256：workbench `876f19e6f4cb05af4c2110f553465ef5894b795b5987aac83ad84396a0a1d4e1`，Cargo.toml `cabb1eed8a53b9f868bc3a85dd2947c7ef2c32fab2f5d622fd64f88e5829a612`。独立实际编译 exit 101：`workbench.rs:795` 对 `Bytes` 使用不存在的 `map_err`。
-4. 修复代理后 workbench SHA256 `60750f76ed02cfb56ce5ceb10ac63765ec760cb37f87345d9f54b0f076dbb6e1`。独立 `timeout 60 cargo test -p noetome-desktop --bin noetome-desktop local_status_ -- --test-threads=1 --nocapture` exit 101：未监听负例通过，两个回环正向夹具在 `workbench.rs:1603` 读到 `WouldBlock`；没有测试通过结论。
-5. 以上是已修复的历史失败，不是当前候选结论；当前固定候选已经甲、乙两次独立 PASS。此通过仅覆盖离线握手及本地预算门控，B19-T03 仍不得标记完成。
-
-## 本小步验收条件
-
-- 保留旧行为失败证据；修正 fixture 的真实回环读取与 join，不用无条件重试掩盖问题。
-- 有界正向：真实 `/v1/models` 回环元数据与配置的模型匹配；合法本地账本后才由 `production_model_status` 决定 ready。合成 usage 不得冒充真实云端账本。
-- 独立负例：未监听、错误模型必须阻止 ready；检查请求及读取超时和字节上限，未实际运行的负例不得宣称通过。
-- 所有命令有进程级 timeout；先完成聚焦 `--bin noetome-desktop` 测试，再固定完整 diff SHA 交两位独立审查。审查者不无限修理。
-- 产品代码双独立审查通过后，整合者才运行相关 Rust/Python/账本检查、更新文档和账本，提交并推送。预检通过不自动启动真实长模型任务。
-
-## 下一小步
-
-当前小步关闭后，再按真实账本拆 B19-T03 的下一个最小可复现入口；真实构建、模型和 Obsidian 只在前置链证实可用后运行。B19-T03 完成后再滚动其余需求矩阵。
+- `cargo test --workspace` 有界 60 秒退出 124，未通过；WSL Python 3.10 不满足 PDF worker 3.12.14，排除 PDF 后仍有 knowledge conflicts 序列化错误。不能宣称全量 Rust/Python 通过。
+- 先前跨盘逐文件导出超时；Windows `tar.exe` 解包中文路径失败。后续统一 WSL 原生归档、一次复制、Windows Python UTF-8 解包，并以全文件集合对账拒绝残留。
+- 当前 B19-T03 尚未完成一致导出、真实模型、同源安装版章节闭环、暂停/恢复、安装卸载重装或最低支持/当前稳定 Obsidian 阅读验收。真实构建、安装器指纹和真实 Vault 尚未开始。
