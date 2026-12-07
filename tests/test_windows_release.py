@@ -182,5 +182,27 @@ class WindowsReleaseTests(unittest.TestCase):
         self.assertIn("WaitEmpty(5000)", support)
 
 
+@unittest.skipUnless(os.name == "nt", "native Windows payload preparation required")
+class WindowsPayloadPreparationTests(unittest.TestCase):
+    def test_payload_parent_is_created_without_allowing_existing_output(self):
+        script = (ROOT / "scripts" / "prepare_windows_installer_payload.ps1").read_text(encoding="utf-8")
+        parent_creation = "New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($OutputDir)) -Force"
+        self.assertLess(script.index(parent_creation), script.index("out.mkdir()") if "out.mkdir()" in script else script.index("$taskCode=@'"))
+        self.assertIn("Existing files are never replaced.", script)
+        with tempfile.TemporaryDirectory(prefix="noetome-payload-parent-") as temporary:
+            output = Path(temporary) / "missing-parent" / "payload"
+            output.parent.mkdir(parents=True)
+            output.mkdir()
+            sentinel = output / "keep.txt"
+            sentinel.write_text("unchanged", encoding="utf-8")
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "prepare_windows_installer_payload.ps1"), "-CliBinary", str(ROOT / "Cargo.toml"), "-RuntimeDir", str(ROOT), "-SourceCommit", "a" * 40, "-OutputDir", str(output)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Existing files are never replaced", result.stdout + result.stderr)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
+
+
 if __name__ == "__main__":
     unittest.main()

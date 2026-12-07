@@ -31,6 +31,17 @@
 - Web 构建已真实通过：`npm ci --ignore-scripts` 安装 30 个包；`npm run web:build` 完成 TypeScript 检查及 Vite，生成 `index.html`、24.38 kB CSS、402.18 kB JS。回执 `D:\NoetomeBuilds\b19-t03-r4-output\web-build-receipt.json` 固定 `f5700d4`，`rust_started=false`、`installer_started=false`；日志位于同一输出目录 `logs/`。
 - 下一小步是独立 CARGO_TARGET_DIR 的 Rust CLI/desktop 编译。编译、payload、安装器、真实模型、安装/恢复和双版 Obsidian 均未验收，不提前宣称。
 
+## 本轮真实编译进展与预检接口修复
+
+- 固定 `f5700d4` 的 Web 构建已真实通过：`npm ci --ignore-scripts` added 30 packages、0 vulnerabilities，`npm run web:build` 的 tsc noEmit 与 Vite 8.3.5 均成功；证据在 `D:\NoetomeBuilds\b19-t03-r4-output\logs` 和 `web-build-receipt.json`。
+- 固定 `f5700d4` 的 CLI 真实 Windows release 构建已通过：`noetome.exe` 25,353,216 B、SHA256 `b17749d22be04244ea89fc9aa7e2e38a40d7434a0e675701f5acddc7724`。
+- 同提交桌面构建实际失败 `BUILD_STEP_FAILED:desktop-build exit=101`，没有桌面二进制、没有安装器：`workbench.rs` 调用 `production_compile::preflight_run_launch`，但该交接函数及测试未纳入固定提交，报 `E0425 cannot find function preflight_run_launch`。没有掩盖或改写失败。
+- 保留并审核原有预检实现和 `preflight_tests.rs`，5 项预检测试（无效配置/不可用账本/未知 run 均不绑定、lease 中断识别、同一配置）通过；桌面 62 项测试、cargo check --workspace、fmt/diff/devlog 通过。仅将这两个文件提交并推送为 `b6e73bc132f1c8bcbea45a86565d811db6589096`。
+- 新 `b6e73bc` 干净快照 19809 文件、manifest SHA256 `a7b051b967fdd813dd4ce460761b4f26cf6bac03facb45ae0de8642439127c62`，真实 ValidateOnly 通过。其后同一快照的 Web/Rust 重编译已启动，独立输出 `D:\NoetomeBuilds\b19-t03-r4-output-b6e73bc` 和 target；不得复用旧 CLI SHA 作为新提交桌面或 CLI 指纹。
+- 新提交的 Web 与真实 Windows release Rust 构建均已通过：`noetome.exe` 25,353,728 B、SHA256 `54649325432d374d811758e643a73aa530ef3413187235f7276a3cd222202265`；`noetome-desktop.exe` 23,813,120 B、SHA256 `f27d974ba50ae06ba71107aae9f6baa6fb1337674878efc7e96fed3c24dfaf48`。CLI 实际 `noetome --version` 输出 `noetome 0.3.0`，回执 `rust-build-receipt.json` 明确 `payload_started=false`、`installer_started=false`。随后才单独启动官方 payload/Tauri 安装器步骤。
+
+- 官方 payload 首次真实运行 exit1，Tauri 未启动：新源码快照的 `target` 尚不存在，`prepare_windows_installer_payload.ps1` 内嵌驱动在 `out.mkdir()` 前遍历祖先并 `lstat`，触发 `FileNotFoundError`。已最小调整为先创建缺失父目录、仍拒绝已存在最终 payload；新增覆盖保护负例，Windows 原生 8 项测试及既有 payload 审计 38 项通过。旧 `b6e73bc` 快照的失败保留，只有新固定提交重跑成功才算通过。
+
 ## 已知失败和未完成边界
 
 - `cargo test --workspace` 有界 60 秒退出 124，未通过；WSL Python 3.10 不满足 PDF worker 3.12.14，排除 PDF 后仍有 knowledge conflicts 序列化错误。不能宣称全量 Rust/Python 通过。

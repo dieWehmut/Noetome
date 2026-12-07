@@ -15,6 +15,9 @@ if (-not $OutputDir) { $OutputDir=Join-Path $taskRepoRoot 'target\windows-instal
 if (-not $Quickstart) { $Quickstart=Join-Path $taskRepoRoot 'doc\windows\QUICKSTART.zh-CN.md' }
 $OutputDir=[IO.Path]::GetFullPath($OutputDir)
 if (Test-Path -LiteralPath $OutputDir) { throw 'Payload output exists; choose a new directory. Existing files are never replaced.' }
+# The final payload directory must remain new, while its absent parent is
+# created before the driver inspects ancestors for links/reparse points.
+$null=New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($OutputDir)) -Force
 $taskPython=Join-Path $RuntimeDir 'python\python.exe'
 if (-not (Test-Path -LiteralPath $taskPython -PathType Leaf)) { throw 'Complete locked runtime python/python.exe is missing.' }
 $taskTemp=[IO.Path]::GetTempFileName()
