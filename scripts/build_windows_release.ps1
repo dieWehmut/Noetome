@@ -111,6 +111,13 @@ foreach ($entry in $manifest.files) {
 foreach ($required in @('package.json','package-lock.json','Cargo.toml','crates/noetome-desktop/tauri.conf.json','crates/noetome-desktop/tauri.install.conf.json','scripts/prepare_windows_installer_payload.ps1','sidecars/pdf_parser/runtime-lock.json')) {
     if (-not $seen.ContainsKey($required)) { throw "SOURCE_MANIFEST_INCOMPLETE:$required" }
 }
+$sourceFileCount = 0
+Get-ChildItem -LiteralPath $SourceTree -Recurse -Force -File | ForEach-Object {
+    $sourceFileCount++
+    $relative = $_.FullName.Substring($SourceTree.TrimEnd('\').Length + 1).Replace('\', '/')
+    if (-not $seen.ContainsKey($relative)) { throw "SOURCE_MANIFEST_UNKNOWN_FILE:$relative" }
+}
+if ($sourceFileCount -ne $seen.Count) { throw "SOURCE_MANIFEST_FILE_COUNT:$sourceFileCount/$($seen.Count)" }
 $version = [string](Read-Json (Join-Path $SourceTree 'package.json')).version
 $cargo = Get-Content -LiteralPath (Join-Path $SourceTree 'Cargo.toml') -Raw
 if ($cargo -notmatch '(?m)^version = "([^"]+)"' -or $Matches[1] -ne $version) { throw 'PRODUCT_VERSION_MISMATCH' }

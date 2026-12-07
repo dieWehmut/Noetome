@@ -83,6 +83,11 @@ class WindowsReleaseTests(unittest.TestCase):
             expected_payload = Path(source) / "target" / "windows-installer-payload"
             self.assertEqual(receipt["payload_dir"], str(expected_payload))
             self.assertFalse((root / "output").exists())
+            unknown = source / "unexpected.bin"
+            unknown.write_bytes(b"not in the committed snapshot")
+            result = self.invoke(root, source, manifest, runtime, tools)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("SOURCE_MANIFEST_UNKNOWN_FILE:unexpected.bin", result.stdout + result.stderr)
 
     def test_rejects_nested_or_unc_manifest_and_existing_target(self):
         with tempfile.TemporaryDirectory(prefix="noetome-release-paths-") as temporary:
@@ -128,7 +133,10 @@ class WindowsReleaseTests(unittest.TestCase):
             (source / "package-lock.json").unlink()
             result = self.invoke(root, source, manifest, runtime, tools)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Missing required file", result.stdout + result.stderr)
+            self.assertTrue(
+                "Missing required file" in result.stdout + result.stderr
+                or "SOURCE_MANIFEST_FILE_COUNT" in result.stdout + result.stderr
+            )
             self.assertFalse((root / "output").exists())
 
     def test_timeout_terminates_owned_process(self):
