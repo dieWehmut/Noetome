@@ -1,5 +1,9 @@
 //! Explicit desktop operations over the existing Core and trusted CLI resources.
 use crate::project_entry::{self, ProjectSummary};
+mod local_probe;
+use local_probe::probe_local_provider;
+#[cfg(test)]
+mod local_probe_tests;
 use process_wrap::std::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -197,7 +201,21 @@ impl WorkbenchState {
         if source.value() != confirmed_units {
             return Err("DESKTOP_SOURCE_CHANGED：当前来源与已确认原文不同；未读取凭据、预留预算或发送请求，请重新查看来源。".into());
         }
-        let status = self.model_status()?;
+        let root = profile_root()?;
+        let provider = local_provider(&root)?;
+        let (credential, ledger) = extraction_profile_paths(&root, provider.as_ref())?;
+        #[cfg(not(windows))]
+        let status = ModelStatus::unavailable(
+            "当前系统没有Windows CurrentUser DPAPI；未发送模型请求。".into(),
+        );
+        #[cfg(windows)]
+        let status = self.live_profile_operation(
+            "Status",
+            false,
+            &operation.cancel,
+            credential.clone(),
+            ledger.clone(),
+        )?;
         if !status.ready {
             return Err(format!("DESKTOP_MODEL_NOT_READY：{}", status.message));
         }
@@ -211,7 +229,6 @@ impl WorkbenchState {
         let cap = status.remaining_tokens.unwrap_or(0).min(524288);
         let value = json!({"schema_version":1,"provider":"openai_chat_completions","transport_mode":"live","endpoint":ENDPOINT,"model":MODEL,"credential_env":"NOETOME_TANGMAO_API_KEY","required_input":"text","capabilities":{"text":true,"structured_output":true,"vision":false},"selection":selection,"limits":{"max_units":64,"max_input_bytes":65536,"max_response_bytes":1048576,"max_output_tokens":8192,"timeout_ms":60000},"budget":{"max_requests":1,"max_total_tokens":cap,"max_cost_usd":null}});
         write_new_json(&config, &value)?;
-        let (credential, ledger) = profile_paths()?;
         let args = vec![
             "-NoProfile".into(),
             "-ExecutionPolicy".into(),
@@ -311,11 +328,13 @@ impl WorkbenchState {
         source_ids: &[String],
         scope: Option<noetome_cli::production_compile::CompileScope>,
     ) -> Result<noetome_cli::production_compile::RunSummary, String> {
-        let (_, ledger) = profile_paths()?;
+        let root = profile_root()?;
+        let provider = local_provider(&root)?;
+        let (_, ledger) = profile_paths_in(&root, ledger_name(provider.as_ref()));
         noetome_cli::production_compile::create_scoped(
             project,
             source_ids,
-            compile_config(ledger),
+            compile_config(ledger, provider.as_ref()),
             scope,
         )
         .map_err(|error| error.to_string())
@@ -332,39 +351,59 @@ impl WorkbenchState {
         }
         #[cfg(windows)]
         {
-            // Validate the persisted run before starting the narrow credential bridge.
-            noetome_cli::production_compile::status(project, run_id)
-                .map_err(|error| error.to_string())?;
-            let (credential, _) = profile_paths()?;
-            let args = vec![
-                "-NoProfile".into(),
-                "-ExecutionPolicy".into(),
-                "Bypass".into(),
-                "-File".into(),
-                resource(
-                    "helpers/invoke_compile_credential.ps1",
-                    "scripts/invoke_compile_credential.ps1",
-                    false,
-                )?
-                .into_os_string(),
-                "-Binary".into(),
-                cli_binary()?.into_os_string(),
-                "-Project".into(),
-                crate::external_path::argument(project)?,
-                "-RunId".into(),
-                run_id.into(),
-                "-CredentialFile".into(),
-                credential.into_os_string(),
-            ];
+            let root = profile_root()?;
+            let launcher =
+                noetome_cli::production_compile::preflight_run_launch(project, run_id, |config| {
+                    compile_launcher(&root, config)
+                })?;
             // One book can take hours. Individual requests have Rust deadlines;
             // output remains bounded and the launcher/worker remain in native Jobs.
-            let output = run_bounded(
-                &powershell()?,
-                &args,
-                &Arc::new(AtomicBool::new(false)),
-                None,
-                0,
-            )?;
+            let output = if launcher == CompileLauncher::Direct {
+                // Local loopback has no DPAPI credential, so the credential bridge
+                // (which requires the file to exist) is bypassed and the CLI takes
+                // its two positional arguments directly.
+                run_bounded(
+                    &cli_binary()?,
+                    &[
+                        "compile".into(),
+                        "run".into(),
+                        crate::external_path::argument(project)?,
+                        run_id.into(),
+                    ],
+                    &Arc::new(AtomicBool::new(false)),
+                    None,
+                    0,
+                )?
+            } else {
+                let (credential, _) = profile_paths_in(&root, LIVE_LEDGER_NAME);
+                let args = vec![
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-File".into(),
+                    resource(
+                        "helpers/invoke_compile_credential.ps1",
+                        "scripts/invoke_compile_credential.ps1",
+                        false,
+                    )?
+                    .into_os_string(),
+                    "-Binary".into(),
+                    cli_binary()?.into_os_string(),
+                    "-Project".into(),
+                    crate::external_path::argument(project)?,
+                    "-RunId".into(),
+                    run_id.into(),
+                    "-CredentialFile".into(),
+                    credential.into_os_string(),
+                ];
+                run_bounded(
+                    &powershell()?,
+                    &args,
+                    &Arc::new(AtomicBool::new(false)),
+                    None,
+                    0,
+                )?
+            };
             if let Some(failure) = output.failure {
                 return Err(format!("{}：{}", failure.code, failure.message));
             }
@@ -412,7 +451,33 @@ impl WorkbenchState {
         confirmed: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<ModelStatus, String> {
-        let (credential, ledger) = profile_paths()?;
+        let root = profile_root()?;
+        let provider = local_provider(&root)?;
+        let (credential, ledger) = profile_paths_in(&root, ledger_name(provider.as_ref()));
+        if let Some(provider) = provider.as_ref() {
+            // Local loopback needs no DPAPI credential, so the credential bridge is
+            // not invoked: Status reports the designed credential state and the
+            // production authority still supplies the balance and gates `ready`.
+            // Store/RestoreLedger stay explicitly unavailable instead of silently
+            // succeeding against a credential file that does not exist.
+            if mode != "Status" {
+                return Err(
+                    "DESKTOP_LOCAL_PROVIDER_PROFILE_UNAVAILABLE：本地回环provider没有凭据可存储或恢复账本；本轮只打通compile。".into(),
+                );
+            }
+            let status = local_model_status(provider, &ledger);
+            return production_model_status(status, &ledger);
+        }
+        self.live_profile_operation(mode, confirmed, cancel, credential, ledger)
+    }
+    fn live_profile_operation(
+        &self,
+        mode: &str,
+        confirmed: bool,
+        cancel: &Arc<AtomicBool>,
+        credential: PathBuf,
+        ledger: PathBuf,
+    ) -> Result<ModelStatus, String> {
         let mut args = vec![
             "-NoProfile".into(),
             "-ExecutionPolicy".into(),
@@ -586,14 +651,67 @@ fn cli_binary() -> Result<PathBuf, String> {
     };
     resource(filename, &format!("target/debug/{filename}"), false)
 }
-fn profile_paths() -> Result<(PathBuf, PathBuf), String> {
+/// Narrow read-only local provider selection. An absent file keeps the live default
+/// byte for byte; a present but invalid file fails closed instead of falling back.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalProvider {
+    transport_mode: String,
+    endpoint: String,
+    model: String,
+}
+const LOCAL_PROVIDER_FILE: &str = "model-provider.json";
+const LOCAL_PROVIDER_MAX_BYTES: u64 = 4096;
+const LOCAL_LEDGER_NAME: &str = "local-openai.usage.json";
+const LIVE_LEDGER_NAME: &str = "tangmao-deepseek.usage.json";
+fn local_provider_config_error(message: impl std::fmt::Display) -> String {
+    format!("DESKTOP_LOCAL_PROVIDER_CONFIG：{message}")
+}
+fn local_provider(root: &Path) -> Result<Option<LocalProvider>, String> {
+    let path = root.join(LOCAL_PROVIDER_FILE);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    };
+    if is_link(&metadata) || !metadata.is_file() {
+        return Err(local_provider_config_error(
+            "本地provider配置须为普通文件，不能是链接或目录。",
+        ));
+    }
+    if metadata.len() > LOCAL_PROVIDER_MAX_BYTES {
+        return Err(local_provider_config_error(
+            "本地provider配置超出4096字节。",
+        ));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .map_err(io_error)?
+        .take(LOCAL_PROVIDER_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() as u64 > LOCAL_PROVIDER_MAX_BYTES {
+        return Err(local_provider_config_error(
+            "本地provider配置超出4096字节。",
+        ));
+    }
+    let provider: LocalProvider = serde_json::from_slice(&bytes)
+        .map_err(|error| local_provider_config_error(format!("配置不是窄schema：{error}")))?;
+    if provider.transport_mode != "local_openai" {
+        return Err(local_provider_config_error(
+            "transport_mode 仅支持 local_openai；不静默回落云端。",
+        ));
+    }
+    if provider.endpoint.trim().is_empty() || provider.model.trim().is_empty() {
+        return Err(local_provider_config_error("endpoint 与 model 不能为空。"));
+    }
+    Ok(Some(provider))
+}
+fn profile_root() -> Result<PathBuf, String> {
     if let Some(root) = crate::desktop_data::model_root_override()? {
         noetome_cli::extraction_preview::ensure_outside_vault(&root)
             .map_err(|error| error.to_string())?;
-        return Ok((
-            root.join("credentials/tangmao-deepseek.dpapi"),
-            root.join("model-services/tangmao-deepseek.usage.json"),
-        ));
+        return Ok(root);
     }
     let root = std::env::var_os("LOCALAPPDATA")
         .filter(|value| !value.is_empty())
@@ -605,12 +723,147 @@ fn profile_paths() -> Result<(PathBuf, PathBuf), String> {
     }
     noetome_cli::extraction_preview::ensure_outside_vault(&root)
         .map_err(|error| error.to_string())?;
-    Ok((
-        root.join("credentials/tangmao-deepseek.dpapi"),
-        root.join("model-services/tangmao-deepseek.usage.json"),
-    ))
+    Ok(root)
 }
-fn compile_config(ledger: PathBuf) -> noetome_cli::production_compile::CompileConfig {
+/// Local status never reads a credential file: `credential_state="ready"` is the
+/// designed state for a loopback endpoint. `ready` itself stays false here and is
+/// decided by production_model_status from the authoritative balance.
+fn local_model_status(provider: &LocalProvider, ledger: &Path) -> ModelStatus {
+    if let Err(message) = probe_local_provider(provider) {
+        return ModelStatus {
+            ready: false,
+            endpoint: provider.endpoint.clone(),
+            model: provider.model.clone(),
+            credential_state: "unavailable".into(),
+            ledger_state: "unavailable".into(),
+            accounted_tokens: None,
+            pending_reserved_tokens: None,
+            remaining_tokens: None,
+            model_attempts: None,
+            message,
+        };
+    }
+    let ledger_state = match fs::symlink_metadata(ledger) {
+        Ok(metadata) if !is_link(&metadata) && metadata.is_file() => "ready",
+        Ok(_) => "invalid",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+        Err(_) => "invalid",
+    };
+    ModelStatus {
+        ready: false,
+        endpoint: provider.endpoint.clone(),
+        model: provider.model.clone(),
+        credential_state: "ready".into(),
+        ledger_state: ledger_state.into(),
+        accounted_tokens: None,
+        pending_reserved_tokens: None,
+        remaining_tokens: None,
+        model_attempts: None,
+        message: if ledger_state == "ready" {
+            "本地回环provider不需要凭据；余额以生产额度权威记录为准。"
+        } else {
+            "本地回环provider不需要凭据；local-openai.usage.json 尚未就位或不可读。"
+        }
+        .into(),
+    }
+}
+fn ledger_name(provider: Option<&LocalProvider>) -> &'static str {
+    if provider.is_some() {
+        LOCAL_LEDGER_NAME
+    } else {
+        LIVE_LEDGER_NAME
+    }
+}
+fn profile_paths_in(root: &Path, ledger: &str) -> (PathBuf, PathBuf) {
+    (
+        root.join("credentials/tangmao-deepseek.dpapi"),
+        root.join(format!("model-services/{ledger}")),
+    )
+}
+fn extraction_profile_paths(
+    root: &Path,
+    provider: Option<&LocalProvider>,
+) -> Result<(PathBuf, PathBuf), String> {
+    if provider.is_some() {
+        return Err(
+            "DESKTOP_TEXT_API_LOCAL_UNAVAILABLE：本地回环provider本轮只打通compile；text-api抽取仍为live专用，未读取凭据、未预留预算、未发送请求。".into(),
+        );
+    }
+    Ok(profile_paths_in(root, LIVE_LEDGER_NAME))
+}
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum CompileLauncher {
+    Direct,
+    Legacy,
+}
+#[cfg(any(windows, test))]
+fn compile_launcher(
+    root: &Path,
+    config: &noetome_cli::production_compile::CompileConfig,
+) -> Result<CompileLauncher, String> {
+    let (launcher, name) = match config.transport_mode.as_str() {
+        "local_openai" => (CompileLauncher::Direct, LOCAL_LEDGER_NAME),
+        "live" => (CompileLauncher::Legacy, LIVE_LEDGER_NAME),
+        _ => {
+            return Err(
+                "DESKTOP_COMPILE_TRANSPORT_UNAVAILABLE：桌面只支持 live 和 local_openai 编译任务。"
+                    .into(),
+            );
+        }
+    };
+    let (_, expected) = profile_paths_in(root, name);
+    if !config.usage_ledger.is_absolute() || config.usage_ledger != expected {
+        return Err(
+            "DESKTOP_COMPILE_LEDGER_BINDING：编译任务没有使用当前产品配置根下该模式的固定账本。"
+                .into(),
+        );
+    }
+    // Do not follow a redirect at the root, service directory, or ledger itself.
+    // Leave missing-baseline/authority diagnostics to the existing validators.
+    let services = root.join("model-services");
+    for (path, directory) in [
+        (root, true),
+        (services.as_path(), true),
+        (expected.as_path(), false),
+    ] {
+        match fs::symlink_metadata(path) {
+            Ok(metadata)
+                if !is_link(&metadata)
+                    && (directory && metadata.is_dir() || !directory && metadata.is_file()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(
+                    "DESKTOP_COMPILE_LEDGER_BINDING：产品账本路径类型不符、被重定向或无法确认。"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(launcher)
+}
+fn compile_config(
+    ledger: PathBuf,
+    provider: Option<&LocalProvider>,
+) -> noetome_cli::production_compile::CompileConfig {
+    if let Some(provider) = provider {
+        // Local loopback servers need no credential; provider.rs still validates
+        // credential_mode=none, the empty credential_env and the local ledger name.
+        return noetome_cli::production_compile::CompileConfig {
+            schema_version: 1,
+            endpoint: provider.endpoint.clone(),
+            model: provider.model.clone(),
+            credential_mode: Some("none".into()),
+            reasoning_effort: Some("none".into()),
+            credential_env: String::new(),
+            transport_mode: "local_openai".into(),
+            usage_ledger: ledger,
+            max_chunk_bytes: 6000,
+            max_output_tokens: 8192,
+            request_timeout_ms: 60000,
+            request_strategy_version: None,
+        };
+    }
     noetome_cli::production_compile::CompileConfig {
         schema_version: 1,
         endpoint: ENDPOINT.into(),
@@ -1103,9 +1356,175 @@ mod tests {
         assert_eq!(current.remaining_tokens, None);
         assert_eq!(current.model_attempts, None);
     }
-    struct TestRoot(PathBuf);
+    /// ① An absent model-provider.json must leave the live compile configuration
+    /// byte for byte as it was before the local provider existed.
+    #[test]
+    fn absent_local_provider_config_keeps_live_compile_config_verbatim() {
+        let root = TestRoot::new();
+        assert!(local_provider(&root.0).unwrap().is_none());
+        let ledger = root.0.join("model-services").join(LIVE_LEDGER_NAME);
+        let config = compile_config(ledger.clone(), None);
+        let expected = serde_json::json!({
+            "schema_version": 1,
+            "endpoint": "https://ai.1343263.xyz/v1/chat/completions",
+            "model": "deepseek-flash",
+            "credential_env": "NOETOME_TANGMAO_API_KEY",
+            "credential_mode": null,
+            "reasoning_effort": "none",
+            "transport_mode": "live",
+            "usage_ledger": ledger,
+            "max_chunk_bytes": 6000,
+            "max_output_tokens": 8192,
+            "request_timeout_ms": 60000
+        });
+        assert_eq!(serde_json::to_value(&config).unwrap(), expected);
+        assert_eq!(config.endpoint, ENDPOINT);
+        assert_eq!(config.model, MODEL);
+        let (_, live_ledger) = profile_paths_in(&root.0, LIVE_LEDGER_NAME);
+        assert_eq!(live_ledger.file_name().unwrap(), LIVE_LEDGER_NAME);
+    }
+    /// ② A local selection produces exactly the fields provider.rs validates for
+    /// local_openai, and a present-but-invalid file fails closed.
+    #[test]
+    fn local_provider_config_produces_local_openai_compile_fields() {
+        let root = TestRoot::new();
+        let path = root.0.join(LOCAL_PROVIDER_FILE);
+        fs::write(
+            &path,
+            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model"}"#,
+        )
+        .unwrap();
+        let provider = local_provider(&root.0).unwrap().expect("local selection");
+        let ledger = root.0.join("model-services").join(LOCAL_LEDGER_NAME);
+        let config = compile_config(ledger.clone(), Some(&provider));
+        assert_eq!(config.transport_mode, "local_openai");
+        assert_eq!(config.credential_mode.as_deref(), Some("none"));
+        assert!(config.credential_env.is_empty());
+        assert_eq!(config.endpoint, "http://127.0.0.1:8765/v1/chat/completions");
+        assert_eq!(config.model, "local-loopback-model");
+        assert_eq!(config.usage_ledger, ledger);
+        assert_eq!(config.schema_version, 1);
+        assert_eq!(config.max_chunk_bytes, 6000);
+        assert_eq!(config.max_output_tokens, 8192);
+        assert_eq!(config.request_timeout_ms, 60000);
+        assert_eq!(config.request_strategy_version, None);
+        fs::write(
+            &path,
+            br#"{"transport_mode":"live","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model"}"#,
+        )
+        .unwrap();
+        assert!(local_provider(&root.0).is_err());
+        fs::write(
+            &path,
+            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model","credential_env":"NOETOME_TANGMAO_API_KEY"}"#,
+        )
+        .unwrap();
+        assert!(local_provider(&root.0).is_err());
+    }
+    /// ③ A new selection changes the ledger name, not a live action already selected.
+    #[test]
+    fn local_selection_switches_only_the_usage_ledger_name() {
+        let root = TestRoot::new();
+        let selection = local_provider(&root.0).unwrap();
+        let (credential, ledger) = extraction_profile_paths(&root.0, selection.as_ref()).unwrap();
+        assert_eq!(credential.file_name().unwrap(), "tangmao-deepseek.dpapi");
+        assert_eq!(ledger.file_name().unwrap(), LIVE_LEDGER_NAME);
+        assert_eq!(
+            ledger.parent().unwrap().file_name().unwrap(),
+            "model-services"
+        );
+        fs::write(
+            root.0.join(LOCAL_PROVIDER_FILE),
+            br#"{"transport_mode":"local_openai","endpoint":"http://localhost:8765/v1/chat/completions","model":"local-loopback-model"}"#,
+        )
+        .unwrap();
+        let provider = local_provider(&root.0).unwrap();
+        let (local_credential, local_ledger) =
+            profile_paths_in(&root.0, ledger_name(provider.as_ref()));
+        assert_eq!(local_credential, credential);
+        assert_eq!(local_ledger.file_name().unwrap(), LOCAL_LEDGER_NAME);
+        assert_eq!(local_ledger.parent().unwrap(), ledger.parent().unwrap());
+        assert_eq!(ledger_name(None), LIVE_LEDGER_NAME);
+        assert_eq!(ledger_name(provider.as_ref()), LOCAL_LEDGER_NAME);
+        assert_eq!(
+            extraction_profile_paths(&root.0, selection.as_ref()).unwrap(),
+            (credential, ledger)
+        );
+        assert!(
+            extraction_profile_paths(&root.0, provider.as_ref())
+                .unwrap_err()
+                .starts_with("DESKTOP_TEXT_API_LOCAL_UNAVAILABLE")
+        );
+    }
+    #[test]
+    fn compile_launcher_follows_saved_mode_after_profile_switch() {
+        let root = TestRoot::new();
+        let (_, ledger) = profile_paths_in(&root.0, LIVE_LEDGER_NAME);
+        let mut old = serde_json::to_value(compile_config(ledger, None)).unwrap();
+        old.as_object_mut().unwrap().remove("credential_mode");
+        let live = serde_json::from_value(old).unwrap();
+        let path = root.0.join(LOCAL_PROVIDER_FILE);
+        fs::write(
+            &path,
+            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model"}"#,
+        )
+        .unwrap();
+        let provider = local_provider(&root.0).unwrap().unwrap();
+        let (_, ledger) = profile_paths_in(&root.0, LOCAL_LEDGER_NAME);
+        let local = compile_config(ledger, Some(&provider));
+        assert_eq!(
+            compile_launcher(&root.0, &live).unwrap(),
+            CompileLauncher::Legacy
+        );
+        fs::remove_file(path).unwrap();
+        assert!(local_provider(&root.0).unwrap().is_none());
+        assert_eq!(
+            compile_launcher(&root.0, &local).unwrap(),
+            CompileLauncher::Direct
+        );
+    }
+    #[test]
+    fn compile_launcher_rejects_fake_paths_and_cli_only_mode() {
+        let root = TestRoot::new();
+        let (_, expected) = profile_paths_in(&root.0, LIVE_LEDGER_NAME);
+        let mut config = compile_config(expected.clone(), None);
+        for fake in [
+            PathBuf::from("model-services").join(LIVE_LEDGER_NAME),
+            profile_paths_in(&root.0.with_extension("other-profile"), LIVE_LEDGER_NAME).1,
+            profile_paths_in(&root.0, LOCAL_LEDGER_NAME).1,
+        ] {
+            config.usage_ledger = fake;
+            assert!(
+                compile_launcher(&root.0, &config)
+                    .unwrap_err()
+                    .starts_with("DESKTOP_COMPILE_LEDGER_BINDING")
+            );
+        }
+        config.usage_ledger = expected;
+        config.transport_mode = "local_http_test".into();
+        assert!(
+            compile_launcher(&root.0, &config)
+                .unwrap_err()
+                .starts_with("DESKTOP_COMPILE_TRANSPORT_UNAVAILABLE")
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn compile_launcher_rejects_redirected_service_directory() {
+        let root = TestRoot::new();
+        let other = TestRoot::new();
+        std::os::unix::fs::symlink(&other.0, root.0.join("model-services")).unwrap();
+        let (_, ledger) = profile_paths_in(&root.0, LIVE_LEDGER_NAME);
+        let config = compile_config(ledger, None);
+        assert!(
+            compile_launcher(&root.0, &config)
+                .unwrap_err()
+                .starts_with("DESKTOP_COMPILE_LEDGER_BINDING")
+        );
+    }
+    pub(super) struct TestRoot(pub(super) PathBuf);
     impl TestRoot {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let root = std::env::temp_dir().join(format!(
                 "noetome-workbench-{}-{}-{}",
                 std::process::id(),
