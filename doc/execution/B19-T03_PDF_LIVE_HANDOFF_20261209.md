@@ -78,6 +78,8 @@ B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、�
    - `mod.rs:347-365` v6 正文拆分上限为 2000 字节；真实五单元分别 2198/2272/3525/2615/3019 字节，v6 各会生成两个新请求，而不是旧 v3 的一个请求。必须在新 run/新准备记录中固定字节，不能复用旧请求体或伪造暂停状态。
    - `indexed-unit-diagnosis`、`indexed-prepare-diagnosis` 指定 qoder/Qwen4-Max max 仍 HTTP503，无报告。上述为只读事实，未运行真实 v6 prepare、未发模型、未修改产品，不能充当独立审查。
    - 现有 `indexed_tests.rs:147-170` 明确：v1–v5 的 `prepare_with_source_page` 与旧 `prepare` 字节/binding/strategy/units 相同，v6 缺固定页必须报 COMPILE_EVIDENCE。`store.rs:1387-1417` 的候选提交重验也复用同一生产准备器、原请求字节和原响应 decode。后续独立实现可在不发送模型的真实固定页 fixture 中调用生产准备器，校验 v6 字节与编号切片，而不是另造一套协议。
+   - `indexed_tests.rs:211-395` 已覆盖空 region 文本、保留精确 geometry、错误 bbox 降级、重复 region 的绝对顺序、跨页 source_id 冲突；但都是 synthetic 构造页，未直接读取本次真实 Berg 页。新增诊断实现应以真实固定页只读副本做生产准备器 fixture，并保留请求/页/region/切片的 SHA；不能把已有 25/25 扩大为真实页已验证。
+   - `indexed-final-diagnosis` 指定 qoder/Qwen4-Max max 仍 HTTP503，无报告；独立 task-20 仍未完成。只读覆盖核对不构成实现或独立审查通过。
 4. 新受控 run 仅在修复及离线验证后进行，预算与程序指纹固定；达到真实 running + 2 confirmed 才能暂停，随后执行退出/重开/恢复、七类查询和同快照导出。
 5. 新合法导出之后才可使用 Obsidian 1.6.7 与 1.15.1 做独立阅读。当前 1.15.1 仅有证据目录运行时，旧 harness pin/identity 需重新固定；历史 vault/截图无效。
 6. 对 917332b 单独完成干净卸载与同源重装、pin/注册/进程/数据保留检查。旧安装根不动。
