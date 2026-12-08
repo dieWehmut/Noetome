@@ -77,7 +77,7 @@ using System.Diagnostics;
 public static class FakeCompileCli {
  public static int Main(string[] args) {
   if (args.Length!=4 || args[0]!="compile" || args[1]!="run" || !Directory.Exists(args[2])) return 4;
-  if (Environment.GetEnvironmentVariable("NOETOME_TANGMAO_API_KEY")!="synthetic-child-value") return 5;
+  if (Environment.GetEnvironmentVariable("NOETOME_DIESW_API_KEY")!="synthetic-child-value") return 5;
   File.WriteAllText(Path.Combine(args[2],"fake-invoked-"+args[3]),"invoked");
   if (args[3]=="synthetic-kill") {
    File.WriteAllText(Path.Combine(args[2],"worker.pid"),Process.GetCurrentProcess().Id.ToString());

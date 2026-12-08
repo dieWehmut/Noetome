@@ -28,7 +28,7 @@ try {
     $environmentName=$configuration.credential_env
     $live=$configuration.transport_mode -ceq 'live'
     if ($live) {
-        if ($environmentName -cne 'NOETOME_TANGMAO_API_KEY' -or $configuration.endpoint -cne 'https://ai.1343263.xyz/v1/chat/completions' -or $configuration.model -cne 'deepseek-flash') { throw 'stop' }
+        if ($environmentName -cne 'NOETOME_DIESW_API_KEY' -or $configuration.endpoint -cne 'https://ai-ext.diesw.tech/v1/chat/completions' -or $configuration.model -cne 'DeepSeek-Flash') { throw 'stop' }
     } elseif ($configuration.transport_mode -cne 'local_http_test' -or $environmentName -cne 'NOETOME_TEST_TEXT_CREDENTIAL') { throw 'stop' }
     if ($configuration.provider -cne 'openai_chat_completions' -or $configuration.required_input -cne 'text' -or -not (Integer $configuration.budget.max_requests 1) -or -not (Integer $configuration.budget.max_total_tokens 10000000) -or $null -ne $configuration.budget.max_cost_usd -or -not (Integer $configuration.limits.timeout_ms 60000) -or $configuration.limits.timeout_ms -eq 0) { throw 'stop' }
     $diagnostic='credential-missing'

@@ -22,8 +22,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const ENDPOINT: &str = "https://ai.1343263.xyz/v1/chat/completions";
-const MODEL: &str = "deepseek-flash";
+const ENDPOINT: &str = "https://ai-ext.diesw.tech/v1/chat/completions";
+const MODEL: &str = "DeepSeek-Flash";
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,7 +227,7 @@ impl WorkbenchState {
         let config = job.join("text-api-config.json");
         let signal = job.join("cancel.signal");
         let cap = status.remaining_tokens.unwrap_or(0).min(524288);
-        let value = json!({"schema_version":1,"provider":"openai_chat_completions","transport_mode":"live","endpoint":ENDPOINT,"model":MODEL,"credential_env":"NOETOME_TANGMAO_API_KEY","required_input":"text","capabilities":{"text":true,"structured_output":true,"vision":false},"selection":selection,"limits":{"max_units":64,"max_input_bytes":65536,"max_response_bytes":1048576,"max_output_tokens":8192,"timeout_ms":60000},"budget":{"max_requests":1,"max_total_tokens":cap,"max_cost_usd":null}});
+        let value = json!({"schema_version":1,"provider":"openai_chat_completions","transport_mode":"live","endpoint":ENDPOINT,"model":MODEL,"credential_env":"NOETOME_DIESW_API_KEY","required_input":"text","capabilities":{"text":true,"structured_output":true,"vision":false},"selection":selection,"limits":{"max_units":64,"max_input_bytes":65536,"max_response_bytes":1048576,"max_output_tokens":8192,"timeout_ms":60000},"budget":{"max_requests":1,"max_total_tokens":cap,"max_cost_usd":null}});
         write_new_json(&config, &value)?;
         let args = vec![
             "-NoProfile".into(),
@@ -776,7 +776,9 @@ fn ledger_name(provider: Option<&LocalProvider>) -> &'static str {
 }
 fn profile_paths_in(root: &Path, ledger: &str) -> (PathBuf, PathBuf) {
     (
-        root.join("credentials/tangmao-deepseek.dpapi"),
+        // Keep the ledger and all event identities. Only the live provider binding
+        // changes; the new credential remains Windows CurrentUser DPAPI.
+        root.join("credentials/diesw-deepseek.dpapi"),
         root.join(format!("model-services/{ledger}")),
     )
 }
@@ -872,7 +874,7 @@ fn compile_config(
         // deepseek-flash otherwise spends the whole 8192-token budget on hidden
         // reasoning and never emits the candidate JSON for content pages.
         reasoning_effort: Some("none".into()),
-        credential_env: "NOETOME_TANGMAO_API_KEY".into(),
+        credential_env: "NOETOME_DIESW_API_KEY".into(),
         transport_mode: "live".into(),
         usage_ledger: ledger,
         max_chunk_bytes: 6000,
@@ -1366,9 +1368,9 @@ mod tests {
         let config = compile_config(ledger.clone(), None);
         let expected = serde_json::json!({
             "schema_version": 1,
-            "endpoint": "https://ai.1343263.xyz/v1/chat/completions",
-            "model": "deepseek-flash",
-            "credential_env": "NOETOME_TANGMAO_API_KEY",
+            "endpoint": "https://ai-ext.diesw.tech/v1/chat/completions",
+            "model": "DeepSeek-Flash",
+            "credential_env": "NOETOME_DIESW_API_KEY",
             "credential_mode": null,
             "reasoning_effort": "none",
             "transport_mode": "live",
@@ -1416,7 +1418,7 @@ mod tests {
         assert!(local_provider(&root.0).is_err());
         fs::write(
             &path,
-            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model","credential_env":"NOETOME_TANGMAO_API_KEY"}"#,
+            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model","credential_env":"NOETOME_DIESW_API_KEY"}"#,
         )
         .unwrap();
         assert!(local_provider(&root.0).is_err());
@@ -1427,7 +1429,7 @@ mod tests {
         let root = TestRoot::new();
         let selection = local_provider(&root.0).unwrap();
         let (credential, ledger) = extraction_profile_paths(&root.0, selection.as_ref()).unwrap();
-        assert_eq!(credential.file_name().unwrap(), "tangmao-deepseek.dpapi");
+        assert_eq!(credential.file_name().unwrap(), "diesw-deepseek.dpapi");
         assert_eq!(ledger.file_name().unwrap(), LIVE_LEDGER_NAME);
         assert_eq!(
             ledger.parent().unwrap().file_name().unwrap(),

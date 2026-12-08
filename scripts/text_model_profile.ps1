@@ -69,7 +69,7 @@ function Status {
     } catch { $ledger=$null; $ledgerState='invalid' }
     $ready=($credentialState -eq 'ready' -and $ledgerState -eq 'ready' -and $ledger.remaining_tokens -gt 0)
     $message=if ($ready) { 'One explicit bounded text request is ready; existing cumulative quota will be reserved.' } else { 'Credential or cumulative quota is unavailable; no model request was made.' }
-    $payload=[ordered]@{ready=$ready;endpoint='https://ai.1343263.xyz/v1/chat/completions';model='deepseek-flash';credential_state=$credentialState;ledger_state=$ledgerState;accounted_tokens=$null;pending_reserved_tokens=$null;remaining_tokens=$null;model_attempts=$null;message=$message}
+    $payload=[ordered]@{ready=$ready;endpoint='https://ai-ext.diesw.tech/v1/chat/completions';model='DeepSeek-Flash';credential_state=$credentialState;ledger_state=$ledgerState;accounted_tokens=$null;pending_reserved_tokens=$null;remaining_tokens=$null;model_attempts=$null;message=$message}
     if ($null -ne $ledger) {
         foreach ($name in @('accounted_tokens','pending_reserved_tokens','remaining_tokens','model_attempts')) { $payload[$name]=$ledger.$name }
     }
@@ -99,7 +99,7 @@ try {
         $null=Selected-Path $CredentialFile -External
         $setter=Open-Selected $CredentialSetter
         $powershell=[IO.Path]::Combine($env:SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
-        & $powershell -NoProfile -ExecutionPolicy Bypass -STA -File $CredentialSetter -CredentialFile $CredentialFile -ServiceUrl 'https://ai.1343263.xyz/' -Model 'deepseek-flash' -Dialog *> $null
+        & $powershell -NoProfile -ExecutionPolicy Bypass -STA -File $CredentialSetter -CredentialFile $CredentialFile -ServiceUrl 'https://ai-ext.diesw.tech/' -Model 'DeepSeek-Flash' -Dialog *> $null
         if ($LASTEXITCODE -ne 0) { throw 'TEXT_CREDENTIAL_STORE_FAILED' }
     }
     $value=Status

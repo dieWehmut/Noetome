@@ -186,7 +186,7 @@ class Blackbox:
         output.mkdir(parents=True, exist_ok=False)
         self.temp = Path(tempfile.mkdtemp(prefix="noetome-production-compile-blackbox-"))
         self.env = os.environ.copy()
-        for name in ("NOETOME_TANGMAO_API_KEY", "NOETOME_API_KEY", "NOETOME_OCR_PROFILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        for name in ("NOETOME_TANGMAO_API_KEY", "NOETOME_DIESW_API_KEY", "NOETOME_API_KEY", "NOETOME_OCR_PROFILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             self.env.pop(name, None)
         self.env.update({FAKE_ENV: FAKE_KEY, "NOETOME_PDF_PYTHON": str(self.pdf_python), "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
         self.checks, self.results = [], []

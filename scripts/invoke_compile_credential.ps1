@@ -136,7 +136,7 @@ try {
     $diagnostic='child-launch-failed'
     $job=New-Object Noetome.TextInvokeJob
     $diagnostic='child-containment-failed'
-    $worker=New-Object Noetome.CompileProcess($Binary,$arguments,$selectedProject,'NOETOME_TANGMAO_API_KEY',$plaintext,$job.Handle)
+    $worker=New-Object Noetome.CompileProcess($Binary,$arguments,$selectedProject,'NOETOME_DIESW_API_KEY',$plaintext,$job.Handle)
     $worker.Resume()
     $stdoutTask=[Noetome.TextInvokeNative]::ReadBounded($worker.Stdout,16777216)
     $stderrTask=[Noetome.TextInvokeNative]::ReadBounded($worker.Stderr,1048576)

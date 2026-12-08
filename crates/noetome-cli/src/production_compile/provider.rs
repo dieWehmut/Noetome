@@ -114,9 +114,9 @@ pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError
         && url.username().is_empty()
         && url.password().is_none();
     let live = config.transport_mode == "live"
-        && config.endpoint == "https://ai.1343263.xyz/v1/chat/completions"
-        && config.model == "deepseek-flash"
-        && config.credential_env == "NOETOME_TANGMAO_API_KEY";
+        && config.endpoint == "https://ai-ext.diesw.tech/v1/chat/completions"
+        && config.model == "DeepSeek-Flash"
+        && config.credential_env == "NOETOME_DIESW_API_KEY";
     if config.schema_version != 1
         || !(test || live || local)
         || !(256..=24000).contains(&config.max_chunk_bytes)
@@ -518,9 +518,9 @@ mod local_tests {
             "LOCAL_PROVIDER_CREDENTIAL_MODE"
         );
         c.transport_mode = "live".into();
-        c.endpoint = "https://ai.1343263.xyz/v1/chat/completions".into();
-        c.model = "deepseek-flash".into();
-        c.credential_env = "NOETOME_TANGMAO_API_KEY".into();
+        c.endpoint = "https://ai-ext.diesw.tech/v1/chat/completions".into();
+        c.model = "DeepSeek-Flash".into();
+        c.credential_env = "NOETOME_DIESW_API_KEY".into();
         validate_config(&c).unwrap();
         c.request_timeout_ms = 60001;
         assert!(validate_config(&c).is_err());
