@@ -34,5 +34,5 @@
 1. 由凭据所有者恢复 API Key 分组或设置可用凭据；在产品中完成 DPAPI 凭据更新。不要把密钥粘贴到聊天或证据。
 2. 在同一项目 UI 点击“重试失败片段”，再开始整理；真实通过至少一个请求后，继续验证暂停、进程退出、重新打开和恢复。
 3. 成功后复核知识/证据、同快照导出及外部修改/删除/替换/未知文件拒绝，并在 Obsidian 1.6.7/1.15.1 实读本章。
-4. 当前卸载记录 `D:/NoetomeBuilds/b19-t03-r5-output-c45c6be/install-bounded/uninstall-fixed-candidate-runner/uninstall.result.json` 只有退出码 0；`reinstall-payload-pe-v2.json` 证明隔离根重装内容。干净目录安装/卸载/重装/恢复的完整收据仍需重新整合复核。
+4. 安装收据复核：`uninstall-fixed-candidate.stdout.json` 证明指定隔离根消失、注册表/快捷方式清空，58 项独立测试证据和人工 sentinel 不变；`reinstall-payload-pe-v2.json` 记录官方 `verify_payload` 的 4381 文件全量 SHA 及 `verify_pe` 的 74 个 PE 核验通过，`shortcuts.json` 绑定新安装根。`old_install_preserved=true` 仅检查早期 D 盘目录仍存在，不是旧 B16 全树 SHA 保护证明；旧 B16 全树和原注册表/快捷方式恢复尚未形成完整闭环收据，不能宣称恢复通过。
 5. 不把局部 PDF、合成上游、relay、UI 重开或工具自测当作 B19-T03 完成，不宣称全量测试、科学质量、24 小时稳定性或全部 PRD 已验收。
