@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -184,6 +185,311 @@ class CorpusPdfTests(unittest.TestCase):
         self.assertEqual(page["status"], "needs_review")
         self.assertIn("PDF_COMPLEX_LAYOUT", {i["code"] for i in page["issues"]})
 
+    def test_unknown_unruled_table_preserves_v1_text_and_regions(self):
+        content = (b"BT /F1 9 Tf 12 282 Td (7) Tj ET\n"
+                   b"BT /F1 8 Tf 12 269 Td (Running) Tj 0 -10 Td (header) Tj ET\n"
+                   b"BT /F1 11 Tf 84 280 Td (A stable anchor) Tj "
+                   b"0 -12 Td (continues with) Tj 0 -12 Td (two more lines) Tj "
+                   b"0 -12 Td (and stops here.) Tj ET")
+        author_pdf(self.source, [(content, b"")])
+        self.invoke("pages")
+        page = self.page(1)
+        expected = [("7", 12), ("A stable anchor", 84), ("Running", 12),
+                    ("continues with", 84), ("header", 12), ("two more lines", 84),
+                    ("and stops here.", 84)]
+        self.assertEqual(page["text"], "\n".join(text for text, _ in expected))
+        self.assertEqual([(r["text"], r["bbox"][0]) for r in page["regions"]], expected)
+        self.assertEqual(page["status"], "needs_review")
+        self.assertIn("PDF_COMPLEX_LAYOUT", {i["code"] for i in page["issues"]})
+
+    def test_unknown_figure_preserves_v1_rotated_words(self):
+        content = (b"45 95 110 120 re S\n"
+                   b"BT /F1 10 Tf 0 1 -1 0 80 120 Tm (Upstream) Tj ET\n"
+                   b"BT /F1 10 Tf 0 -1 1 0 120 180 Tm (Downstream) Tj ET\n"
+                   b"BT /F1 11 Tf 30 244 Td (Plain body) Tj ET")
+        author_pdf(self.source, [(content, b"")])
+        self.invoke("pages")
+        page = self.page(1)
+        self.assertEqual(page["text"], "Plain body\nDownstream\nmaertspU")
+        self.assertEqual([r["text"] for r in page["regions"] if r["kind"] == "text"],
+                         ["Plain body", "Downstream", "maertspU"])
+        self.assertEqual([r["bbox"] for r in page["regions"] if r["kind"] == "vector"],
+                         [[45, 85, 155, 205]])
+        self.assertEqual(page["status"], "needs_review")
+        self.assertTrue({"PDF_TEXT_ORIENTATION", "PDF_VISUAL_CONTENT"}
+                        <= {i["code"] for i in page["issues"]})
+
+    def test_frozen_b19_real_header_regions_preserve_body_and_warnings(self):
+        # Minimal verbatim text-region samples from the frozen source, not
+        # parser-derived expectations for an independently authored PDF.
+        cases = {
+            37: ("PDF_ANNOTATIONS", "PDF_COMPLEX_LAYOUT", "PDF_VISUAL_CONTENT"),
+            41: ("PDF_COMPLEX_LAYOUT", "PDF_FORMULA_TEXT", "PDF_TEXT_ENCODING",
+                 "PDF_TEXT_ORIENTATION", "PDF_VISUAL_CONTENT"),
+            45: ("PDF_ANNOTATIONS", "PDF_COMPLEX_LAYOUT", "PDF_FORMULA_TEXT", "PDF_VISUAL_CONTENT"),
+            49: ("PDF_COMPLEX_LAYOUT", "PDF_FORMULA_TEXT", "PDF_TEXT_ENCODING",
+                 "PDF_TEXT_ORIENTATION", "PDF_VISUAL_CONTENT"),
+            53: ("PDF_ANNOTATIONS", "PDF_COMPLEX_LAYOUT", "PDF_VISUAL_CONTENT"),
+        }
+        samples = {
+            37: [
+                (0, "4", [36.0, 44.036899999999946, 41.00399999999999, 53.036899999999946]),
+                (1, "are simple and elegant, whereas others are incredibly complicated. In any", [217.5, 43.98790000000008, 553.4840000000002, 54.98790000000008]),
+                (2, "CHAPTER 1 Biochemistry:", [36.0, 57.76990000000001, 136.66879999999998, 65.7699]),
+                (3, "case, these structures provide an essential framework for understanding", [217.5, 56.48390000000006, 553.4972, 67.48390000000006]),
+                (4, "An Evolving Science", [36.0, 67.7699, 109.18880000000001, 75.7699]),
+                (5, "function. We begin our exploration of the interplay between structure and", [217.5, 68.97990000000004, 553.5060000000002, 79.97990000000004]),
+            ],
+            41: [
+                (0, "8", [36.0, 44.0369, 41.004, 53.0369]),
+                (1, "2. Hydrogen Bonds . These interactions are largely ionic interactions, with", [217.5, 43.98790000000008, 553.5126000000001, 54.98790000000008]),
+                (2, "CHAPTER 1 Biochemistry:", [36.0, 57.7699, 136.6688, 65.7699]),
+                (3, "partial charges on nearby atoms attracting one another. Hydrogen bonds are", [217.5, 56.48390000000006, 553.5060000000001, 67.48390000000006]),
+                (4, "An Evolving Science", [36.0, 67.7699, 109.1888, 75.7699]),
+                (5, "responsible for specific base-pair formation in the DNA double helix. The", [217.5, 68.97990000000004, 553.4950000000002, 79.97990000000004]),
+            ],
+            45: [
+                (0, "12", [36.0, 44.0369, 46.908, 53.0369]),
+                (1, "usually assumed to be constant. Thus, a change in the entropy of the", [217.5, 43.98790000000008, 553.5104000000005, 54.98790000000008]),
+                (2, "CHAPTER 1 Biochemistry:", [36.0, 57.7699, 136.6688, 65.7699]),
+                (3, "surroundings is given by", [217.5, 56.48390000000006, 330.17299999999994, 67.48390000000006]),
+                (4, "An Evolving Science", [36.0, 67.7699, 109.1888, 75.7699]),
+                (5, "¢S", [316.236, 74.13890000000004, 330.679, 86.9869000000001]),
+            ],
+            49: [
+                (0, "16", [36.0, 44.0369, 46.908, 53.0369]),
+                (1, "W e can analyze the effect of the buffer in quantitative terms. The equi-", [232.49670000000003, 43.98790000000008, 553.5031000000001, 54.98790000000008]),
+                (2, "CHAPTER 1 Biochemistry:", [36.0, 57.7699, 136.6688, 65.7699]),
+                (3, "librium constant for the deprotonation of an acid is", [217.49599999999998, 56.48390000000006, 446.12220000000013, 67.48390000000006]),
+                (4, "An Evolving Science", [36.0, 67.7699, 109.1888, 75.7699]),
+                (5, "K 5 [H1][A2]y[HA]", [330.114, 73.33690000000001, 440.5445, 87.24090000000001]),
+                (28, "Ac e", [110.55612509999997, 221.2562800999999, 137.1123532, 234.2649808]),
+                (31, "Hp", [37.51220000000001, 231.543, 45.51220000000001, 241.87099999999998]),
+            ],
+            53: [
+                (0, "20", [36.0, 44.0369, 46.908, 53.0369]),
+                (1, "Environmental factors influence human biochemistry", [217.5, 43.718650000000025, 467.00755000000004, 53.968650000000025]),
+                (2, "CHAPTER 1 Biochemistry:", [36.0, 57.7699, 136.6688, 65.7699]),
+                (3, "Although our genetic makeup (and that of our microbiomes ) is an impor-", [217.5088, 60.33140000000003, 553.5258000000002, 71.33140000000003]),
+                (4, "An Evolving Science", [36.0, 67.7699, 109.1888, 75.7699]),
+                (5, "tant factor that contributes to disease susceptibility and to other traits,", [217.5, 72.82740000000001, 553.5104000000003, 83.82740000000001]),
+            ],
+        }
+        for number, codes in cases.items():
+            with self.subTest(page=number):
+                flags = {code: code for code in codes}
+                regions = [{"ordinal": ordinal, "kind": "text", "text": text, "bbox": bbox}
+                           for ordinal, text, bbox in samples[number]]
+                original = [dict(region) for region in regions]
+                page = {
+                    "status": "needs_review",
+                    "text": "\n".join(region["text"] for region in regions),
+                    "regions": regions,
+                    "issues": [worker.issue(code, code) for code in codes],
+                }
+                corrected = worker._apply_b19_page_fix(
+                    page, number, dict(worker._B19_GEOMETRY),
+                    "needs_review", flags, page["text"], regions
+                )
+                expected = [text for ordinal, text, _ in samples[number]
+                            if ordinal not in {0, 2, 4}]
+                self.assertEqual(corrected, "\n".join(expected))
+                removed_ordinals = {0, 2, 4}
+                expected_regions = [
+                    {**region, "text": "" if ordinal in removed_ordinals else region["text"]}
+                    for ordinal, region in zip((item[0] for item in samples[number]), original)
+                ]
+                self.assertEqual(regions, expected_regions)
+                for ordinal in removed_ordinals:
+                    self.assertEqual(regions[ordinal]["text"], "")
+                    self.assertEqual(regions[ordinal]["bbox"], original[ordinal]["bbox"])
+                    self.assertIsNotNone(regions[ordinal]["bbox"])
+                self.assertEqual([item["code"] for item in page["issues"]], list(codes))
+                self.assertEqual(page["status"], "needs_review")
+                if number == 49:
+                    self.assertIn("Ac e\nHp", corrected)
+
+
+    def test_frozen_b19_space_merge_predicate_is_exact(self):
+        merge = worker._b19_space_merge
+        self.assertTrue(merge("M embers of both", "Members of both"))
+        self.assertTrue(merge("K ey metabolic", "Key metabolic"))
+        self.assertTrue(merge("T he discovery", "The discovery"))
+        # Only one space may disappear; glyphs and order are otherwise fixed.
+        self.assertFalse(merge("K ey metabolic", "K ey metabolic"))
+        self.assertFalse(merge("K ey metabolic", "Keymetabolic"))
+        self.assertFalse(merge("K ey metabolic", "K ey metabolic "))
+        self.assertFalse(merge("Members of both", "M embers of both"))
+        self.assertFalse(merge("K ey metabolic", "K ey metabol ic"))
+        self.assertTrue(merge("a b c", "ab c"))
+        self.assertFalse(merge("ab c", "a bc"))
+
+    def test_frozen_b19_upright_dropcap_merge_preserves_glyphs(self):
+        # Faithful drop-cap artifact: a space glyph overlapped by the K initial,
+        # then ey touching K (gap 0). A visual rect forces needs_review so the
+        # frozen-page gate reaches the glyph witness, as on the real source.
+        content = (b"45 95 110 120 re S\n"
+                   b"BT /F1 12 Tf 30 220 Td (K) Tj ET\n"
+                   b"BT /F1 12 Tf 30 220 Td ( ) Tj ET\n"
+                   b"BT /F1 12 Tf 38.004 220 Td (ey metabolic) Tj ET\n"
+                   b"BT /F1 12 Tf 30 200 Td (Body line stays.) Tj ET")
+        author_pdf(self.source, [(content, b"")])
+        self.invoke("pages")
+        original = self.page(1)
+        target = next(r for r in original["regions"] if r["text"] == "K ey metabolic")
+        payload = self.source.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        entry = (target["ordinal"], target["text"], tuple(target["bbox"]), "Key metabolic")
+        rules = {1: (tuple(i["code"] for i in original["issues"]), (entry,))}
+
+        def read_with(expected_digest, selected_rules):
+            with (patch.object(worker, "_B19_SOURCE", (len(payload), expected_digest)),
+                  patch.object(worker, "_B19_GEOMETRY", original["geometry"]),
+                  patch.object(worker, "_B19_PAGES", selected_rules),
+                  patch("sys.stdout", new=io.StringIO())):
+                worker.run("pages", self.source, self.output, start=1, end=1)
+            return self.page(1)
+
+        revised = read_with(digest, rules)
+        self.assertIn("Key metabolic", revised["text"].splitlines())
+        self.assertNotIn("K ey metabolic", revised["text"].splitlines())
+        merged = next(r for r in revised["regions"] if r["ordinal"] == target["ordinal"])
+        self.assertEqual(merged["text"], "Key metabolic")
+        self.assertEqual(merged["bbox"], target["bbox"])
+        self.assertIn("Body line stays.", revised["text"].splitlines())
+        # A divergent bbox fails closed and keeps the v1 parse untouched.
+        bad = (entry[0], entry[1], (entry[2][0] + 2e-6, *entry[2][1:]), entry[3])
+        self.assertEqual(read_with(digest, {1: (rules[1][0], (bad,))}), original)
+        # A wrong source digest never applies the merge.
+        wrong = ("0" if digest[0] != "0" else "1") + digest[1:]
+        self.assertEqual(read_with(wrong, rules), original)
+
+    def test_frozen_b19_merge_witness_rejects_real_space_and_gap(self):
+        # A genuine inter-word gap (K at 30, ey at 42, gap 12 > 0.5) must NOT
+        # merge: the words do not touch. A visual rect forces needs_review so
+        # the gate genuinely reaches the witness instead of the status guard.
+        content = (b"45 95 110 120 re S\n"
+                   b"BT /F1 12 Tf 30 220 Td (K) Tj ET\n"
+                   b"BT /F1 12 Tf 42 220 Td (ey metabolic) Tj ET\n"
+                   b"BT /F1 12 Tf 30 200 Td (Body line stays.) Tj ET")
+        author_pdf(self.source, [(content, b"")])
+        self.invoke("pages")
+        original = self.page(1)
+        target = next(r for r in original["regions"] if r["text"] == "K ey metabolic")
+        payload = self.source.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        entry = (target["ordinal"], target["text"], tuple(target["bbox"]), "Key metabolic")
+        rules = {1: (tuple(i["code"] for i in original["issues"]), (entry,))}
+        with (patch.object(worker, "_B19_SOURCE", (len(payload), digest)),
+              patch.object(worker, "_B19_GEOMETRY", original["geometry"]),
+              patch.object(worker, "_B19_PAGES", rules),
+              patch("sys.stdout", new=io.StringIO())):
+            worker.run("pages", self.source, self.output, start=1, end=1)
+        self.assertEqual(self.page(1), original)
+
+    def test_frozen_b19_gate_requires_same_source_and_complete_page_evidence(self):
+        table = (b"BT /F1 9 Tf 12 282 Td (7) Tj ET\n"
+                 b"BT /F1 8 Tf 12 269 Td (Running) Tj 0 -10 Td (header) Tj ET\n"
+                 b"BT /F1 11 Tf 84 280 Td (A stable anchor) Tj "
+                 b"0 -12 Td (continues with) Tj 0 -12 Td (two more lines) Tj "
+                 b"0 -12 Td (and stops here.) Tj ET")
+        figure = (b"45 95 110 120 re S\n"
+                  b"BT /F1 10 Tf 0 1 -1 0 80 120 Tm (Upstream) Tj ET\n"
+                  b"BT /F1 10 Tf 0 -1 1 0 120 180 Tm (Downstream) Tj ET\n"
+                  b"BT /F1 11 Tf 30 244 Td (Plain body) Tj ET")
+        author_pdf(self.source, [(table, b""), (table, b""), (figure, b"")])
+        self.invoke("pages")
+        original = [self.page(n) for n in (1, 2, 3)]
+        payload = self.source.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        wrong_digest = ("0" if digest[0] != "0" else "1") + digest[1:]
+        geometry = original[0]["geometry"]
+
+        def mapped_entry(page, ordinal, old, new):
+            region = page["regions"][ordinal]
+            self.assertEqual((region["ordinal"], region["kind"], region["text"]), (ordinal, "text", old))
+            return ordinal, old, region["bbox"], new
+
+        def issue_codes(page):
+            return tuple(i["code"] for i in page["issues"])
+
+        header = tuple(mapped_entry(original[0], n, old, None)
+                       for n, old in ((0, "7"), (2, "Running"), (4, "header")))
+        btt = mapped_entry(original[2], 2, "maertspU", "Upstream")
+        rules = {1: (issue_codes(original[0]), header), 3: (issue_codes(original[2]), (btt,))}
+
+        def read_with(expected_digest, selected_rules, *, expected_geometry=geometry, start=1, end=3):
+            with (patch.object(worker, "_B19_SOURCE", (len(payload), expected_digest)),
+                  patch.object(worker, "_B19_GEOMETRY", expected_geometry),
+                  patch.object(worker, "_B19_PAGES", selected_rules),
+                  patch("sys.stdout", new=io.StringIO())):
+                self.assertEqual(worker.run("pages", self.source, self.output, start, end), 0)
+            return [self.page(n) for n in range(start, end + 1)]
+
+        self.assertEqual(read_with(wrong_digest, rules), original)
+        with patch.object(worker, "sha256", side_effect=AssertionError("disjoint range must not hash")):
+            self.assertEqual(read_with(digest, rules, start=2, end=2), [original[1]])
+        self.assertEqual(read_with(digest, rules, expected_geometry={**geometry, "width_pt": 200.00001}),
+                         original)
+
+        ordinal, old, bbox, new = header[-1]
+        divergent = (ordinal, old, [bbox[0], bbox[1] + 2e-6, *bbox[2:]], new)
+        clockwise = mapped_entry(original[2], 1, "Downstream", "maerts nwoD")
+        incomplete = {
+            1: (rules[1][0], (*header[:-1], divergent)),
+            3: (rules[3][0], (btt, clockwise)),
+        }
+        self.assertEqual(read_with(digest, incomplete), original)
+
+        revised = read_with(digest, rules)
+        revised_flat_text = "A stable anchor\ncontinues with\ntwo more lines\nand stops here."
+        omitted = {region["ordinal"] for region in original[0]["regions"]
+                   if region["kind"] == "text" and region["text"] not in revised_flat_text.splitlines()}
+        self.assertEqual(omitted, {entry[0] for entry in header})
+        revised_regions = [{**region, "text": "" if region["ordinal"] in omitted else region["text"]}
+                           for region in original[0]["regions"]]
+        self.assertEqual(revised[0], {**original[0], "regions": revised_regions, "text":
+                         "A stable anchor\ncontinues with\ntwo more lines\nand stops here."})
+        for region in revised_regions:
+            if region["ordinal"] in omitted:
+                self.assertEqual(region["text"], "")
+                self.assertIsNotNone(region["bbox"])
+        self.assertEqual(revised[1], original[1])
+        expected_regions = [{**r, "text": "Upstream"} if r["ordinal"] == btt[0] else r
+                            for r in original[2]["regions"]]
+        self.assertEqual(revised[2], {**original[2], "regions": expected_regions,
+                         "text": "Plain body\nDownstream\nUpstream"})
+
+    def test_standalone_heading_and_table_rows_are_not_regrouped(self):
+        heading = (b"BT /F1 16 Tf 12 286 Td (Chapter title) Tj ET\n"
+                   b"BT /F1 8 Tf 12 265 Td (Short subtitle) Tj ET\n"
+                   b"BT /F1 11 Tf 84 244 Td (Body sentence) Tj 0 -11 Td (keeps its order.) Tj ET")
+        left = b"BT /F1 8 Tf 12 277 Td (Label one) Tj 0 -11 Td (Label two) Tj"
+        right = b"BT /F1 11 Tf 84 276 Td (Row one value) Tj 0 -11 Td (Row two value) Tj"
+        continued = (left + b" 0 -11 Td (Label three) Tj ET\n"
+                     + right + b" 0 -11 Td (Row three value) Tj ET")
+        ruled = left + b" ET\n" + right + b" ET\n8 274 m 185 274 l S"
+        author_pdf(self.source, [(heading, b""), (continued, b""), (ruled, b"")])
+        self.invoke("pages")
+        normal = self.page(1)
+        self.assertEqual(normal["status"], "text_ready")
+        self.assertEqual(normal["text"], "Chapter title\nShort subtitle\nBody sentence\nkeeps its order.")
+        self.assertEqual([(r["text"], r["bbox"][0]) for r in normal["regions"]],
+                         [("Chapter title", 12), ("Short subtitle", 12),
+                          ("Body sentence", 84), ("keeps its order.", 84)])
+        self.assertLess(normal["regions"][0]["bbox"][1], normal["regions"][2]["bbox"][1])
+        for number, rows in ((2, ("one", "two", "three")), (3, ("one", "two"))):
+            with self.subTest(page=number):
+                table = self.page(number)
+                expected = [(text, x) for row in rows
+                            for text, x in ((f"Label {row}", 12), (f"Row {row} value", 84))]
+                self.assertEqual([(r["text"], r["bbox"][0]) for r in table["regions"] if r["kind"] == "text"],
+                                 expected)
+                self.assertEqual(table["status"], "needs_review")
+                self.assertIn("PDF_COMPLEX_LAYOUT", {i["code"] for i in table["issues"]})
+        self.assertEqual([r["bbox"] for r in self.page(3)["regions"] if r["kind"] == "vector"],
+                         [[8, 26, 185, 26]])
+
     def test_damaged_password_and_out_of_range_are_explicit(self):
         self.source.write_bytes(b"not a PDF")
         self.invoke("preflight", expected=2)
@@ -240,6 +546,65 @@ class CorpusPdfTests(unittest.TestCase):
             self.assertEqual(worker.run("pages", self.source, self.output, 2, 3), 0)
         self.assertTrue(read_sizes)
         self.assertEqual(self.page(3)["text"], "Page 2")
+
+    def test_source_replacement_and_truncate_cannot_retarget_parsing(self):
+        import pdfplumber
+        real_pdf = pdfplumber.PDF
+        for mutation in ("replace", "truncate"):
+            with self.subTest(mutation=mutation):
+                with tempfile.TemporaryDirectory(dir=self.root) as directory:
+                    output = Path(directory)
+                    author_pdf(self.source, [text_page("Page 0")])
+                    original = self.source.read_bytes()
+                    digest = hashlib.sha256(original).hexdigest()
+                    def checked(_stream, _identity, _start, _end):
+                        if mutation == "replace":
+                            replacement = output / "replacement.pdf"
+                            author_pdf(replacement, [text_page("Page 999")])
+                            self.source.unlink()
+                            replacement.replace(self.source)
+                        else:
+                            self.source.write_bytes(b"%PDF-truncated")
+                        return True
+                    parsed_bytes = []
+                    def capture_pdf(stream, *args, **kwargs):
+                        parsed_bytes.append(stream.read())
+                        stream.seek(0)
+                        return real_pdf(stream, *args, **kwargs)
+                    with patch.object(worker, "_B19_SOURCE", (len(original), digest)), patch.object(worker, "_B19_PAGES", {1: ((), ())}), patch.object(worker, "_matches_b19_source", checked), patch.object(pdfplumber, "PDF", side_effect=capture_pdf) as parser, patch("sys.stdout", new=io.StringIO()):
+                        self.assertEqual(worker.run("pages", self.source, output), 0)
+                    parser.assert_called_once()
+                    parsed_stream = parser.call_args.args[0]
+                    self.assertNotEqual(Path(parsed_stream.name).resolve(), self.source.resolve())
+                    self.assertTrue(parsed_stream.closed)
+                    self.assertEqual(parsed_bytes, [original])
+                    self.assertEqual((output / "pages/000001.json").is_file(), True)
+                    self.assertEqual(list(output.glob(".source-*")), [])
+
+    def test_snapshot_matches_bytes_across_source_in_place_rewrite(self):
+        import pdfplumber
+        real_pdf = pdfplumber.PDF
+        author_pdf(self.source, [text_page("Page 0")])
+        original = self.source.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        tampered = bytearray(original)
+        position = original.index(b"Page 0")
+        tampered[position:position + 6] = b"Page 9"
+        def checked(_stream, _identity, _start, _end):
+            with self.source.open("r+b") as changed:
+                changed.write(tampered)
+                changed.flush()
+                os.fsync(changed.fileno())
+            return True
+        parsed_bytes = []
+        def capture_pdf(stream, *args, **kwargs):
+            parsed_bytes.append(stream.read())
+            stream.seek(0)
+            return real_pdf(stream, *args, **kwargs)
+        with patch.object(worker, "_B19_SOURCE", (len(original), digest)), patch.object(worker, "_B19_PAGES", {1: ((), ())}), patch.object(worker, "_matches_b19_source", checked), patch.object(pdfplumber, "PDF", side_effect=capture_pdf), patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(worker.run("pages", self.source, self.output), 0)
+        self.assertEqual(parsed_bytes, [original])
+        self.assertEqual(self.source.read_bytes(), bytes(tampered))
 
 
 if __name__ == "__main__":
