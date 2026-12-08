@@ -70,7 +70,10 @@ B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、�
    - 恢复后只读补充（2026-12-09）：桌面 `crates/noetome-desktop/src/workbench.rs:847-884` 的 `compile_config` 对 live/local 均固定 `request_strategy_version: None`、`request_timeout_ms: 60000`、`max_output_tokens: 8192`；live 使用 `reasoning_effort: "none"`。
    - `model.rs:7-12` 已有显式 `INDEXED_REQUEST_STRATEGY=6`；`compact_evidence.rs:166-199` 从固定原文编号范围恢复 quote、偏移与 SHA，再运行原有严格校验。它是候选诊断入口，不是允许新 run 直接切换的验收证明。
    - 主代理实际复跑 `cargo test -p noetome-cli production_compile::indexed_tests --lib`：**25 passed，0 failed**（0.01s；974 filtered）。测试仅证明离线协议/字节行为，不证明 diesw 真实模型、网络、PDF 或科学质量。
-   - 独立诊断代理 `indexed-timeout-diagnosis`、`indexed-timeout-retry`、`indexed-timeout-resume` 均指定 qoder/Qwen4-Max max，仍 HTTP 503 无报告；task-20 未完成。按项目规则不得换模型或由主代理自审替代。
+   - 独立诊断代理 `indexed-timeout-diagnosis`、`indexed-timeout-retry`、`indexed-timeout-resume`、`indexed-timeout-continuation` 均指定 qoder/Qwen4-Max max，仍 HTTP 503 无报告；task-20 未完成。按项目规则不得换模型或由主代理自审替代。
+   - 继续只读核实：`production_compile/mod.rs:64-74` 新建 run 将缺省策略归一化为 v3；历史缺字段配置由 `model.rs:50-67` 按 v1 解释。不能把旧 v3 响应当成 v6 重放，也不要修改旧 run 的策略。
+   - 生产请求及接收重验都从固定 `page_json` 调用 `provider::prepare_with_source_page`（`mod.rs:656-686,869-904`、`store.rs:1360-1417`），v6 再按 regions 生成编号。真实固定单元可作为独立离线诊断输入，不能用纯 synthetic 测试替代真实 PDF 单元。
+   - 云端 `request_timeout_ms` 上限在 `provider.rs:120-132` 明确为 60,000，和桌面配置相同；若诊断要求延长，必须走有测试的配置门变更和独立审查，不能在 UI 驱动里绕过。
 4. 新受控 run 仅在修复及离线验证后进行，预算与程序指纹固定；达到真实 running + 2 confirmed 才能暂停，随后执行退出/重开/恢复、七类查询和同快照导出。
 5. 新合法导出之后才可使用 Obsidian 1.6.7 与 1.15.1 做独立阅读。当前 1.15.1 仅有证据目录运行时，旧 harness pin/identity 需重新固定；历史 vault/截图无效。
 6. 对 917332b 单独完成干净卸载与同源重装、pin/注册/进程/数据保留检查。旧安装根不动。
