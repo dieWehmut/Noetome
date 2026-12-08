@@ -67,6 +67,10 @@ B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、�
 1. 先读取本文件、dev-log/tasks.json 和离线审计。B19-T03 真实闭环尚未通过，不重新构建同一源或重试同一 run。
 2. 子代理统一 provider=qoder、model=Qwen4-Max、reasoning_effort=max。task-17 与 task-19 的入口/失败审查多次 HTTP 503，无报告、未完成；不切换模型、不把主代理观察当独立审查。
 3. 只有经独立实现与对抗性审查后，才对已观察证据做小步修复。超时和引文是两类问题；不能把超时说成 PDF 污染，也不能把模型改写自动补全为引文。
+   - 恢复后只读补充（2026-12-09）：桌面 `crates/noetome-desktop/src/workbench.rs:847-884` 的 `compile_config` 对 live/local 均固定 `request_strategy_version: None`、`request_timeout_ms: 60000`、`max_output_tokens: 8192`；live 使用 `reasoning_effort: "none"`。
+   - `model.rs:7-12` 已有显式 `INDEXED_REQUEST_STRATEGY=6`；`compact_evidence.rs:166-199` 从固定原文编号范围恢复 quote、偏移与 SHA，再运行原有严格校验。它是候选诊断入口，不是允许新 run 直接切换的验收证明。
+   - 主代理实际复跑 `cargo test -p noetome-cli production_compile::indexed_tests --lib`：**25 passed，0 failed**（0.01s；974 filtered）。测试仅证明离线协议/字节行为，不证明 diesw 真实模型、网络、PDF 或科学质量。
+   - 独立诊断代理 `indexed-timeout-diagnosis`、`indexed-timeout-retry`、`indexed-timeout-resume` 均指定 qoder/Qwen4-Max max，仍 HTTP 503 无报告；task-20 未完成。按项目规则不得换模型或由主代理自审替代。
 4. 新受控 run 仅在修复及离线验证后进行，预算与程序指纹固定；达到真实 running + 2 confirmed 才能暂停，随后执行退出/重开/恢复、七类查询和同快照导出。
 5. 新合法导出之后才可使用 Obsidian 1.6.7 与 1.15.1 做独立阅读。当前 1.15.1 仅有证据目录运行时，旧 harness pin/identity 需重新固定；历史 vault/截图无效。
 6. 对 917332b 单独完成干净卸载与同源重装、pin/注册/进程/数据保留检查。旧安装根不动。
