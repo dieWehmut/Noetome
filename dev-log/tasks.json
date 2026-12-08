@@ -5838,6 +5838,33 @@
           "note": "917332b 同源安装版新 run 1281b9e5-5981-4fd4-877e-fa69681e59ed：1227页解析成功、选34-56页，5 attempts/0 confirmed/5 failed 于暂停门前 failed。p34/35 EXTRACT_TIMEOUT，p36/37/38 严格 COMPILE_EVIDENCE；不自动重试、不释放 unknown。退出后七类 CLI 只读查询通过，未通过暂停/恢复/导出，双版 Obsidian 未运行。待离线核验后单独实现/独立审查。证据 /mnt/d/Noetome/.artifacts/b19-t03/ui/evidence/pdf-917332b-live-0045/result.json",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-08T17:35:53Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "恢复受控真实闭环：分别审查编号引文策略6的离线可行性及真实EXTRACT_TIMEOUT，不放宽证据或自动重试旧run。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T17:35:53Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "本轮只做离线最小诊断和可审查修复，固定失败run与预算；新live仅在独立审查后执行。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T17:36:35Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "指定qoder/Qwen4-Max max的task-20编号引文/超时独立诊断再次HTTP 503，未产报告；不得由主代理自审替代。真实run 1281b9e5不重试，917332b构建/PDF解析/退出查询证据保留。下一步须在指定模型可用后独立审查新run策略6与有证据的超时配置，再决定实现和新live；严格引文与预算不变。",
+          "validation": [],
+          "artifacts": []
         }
       ]
     }
