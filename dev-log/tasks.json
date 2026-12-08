@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B19-T02"
       ],
@@ -5773,6 +5773,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "恢复 B19-T03，继续构建门禁修复和独立复审；尚未正式构建。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T04:31:34Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "真实安装版deepseek-flash已实际执行但五次HTTP403，响应code=GROUP_DELETED/message=API Key所属分组已删除；run6a289e91-f8cf-42f9-a8a2-1995ce563c40为failed/0确认5失败。事件880–894均settled unknown，预算保留；失败run两轮UI只读重开PASS且账本不变。需恢复密钥分组或更新DPAPI凭据后才能继续真实编译、暂停恢复、导出及Obsidian。",
           "validation": [],
           "artifacts": []
         }
