@@ -22,7 +22,7 @@ B19-T03 仍在进行，真实章节闭环未通过；diesw 凭据阻塞已解除
 
 ## 后续入口
 
-1. 先独立定位 diesw 响应为何产生不在固定原文单元的证据引文，保留请求协议/响应和单元边界的可复现最小证据；不要仅放宽 COMPILE_EVIDENCE。若需真实重试，需先解决已证实的协议/证据一致性原因并限定预算，不沿用旧 run 重试。
+1. 已完成只读诊断 `doc/validation/assets/B19-T03-diesw-evidence-failure-review-20261208.md`：6 单元 COMPILE_EVIDENCE 的上游根因是 PDF 版面抽取污染固定原文（侧栏/标题/图注/公式碎片与 K ey/T he 下沉拆词），模型清洗后无法满足精确逐字引文。最小 p36 e1 为 `Key…` vs `K ey…`；p42 e6 图注插入触发连续失败保护。p40 多 verification 字段、p41 缺 JSON 引号属模型输出违规，协议正确拒绝；9 次均 HTTP200/finish=stop，无 NFC/NFD 边界。诊断是 Python 重放+源码/DB 证据，未运行生产 Rust 重放、未重解析 PDF。不得仅放宽 COMPILE_EVIDENCE；后续应在独立范围修复 PDF 语料保真/单元边界，并保留真实原文映射与严格引文契约。若需真实重试，需先解决已证实原因并限定预算，不沿用旧 run 重试。
 2. 合法 run 进入可暂停状态后，继续原生 UI 暂停、进程退出、重开恢复、同快照导出和独立一致性复读；再执行 Obsidian 1.6.7/1.15.1。阅读盘点见 `doc/validation/assets/B19-T03-obsidian-preflight-20261208.md`，需先解决新导出、harness pin 和 identity 版本。
 3. scan 原生 28 failure 仅因未授权同步旧 pin 的测试，记录为覆盖边界，不宣称整个 scan 原生通过。独立审查的 P2 guard 反向完整性建议可后续小步处理，不阻断本次 GO。
 4. 保留 `sidecars/corpus_pdf/worker.py`、`tests/test_corpus_pdf.py`、`doc/execution/B19-T03_HANDOFF_20261201.md` 与 `doc/execution/B19-T03_WSL_CONTINUATION_20261207.md`，不得 reset/clean 或混入 diesw 提交。账本的 reopen/start/block 历史必须保留。

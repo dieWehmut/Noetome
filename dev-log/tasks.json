@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "blocked",
+      "status": "todo",
       "depends_on": [
         "B19-T02"
       ],
@@ -5809,6 +5809,15 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "diesw 同源安装版构建/生命周期及 diesw 修复已验证，但真实 run add0e178-25f9-4ef1-8c04-d5fa0083f67b 为 1 confirmed/8 failed，COMPILE_EVIDENCE 引文不在固定原文单元，暂停前 failed；保留预算与证据，未通过暂停恢复/正式导出/Obsidian。详见 doc/execution/B19-T03_DIESW_LIVE_HANDOFF_20261208.md。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T12:43:24Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "真实证据引文失败只读诊断已完成，区分PDF版面污染/模型违规；记录可修复入口，解除诊断信息不足，继续后续受控实现与验收。",
           "validation": [],
           "artifacts": []
         }
