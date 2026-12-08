@@ -3,7 +3,7 @@
 ## 目标与真实边界
 
 - 总目标仍是实现并验收 Noetome 全部原始 PRD/DECISIONS/FR/NFR/AC；当前仅完成用户指定的 diesw 凭据迁移小步。B19-T03 在账本中为 `blocked`，不可标记完成。
-- 产品权威树：`/home/lyinn/project/Noetome-mainline`，分支 `codex/b19-t03-local-provider`。本交接对应提交 `9760b3aa46ac61ce108e712e1fcb83f20bf2cee3`（已推送）。
+- 产品权威树：`/home/lyinn/project/Noetome-mainline`，分支 `codex/b19-t03-local-provider`。diesw 产品提交 `9760b3aa46ac61ce108e712e1fcb83f20bf2cee3`（已推送）；交接与无关 local 测试断言回退提交 `02967080ce13eb7b0e2ac34270cec11dc6674f58`（已推送）。
 - 既有用户改动 `doc/execution/B19-T03_HANDOFF_20261201.md`、`sidecars/corpus_pdf/worker.py`、`tests/test_corpus_pdf.py` 和未跟踪 `doc/execution/B19-T03_WSL_CONTINUATION_20261207.md` 必须保留；不得 reset/clean 或混入模型迁移提交。
 - 本轮没有使用子代理，全部实现与审核由主代理完成。
 
@@ -31,7 +31,7 @@
 
 ### 首选构建路径
 
-优先在 Windows 上复用既有干净提交快照及构建缓存，应用 `c45c6be..9760b3a` 的真实 diff 后，用正式 `scripts/build_windows_release.ps1` 校验完整 manifest；不要重新等待全仓导出。快照与参数须先真实枚举确认，文档不虚构未找到的路径。
+优先在 Windows 上复用既有干净提交快照及构建缓存，应用 `c45c6be..9760b3a` 的真实 diff 后，用正式 `scripts/build_windows_release.ps1` 校验完整 manifest；不要重新等待全仓导出。既有已验证构建快照为 `D:/NoetomeBuilds/b19-t03-r4-2a07e7b`，工具链在 `D:/NoetomeBuilds/b19-t03-r4-toolchain`；在新目录复制后应用 diff，禁止覆盖旧快照，且正式入口会重新校验完整 manifest。
 
 1. WSL/Git/普通 Python 用 bash；原生 PowerShell 仅用于 Windows 构建、DPAPI 和锁定 Python。文件读取用 read，不反复 grep 大证据树。
 2. 固定提交 `9760b3a`，逐文件 SourceManifest + 新 TargetDir/OutputRoot；先 `-ValidateOnly`，再构建 Web、CLI、桌面、payload 和 NSIS。锁定 runtime 为 `D:/Noetome/.artifacts/b17-payload-runtime-20261118`，其 `python/python.exe` 为 CPython 3.12.14，pdfplumber 0.11.9，pdfminer.six 20251230。
