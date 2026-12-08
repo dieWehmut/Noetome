@@ -13,7 +13,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 pub(crate) const STRATEGY: &str = "tangmao-vision-scan-v1";
-pub(crate) const LIVE_ENDPOINT: &str = "https://ai.1343263.xyz/v1/chat/completions";
+pub(crate) const LIVE_ENDPOINT: &str = "https://ai-ext.diesw.tech/v1/chat/completions";
 pub(crate) struct SelectedConfig {
     pub(crate) input: SingleInput,
     pub(crate) config: ScanApiConfig,
@@ -92,8 +92,8 @@ fn validate(c: &ScanApiConfig) -> Result<(), ProjectError> {
     }
     let valid = if c.transport_mode == "live" {
         c.endpoint == LIVE_ENDPOINT
-            && c.model == "deepseek-flash"
-            && c.credential_env == "NOETOME_TANGMAO_API_KEY"
+            && c.model == "DeepSeek-Flash"
+            && c.credential_env == "NOETOME_DIESW_API_KEY"
     } else {
         numeric_loopback(&c.endpoint)
             && c.model.starts_with("noetome-test-")

@@ -22,23 +22,26 @@ mod tests {
         value["endpoint"] = serde_json::json!("http://127.0.0.1:1234/v1/chat/completions");
         super::validate(&serde_json::from_value(value.clone()).unwrap()).unwrap();
         value["transport_mode"] = serde_json::json!("live");
-        value["endpoint"] = serde_json::json!("https://ai.1343263.xyz/v1/chat/completions");
-        value["model"] = serde_json::json!("deepseek-flash");
+        value["endpoint"] = serde_json::json!("https://ai-ext.diesw.tech/v1/chat/completions");
+        value["model"] = serde_json::json!("DeepSeek-Flash");
         super::validate(&serde_json::from_value(value.clone()).unwrap()).unwrap();
         for endpoint in [
             "https://api.openai.com/v1/chat/completions",
-            "https://ai.1343263.xyz:443/v1/chat/completions",
-            "https://ai.1343263.xyz/v1/responses",
-            "https://ai.1343263.xyz/v1/chat/completions?x=1",
-            "https://user@ai.1343263.xyz/v1/chat/completions",
+            "https://ai-ext.diesw.tech:443/v1/chat/completions",
+            "https://ai-ext.diesw.tech/v1/responses",
+            "https://ai-ext.diesw.tech/v1/chat/completions?x=1",
+            "https://user@ai-ext.diesw.tech/v1/chat/completions",
+            "https://ai.1343263.xyz/v1/chat/completions",
         ] {
             let mut bad = value.clone();
             bad["endpoint"] = serde_json::json!(endpoint);
             assert!(super::validate(&serde_json::from_value(bad).unwrap()).is_err());
         }
-        let mut wrong_model = value.clone();
-        wrong_model["model"] = serde_json::json!("deepseek-chat");
-        assert!(super::validate(&serde_json::from_value(wrong_model).unwrap()).is_err());
+        for wrong in ["deepseek-chat", "deepseek-flash"] {
+            let mut wrong_model = value.clone();
+            wrong_model["model"] = serde_json::json!(wrong);
+            assert!(super::validate(&serde_json::from_value(wrong_model).unwrap()).is_err());
+        }
         let mut mismatch = value;
         mismatch["provider"] = serde_json::json!("openai_responses");
         assert!(super::validate(&serde_json::from_value(mismatch).unwrap()).is_err());
@@ -268,7 +271,7 @@ pub(crate) struct ApiConfig {
     pub(crate) budget: Budget,
 }
 const SELECTED_GATEWAY_ENDPOINT: &str = "https://ai.1343263.xyz/v1/responses";
-const SELECTED_CHAT_ENDPOINT: &str = "https://ai.1343263.xyz/v1/chat/completions";
+const SELECTED_CHAT_ENDPOINT: &str = "https://ai-ext.diesw.tech/v1/chat/completions";
 
 #[derive(Clone, Copy)]
 pub(crate) enum RequestStrategy {
@@ -393,11 +396,17 @@ fn validate(config: &ApiConfig) -> Result<(), ProjectError> {
             "端点必须为明确的官方/所选网关HTTPS Responses或数字环回HTTP测试地址。",
         ));
     }
-    if matches!(
-        config.endpoint.as_str(),
-        SELECTED_GATEWAY_ENDPOINT | SELECTED_CHAT_ENDPOINT
-    ) && config.model != "deepseek-flash"
-    {
+    // The selected chat gateway is diesw DeepSeek-Flash (exact case); the legacy
+    // Responses gateway keeps its historical model pin. Strategy version strings
+    // stay unchanged so saved runs and reports remain comparable.
+    let selected_model_ok = if config.endpoint == SELECTED_CHAT_ENDPOINT {
+        config.model == "DeepSeek-Flash"
+    } else if config.endpoint == SELECTED_GATEWAY_ENDPOINT {
+        config.model == "deepseek-flash"
+    } else {
+        true
+    };
+    if !selected_model_ok {
         return Err(config_error());
     }
     if config.transport_mode == "local_http_test" && !config.model.starts_with("noetome-test-") {

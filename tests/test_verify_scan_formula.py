@@ -349,9 +349,9 @@ class ScanOutputAttackTests(unittest.TestCase):
         parsed,issue=V.verify_api(api,V.strict_json(V.read(args[1])),V.read(vault/'request-body.json'),{})
         self.assertIsNone(parsed); self.assertEqual(issue,'EXTRACT_API_TRANSPORT')
     def test_live_alias_is_observed_unknown_billing_confidence_not_zero_cost(self):
-        vault,args=self.sample(); config=V.strict_json(V.read(args[1])); config.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,model='deepseek-flash',credential_env='NOETOME_TANGMAO_API_KEY'); V.save(args[1],config); (vault/'source-api-config.json').write_bytes(V.read(args[1])); body=V.strict_json(V.read(vault/'request-body.json')); body['model']='deepseek-flash'; V.save(vault/'request-body.json',body)
-        q=V.strict_json(V.read(vault/'request.json')); q.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='deepseek-flash',credential_env='NOETOME_TANGMAO_API_KEY'); q['config']['fingerprint']=V.fingerprint(V.read(args[1])); raw=V.read(vault/'request-body.json'); q.update(input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); V.save(vault/'request.json',q)
-        r=V.strict_json(V.read(vault/'scan.json')); r['paid_calls']=None; r['api'].update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='deepseek-flash'); r['api']['usage'].update(real_model_calls=1,paid_calls=None,request_utf8_bytes=len(raw),input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); V.save(vault/'scan.json',r); V.resynchronize_result(vault)
+        vault,args=self.sample(); config=V.strict_json(V.read(args[1])); config.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,model='DeepSeek-Flash',credential_env='NOETOME_DIESW_API_KEY'); V.save(args[1],config); (vault/'source-api-config.json').write_bytes(V.read(args[1])); body=V.strict_json(V.read(vault/'request-body.json')); body['model']='DeepSeek-Flash'; V.save(vault/'request-body.json',body)
+        q=V.strict_json(V.read(vault/'request.json')); q.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='DeepSeek-Flash',credential_env='NOETOME_DIESW_API_KEY'); q['config']['fingerprint']=V.fingerprint(V.read(args[1])); raw=V.read(vault/'request-body.json'); q.update(input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); V.save(vault/'request.json',q)
+        r=V.strict_json(V.read(vault/'scan.json')); r['paid_calls']=None; r['api'].update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='DeepSeek-Flash'); r['api']['usage'].update(real_model_calls=1,paid_calls=None,request_utf8_bytes=len(raw),input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); V.save(vault/'scan.json',r); V.resynchronize_result(vault)
         checked=self.verify(vault,args); self.assertEqual(checked['real_model_calls'],1); self.assertEqual(checked['cumulative_budget_binding'],'not_run')
         r=V.strict_json(V.read(vault/'scan.json')); r['api']['confidence']=0.99; V.save(vault/'scan.json',r); V.resynchronize_result(vault)
         with self.assertRaisesRegex(AssertionError,'uncalibrated'): self.verify(vault,args)
@@ -359,13 +359,13 @@ class ScanOutputAttackTests(unittest.TestCase):
 
 def synthetic_budget_originals(vault,args):
     """Synthetic four-phase ledger receipts only; no credential or actual launch."""
-    config=V.strict_json(V.read(args[1])); config.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,model='deepseek-flash',credential_env='NOETOME_TANGMAO_API_KEY'); V.save(args[1],config); (vault/'source-api-config.json').write_bytes(V.read(args[1])); body=V.strict_json(V.read(vault/'request-body.json')); body['model']='deepseek-flash'; V.save(vault/'request-body.json',body)
-    raw=V.read(vault/'request-body.json'); request=V.strict_json(V.read(vault/'request.json')); request.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='deepseek-flash',credential_env='NOETOME_TANGMAO_API_KEY',input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); request['config']['fingerprint']=V.fingerprint(V.read(args[1])); V.save(vault/'request.json',request)
-    report=V.strict_json(V.read(vault/'scan.json')); report['paid_calls']=None; report['api'].update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='deepseek-flash'); report['api']['usage'].update(real_model_calls=1,paid_calls=None,request_utf8_bytes=len(raw),input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); V.save(vault/'scan.json',report); V.resynchronize_result(vault); report=V.strict_json(V.read(vault/'scan.json'))
+    config=V.strict_json(V.read(args[1])); config.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,model='DeepSeek-Flash',credential_env='NOETOME_DIESW_API_KEY'); V.save(args[1],config); (vault/'source-api-config.json').write_bytes(V.read(args[1])); body=V.strict_json(V.read(vault/'request-body.json')); body['model']='DeepSeek-Flash'; V.save(vault/'request-body.json',body)
+    raw=V.read(vault/'request-body.json'); request=V.strict_json(V.read(vault/'request.json')); request.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='DeepSeek-Flash',credential_env='NOETOME_DIESW_API_KEY',input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); request['config']['fingerprint']=V.fingerprint(V.read(args[1])); V.save(vault/'request.json',request)
+    report=V.strict_json(V.read(vault/'scan.json')); report['paid_calls']=None; report['api'].update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,configured_model='DeepSeek-Flash'); report['api']['usage'].update(real_model_calls=1,paid_calls=None,request_utf8_bytes=len(raw),input_reserved_tokens=len(raw)+1024,reserved_tokens=len(raw)+1024+8192); V.save(vault/'scan.json',report); V.resynchronize_result(vault); report=V.strict_json(V.read(vault/'scan.json'))
     directory=vault.parent/'synthetic-budget-only'; directory.mkdir(); binary=directory/'synthetic-not-executable.bin'; binary.write_bytes(b'artificial bytes, no process launched'); usage_reference=str(directory/'synthetic-current-usage.json'); uid=str(uuid.uuid4()); stamp='2026-11-06T00:00:00Z'; cap=config['budget']['max_total_tokens']
     prior=dict(invocation_id=str(uuid.uuid4()),reservation_tokens=30097,confirmed_total_tokens=30097)
     before=dict(schema_version=1,approved_total_tokens=10000000,accounted_tokens=30097,pending_reserved_tokens=0,remaining_tokens=9969903,model_attempts=5,records=[prior],updated_at=stamp)
-    record=dict(invocation_id=uid,task_id='B06V-T02',reserved_at=stamp,status='reserved',endpoint=V.LIVE_ENDPOINT,configured_model='deepseek-flash',request_strategy=V.STRATEGY,reservation_tokens=cap,reservation_policy='bounded_request_total_cap',confirmed_total_tokens=None,network_attempts=None,config_reference=str(args[1]),config_sha256=V.file_pin(args[1])['sha256'],binary_reference=str(binary),binary_sha256=V.file_pin(binary)['sha256'],case_reference=str(args[0]),profile_reference=str(args[2]),output_root=str(vault),actual_model=None,response_sha256=None,price_usd=None,reason='Synthetic unit fixture; no actual model launch.')
+    record=dict(invocation_id=uid,task_id='B06V-T02',reserved_at=stamp,status='reserved',endpoint=V.LIVE_ENDPOINT,configured_model='DeepSeek-Flash',request_strategy=V.STRATEGY,reservation_tokens=cap,reservation_policy='bounded_request_total_cap',confirmed_total_tokens=None,network_attempts=None,config_reference=str(args[1]),config_sha256=V.file_pin(args[1])['sha256'],binary_reference=str(binary),binary_sha256=V.file_pin(binary)['sha256'],case_reference=str(args[0]),profile_reference=str(args[2]),output_root=str(vault),actual_model=None,response_sha256=None,price_usd=None,reason='Synthetic unit fixture; no actual model launch.')
     reserved=copy.deepcopy(before); reserved.update(pending_reserved_tokens=cap,remaining_tokens=before['remaining_tokens']-cap); reserved['records'].append(record)
     settled=copy.deepcopy(before); total=report['api']['usage']['model_usage']['total_tokens']; done=copy.deepcopy(record); done.update(status='settled_valid_usage_scan',confirmed_total_tokens=total,network_attempts=1,actual_model=report['api']['actual_model'],response_sha256=report['recognition_response_fingerprint']['sha256']); settled.update(accounted_tokens=30097+total,remaining_tokens=before['remaining_tokens']-total,model_attempts=6); settled['records'].append(done)
     stdout=directory/'synthetic-child-stdout.txt'; stdout.write_bytes(V.read(vault/'scan.json')); stderr=directory/'synthetic-child-stderr.txt'; stderr.write_bytes(b'')
@@ -404,6 +404,81 @@ class ScanBudgetOriginalTests(unittest.TestCase):
     def test_actual_stdout_must_be_the_same_full_scan_report(self):
         report,raw,_=self.sample(); report=copy.deepcopy(report); report['scientific_quality']='passed'
         with self.assertRaisesRegex(AssertionError,'complete actual ordinary CLI stdout'): V.verify_budget_binding(report,raw,V.fingerprint(raw)['sha256'])
+
+
+class HistoricalFrozenRouteTests(unittest.TestCase):
+    """The pre-diesw live route is accepted only for byte-anchored frozen
+    visual-compatibility evidence; new live configs stay diesw-only."""
+    FREEZE = ROOT / 'fixtures/visual-compatibility-corrected-v2'
+    VAULT = FREEZE / 'selected-output/scan-clear'
+    CONFIG = VAULT / 'source-api-config.json'
+    CASE = FREEZE / 'source-originals/fixtures/scan-formula/cases/clear'
+    EXPECTED = FREEZE / 'source-originals/fixtures/scan-formula/expected-clear.json'
+    PROFILE = VAULT / 'profile.json'
+
+    def config(self):
+        return V.strict_json(V.read(self.CONFIG))
+
+    def test_default_schema_still_rejects_historical_and_mixed_live_routes(self):
+        historical = self.config()
+        with self.assertRaisesRegex(AssertionError, 'only authorized live route'):
+            V.api_config_schema(historical)
+        for edit in (
+            lambda c: c.update(endpoint=V.LIVE_ENDPOINT),
+            lambda c: c.update(model='DeepSeek-Flash'),
+            lambda c: c.update(credential_env='NOETOME_DIESW_API_KEY'),
+        ):
+            mixed = copy.deepcopy(historical); edit(mixed)
+            with self.assertRaisesRegex(AssertionError, 'only authorized live route'):
+                V.api_config_schema(mixed)
+        diesw = copy.deepcopy(historical)
+        diesw.update(endpoint=V.LIVE_ENDPOINT, model='DeepSeek-Flash', credential_env='NOETOME_DIESW_API_KEY')
+        V.api_config_schema(diesw)
+
+    def test_byte_anchored_frozen_history_is_accepted_in_both_freezes(self):
+        for root in (ROOT / 'fixtures/visual-compatibility', self.FREEZE):
+            with self.subTest(root=root.name):
+                vault = root / 'selected-output/scan-clear'
+                config_path = vault / 'source-api-config.json'
+                raw = V.read(config_path)
+                self.assertTrue(V.historical_frozen_route(config_path, V.strict_json(raw), raw, vault))
+                result = V.verify_output(root / 'source-originals/fixtures/scan-formula/cases/clear',
+                                         config_path, vault / 'profile.json', vault,
+                                         root / 'source-originals/fixtures/scan-formula/expected-clear.json')
+                self.assertEqual(result['status'], 'passed')
+
+    def test_tampered_or_unanchored_evidence_never_uses_historical_route(self):
+        raw = V.read(self.CONFIG); config = V.strict_json(raw)
+        self.assertFalse(V.historical_frozen_route(self.CONFIG, config, raw + b' ', self.VAULT))
+        mixed = copy.deepcopy(config); mixed.update(model='DeepSeek-Flash')
+        with self.assertRaisesRegex(AssertionError, 'only authorized live route'):
+            V.historical_frozen_route(self.CONFIG, mixed, raw, self.VAULT)
+        diesw = copy.deepcopy(config)
+        diesw.update(endpoint=V.LIVE_ENDPOINT, model='DeepSeek-Flash', credential_env='NOETOME_DIESW_API_KEY')
+        self.assertFalse(V.historical_frozen_route(self.CONFIG, diesw, raw, self.VAULT))
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            copied = base / 'source-api-config.json'; copied.write_bytes(raw)
+            vault = base / 'vault'; shutil.copytree(self.VAULT, vault)
+            self.assertFalse(V.historical_frozen_route(copied, config, raw, vault))
+            self.assertFalse(V.historical_frozen_route(self.CONFIG, config, raw, base / 'absent'))
+
+    def test_verify_output_rejects_mixed_route_even_inside_frozen_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            config_path = base / 'api.json'
+            mixed = self.config(); mixed.update(endpoint=V.LIVE_ENDPOINT)
+            V.save(config_path, mixed)
+            with self.assertRaisesRegex(AssertionError, 'only authorized live route'):
+                V.verify_output(self.CASE, config_path, self.PROFILE, self.VAULT, self.EXPECTED)
+            legacy = self.config(); V.save(config_path, legacy)
+            with self.assertRaisesRegex(AssertionError, 'only authorized live route'):
+                V.verify_output(self.CASE, config_path, self.PROFILE, self.VAULT, self.EXPECTED)
+
+    def test_unpinned_vault_file_blocks_historical_acceptance(self):
+        with mock.patch.object(V, 'inventory', return_value={'scan.json': b'tampered', 'extra.bin': b'unlisted'}):
+            raw = V.read(self.CONFIG)
+            self.assertFalse(V.historical_frozen_route(self.CONFIG, V.strict_json(raw), raw, self.VAULT))
 
 
 if __name__=='__main__': unittest.main()

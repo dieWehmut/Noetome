@@ -477,8 +477,8 @@ fn ordinary_chat_selected_zero_budget_keeps_source_and_disabled_thinking_request
     let mut config: Value = serde_json::from_slice(&fs::read(&example.config).unwrap()).unwrap();
     config["provider"] = json!("openai_chat_completions");
     config["transport_mode"] = json!("live");
-    config["endpoint"] = json!("https://ai.1343263.xyz/v1/chat/completions");
-    config["model"] = json!("deepseek-flash");
+    config["endpoint"] = json!("https://ai-ext.diesw.tech/v1/chat/completions");
+    config["model"] = json!("DeepSeek-Flash");
     fs::write(&example.config, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let run = example.run();
     assert_eq!(

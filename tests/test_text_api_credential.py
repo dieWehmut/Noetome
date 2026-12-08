@@ -42,13 +42,13 @@ public class FakeTextCli {
    if(mode=="tree_output_limit") { var output=Console.OpenStandardOutput();var bytes=new byte[16777217];output.Write(bytes,0,bytes.Length);output.Flush(); }
    Thread.Sleep(180000);
   }
-  bool credential=Environment.GetEnvironmentVariable("NOETOME_TANGMAO_API_KEY")!=null;
+  bool credential=Environment.GetEnvironmentVariable("NOETOME_DIESW_API_KEY")!=null;
   string usage="{\"network_attempts\":1,\"model_usage_status\":\"validated\",\"model_usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}";
   if(mode=="unknown") usage="{\"network_attempts\":1,\"model_usage_status\":\"not_validated\",\"model_usage\":null}";
   if(mode=="zero") usage="{\"network_attempts\":0,\"model_usage_status\":\"not_validated\",\"model_usage\":null}";
   Console.WriteLine("{\"synthetic_cli\":true,\"credential_present\":"+credential.ToString().ToLowerInvariant()+",\"usage\":"+usage+",\"actual_model\":\"public-fake-model\"}");
   if(mode=="malformed") Console.WriteLine("public malformed tail");
-  if(mode=="leak") { string key=Environment.GetEnvironmentVariable("NOETOME_TANGMAO_API_KEY");Console.WriteLine(key);Console.Error.WriteLine(key); }
+  if(mode=="leak") { string key=Environment.GetEnvironmentVariable("NOETOME_DIESW_API_KEY");Console.WriteLine(key);Console.Error.WriteLine(key); }
   return mode=="semantic_failure" ? 3 : 0;
  }
 }
@@ -122,9 +122,9 @@ class TextApiCredentialTests(unittest.TestCase):
             "schema_version": 1,
             "provider": "openai_chat_completions",
             "transport_mode": "live",
-            "endpoint": "https://ai.1343263.xyz/v1/chat/completions",
-            "model": "deepseek-flash",
-            "credential_env": "NOETOME_TANGMAO_API_KEY",
+            "endpoint": "https://ai-ext.diesw.tech/v1/chat/completions",
+            "model": "DeepSeek-Flash",
+            "credential_env": "NOETOME_DIESW_API_KEY",
             "required_input": "text",
             "capabilities": {"text": True, "vision": False, "structured_output": True},
             "selection": [{"kind": "text", "ordinal": 0}],
@@ -189,7 +189,7 @@ class TextApiCredentialTests(unittest.TestCase):
     def spawn(self, code):
         env = os.environ.copy()
         for name in list(env):
-            if name.upper() in ("PSMODULEPATH", "NOETOME_TANGMAO_API_KEY"):
+            if name.upper() in ("PSMODULEPATH", "NOETOME_DIESW_API_KEY"):
                 env.pop(name)
         return subprocess.Popen(
             [

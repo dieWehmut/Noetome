@@ -127,8 +127,8 @@ class TextModelProfileTests(unittest.TestCase):
         result = self.run_ps(**kwargs)
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
-        self.assertEqual(payload["endpoint"], "https://ai.1343263.xyz/v1/chat/completions")
-        self.assertEqual(payload["model"], "deepseek-flash")
+        self.assertEqual(payload["endpoint"], "https://ai-ext.diesw.tech/v1/chat/completions")
+        self.assertEqual(payload["model"], "DeepSeek-Flash")
         return payload
 
     def test_missing_credential_and_ledger_are_unknown_and_do_not_create_files(self):

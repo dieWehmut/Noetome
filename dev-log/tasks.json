@@ -5784,6 +5784,33 @@
           "note": "真实安装版deepseek-flash已实际执行但五次HTTP403，响应code=GROUP_DELETED/message=API Key所属分组已删除；run6a289e91-f8cf-42f9-a8a2-1995ce563c40为failed/0确认5失败。事件880–894均settled unknown，预算保留；失败run两轮UI只读重开PASS且账本不变。需恢复密钥分组或更新DPAPI凭据后才能继续真实编译、暂停恢复、导出及Obsidian。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-08T08:35:25Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "diesw DPAPI 凭据已迁移并实际解密验证，解除旧供应商 GROUP_DELETED 凭据阻塞；改用新提交构建、全新 run，保留旧失败及 unknown 预算。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T08:35:25Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "按 2026-12-08 diesw 交接复核迁移、构建独立 Windows 安装版并继续真实模型闭环。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T12:18:03Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "diesw 同源安装版构建/生命周期及 diesw 修复已验证，但真实 run add0e178-25f9-4ef1-8c04-d5fa0083f67b 为 1 confirmed/8 failed，COMPILE_EVIDENCE 引文不在固定原文单元，暂停前 failed；保留预算与证据，未通过暂停恢复/正式导出/Obsidian。详见 doc/execution/B19-T03_DIESW_LIVE_HANDOFF_20261208.md。",
+          "validation": [],
+          "artifacts": []
         }
       ]
     }

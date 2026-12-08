@@ -203,6 +203,9 @@ class TextApiNativeCliTests(unittest.TestCase):
         for name in list(env):
             if name.upper() in (
                 "PSMODULEPATH",
+                # Scrub the real diesw live key like test_text_api_credential.spawn;
+                # the retired tangmao name stays scrubbed as defense in depth.
+                "NOETOME_DIESW_API_KEY",
                 "NOETOME_TANGMAO_API_KEY",
                 "NOETOME_TEST_TEXT_CREDENTIAL",
             ):

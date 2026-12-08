@@ -19,7 +19,7 @@ fn run_with_key(c: &Case, key: &str) -> Output {
         .arg(&c.profile)
         .arg(&c.output)
         .env("NOETOME_TEST_SCAN_CREDENTIAL", key)
-        .env_remove("NOETOME_TANGMAO_API_KEY")
+        .env_remove("NOETOME_DIESW_API_KEY")
         .output()
         .unwrap()
 }

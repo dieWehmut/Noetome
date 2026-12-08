@@ -36,8 +36,8 @@ class ScanCredentialChecks:
         self.ledger = self.work / "usage.json"
         self.configuration = {
             "schema_version": 1, "provider": "openai_chat_completions",
-            "transport_mode": "live", "endpoint": "https://ai.1343263.xyz/v1/chat/completions",
-            "model": "deepseek-flash", "credential_env": "NOETOME_TANGMAO_API_KEY",
+            "transport_mode": "live", "endpoint": "https://ai-ext.diesw.tech/v1/chat/completions",
+            "model": "DeepSeek-Flash", "credential_env": "NOETOME_DIESW_API_KEY",
             "required_input": "vision", "capabilities": {"text": True, "vision": True, "structured_output": True},
             "limits": {"max_input_bytes": 1048576, "max_response_bytes": 1048576,
                        "max_output_tokens": 8192, "timeout_ms": 5000},
@@ -56,7 +56,7 @@ class ScanCredentialChecks:
             "sys.stdout.reconfigure(encoding='utf-8',newline='\\n');sys.stderr.reconfigure(encoding='utf-8',newline='\\n')\n"
             "Path('child-started.json').write_text(json.dumps({'pid':os.getpid(),'parent_pid':os.getppid()}))\n"
             "while os.environ.get('NOETOME_SCAN_TEST_WAIT')=='1' and not Path('release').exists(): time.sleep(.01)\n"
-            "key=os.environ.get('NOETOME_TANGMAO_API_KEY','')\n"
+            "key=os.environ.get('NOETOME_DIESW_API_KEY','')\n"
             "mode=os.environ.get('NOETOME_SCAN_TEST_MODE','valid')\n"
             "if mode in ('parent_exit_pipe','tree_timeout','tree_output_limit'):\n"
             " Path('descendant.py').write_text(\"import json,os,time\\nfrom pathlib import Path\\nPath('descendant-started.json').write_text(json.dumps({'pid':os.getpid(),'parent_pid':os.getppid()}))\\ntime.sleep(180)\\n\")\n"
@@ -112,7 +112,7 @@ class ScanCredentialChecks:
         for name in list(env):
             if name.upper() == "PSMODULEPATH":
                 del env[name]
-        env.pop("NOETOME_TANGMAO_API_KEY", None)
+        env.pop("NOETOME_DIESW_API_KEY", None)
         env[INPUT_ENV] = PUBLIC_KEY
         if extra:
             env.update(extra)
@@ -265,8 +265,8 @@ class ScanCredentialChecks:
         self.assertFalse((self.work / "child-started.json").exists())
 
     def test_parent_environment_unchanged_and_existing_env_reference_reused(self):
-        code = "$beforeEncoding=[Console]::OutputEncoding.CodePage; $env:NOETOME_TANGMAO_API_KEY=$env:NOETOME_SCAN_PUBLIC_TEST_INPUT; " + self.command(credential=False)
-        code += "; $code=$LASTEXITCODE; if ([Console]::OutputEncoding.CodePage -ne $beforeEncoding) { exit 8 }; if ($env:NOETOME_TANGMAO_API_KEY -cne $env:NOETOME_SCAN_PUBLIC_TEST_INPUT) { exit 9 }; exit $code"
+        code = "$beforeEncoding=[Console]::OutputEncoding.CodePage; $env:NOETOME_DIESW_API_KEY=$env:NOETOME_SCAN_PUBLIC_TEST_INPUT; " + self.command(credential=False)
+        code += "; $code=$LASTEXITCODE; if ([Console]::OutputEncoding.CodePage -ne $beforeEncoding) { exit 8 }; if ($env:NOETOME_DIESW_API_KEY -cne $env:NOETOME_SCAN_PUBLIC_TEST_INPUT) { exit 9 }; exit $code"
         result = self.run_ps(code)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["key_matches"])
@@ -307,7 +307,7 @@ class ScanCredentialChecks:
                 self.assertFalse((self.work / "child-started.json").exists())
 
     def test_duplicate_configuration_key_rejected_before_credential_use(self):
-        value = self.config.read_text(encoding="utf-8")[:-1] + ',"credential_env":"NOETOME_TANGMAO_API_KEY"}'
+        value = self.config.read_text(encoding="utf-8")[:-1] + ',"credential_env":"NOETOME_DIESW_API_KEY"}'
         self.config.write_text(value, encoding="utf-8")
         before = self.ledger.read_bytes()
         result = self.run_ps(self.command())
