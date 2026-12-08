@@ -1418,7 +1418,7 @@ mod tests {
         assert!(local_provider(&root.0).is_err());
         fs::write(
             &path,
-            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model","credential_env":"NOETOME_DIESW_API_KEY"}"#,
+            br#"{"transport_mode":"local_openai","endpoint":"http://127.0.0.1:8765/v1/chat/completions","model":"local-loopback-model","credential_env":"NOETOME_TANGMAO_API_KEY"}"#,
         )
         .unwrap();
         assert!(local_provider(&root.0).is_err());
