@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "todo",
+      "status": "blocked",
       "depends_on": [
         "B19-T02"
       ],
@@ -5818,6 +5818,24 @@
           "from_status": "blocked",
           "to_status": "todo",
           "note": "真实证据引文失败只读诊断已完成，区分PDF版面污染/模型违规；记录可修复入口，解除诊断信息不足，继续后续受控实现与验收。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T12:45:06Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "真实证据失败已定位；审查并验证保留的PDF来源限定修正层，随后同源构建和受控真实闭环。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-08T17:20:40Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "917332b 同源安装版新 run 1281b9e5-5981-4fd4-877e-fa69681e59ed：1227页解析成功、选34-56页，5 attempts/0 confirmed/5 failed 于暂停门前 failed。p34/35 EXTRACT_TIMEOUT，p36/37/38 严格 COMPILE_EVIDENCE；不自动重试、不释放 unknown。退出后七类 CLI 只读查询通过，未通过暂停/恢复/导出，双版 Obsidian 未运行。待离线核验后单独实现/独立审查。证据 /mnt/d/Noetome/.artifacts/b19-t03/ui/evidence/pdf-917332b-live-0045/result.json",
           "validation": [],
           "artifacts": []
         }
