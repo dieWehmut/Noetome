@@ -83,6 +83,7 @@ B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、�
    - 续接后通过 `runs.config_json` 只读盘点当前证据项目：仅旧 run `1281b9e5-5981-4fd4-877e-fa69681e59ed`，status=failed、strategy=3、model=DeepSeek-Flash、timeout=60000；没有可复用的策略 6 run。不得靠恢复/导出/阅读旧项目绕过新请求诊断。向现有 `indexed-unit-diagnosis` 请求状态也再次 HTTP503，无报告。
    - 再次只读核对真实 34–38 页非空 text region 分别为 62/36/84/102/87，按 `\n` 拼接均逐字等于 `page_json.text`；各最长非空 region 76/95/91/80/92 字节，低于 `indexed_anchors.rs:5` 的 128 字节上限。构建器在 `indexed_anchors.rs:57-99` 逐行按 UTF8 边界切分，geometry 仅作提示。字段与长度不是放行 v6 的证据，仍缺真实生产 prepare fixture 的独立执行。
    - `indexed-real-fixture` 指定 qoder/Qwen4-Max max 仍 HTTP503，无报告；task-20 仍未完成。
+   - 续接后 `indexed-ui-config` 仍 HTTP503，无报告。只读发现历史 v6 整章证据（`doc/validation/B19-T02.md:65-75`）：固定物理页 34–56、23 页、125 单元，run `210dde0b-2f51-4012-8ed5-d2ed64325b9b` 于 2026-11-26 11:56:34–13:11:44 运行，needs_review、确认 100/失败 25、413 atoms/678 evidence；质量门未通过。固定 pin `d8b997902ad6a20a037eeca7c25ed4ab44e75987c1419b3b36d54dbf03eb301a` / `81e5f11eda234fb34866e4002153de07bd4f0af3f5b01a7c6abde142b45ddcc9`，旧 23 页项目与编排不可用于当前 Berg 34–38 五页，且不得恢复旧 run 或放宽严格引文校验。
 4. 新受控 run 仅在修复及离线验证后进行，预算与程序指纹固定；达到真实 running + 2 confirmed 才能暂停，随后执行退出/重开/恢复、七类查询和同快照导出。
 5. 新合法导出之后才可使用 Obsidian 1.6.7 与 1.15.1 做独立阅读。当前 1.15.1 仅有证据目录运行时，旧 harness pin/identity 需重新固定；历史 vault/截图无效。
 6. 对 917332b 单独完成干净卸载与同源重装、pin/注册/进程/数据保留检查。旧安装根不动。
