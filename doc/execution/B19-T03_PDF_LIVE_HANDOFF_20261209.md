@@ -77,7 +77,7 @@ B19-T03 未完成。旧 qoder 独立诊断持续 HTTP 503 且没有报告；2026
    - 生产请求及接收重验都从固定 `page_json` 调用 `provider::prepare_with_source_page`（`mod.rs:656-686,869-904`、`store.rs:1360-1417`），v6 再按 regions 生成编号。真实固定单元可作为独立离线诊断输入，不能用纯 synthetic 测试替代真实 PDF 单元。
    - 云端 `request_timeout_ms` 上限在 `provider.rs:120-132` 明确为 60,000，和桌面配置相同；若诊断要求延长，必须走有测试的配置门变更和独立审查，不能在 UI 驱动里绕过。
    - 再次只读核验真实页 34–38：`page_sha256` 均匹配；text region 均有 `ordinal`、非空 `text`，非空文本 region 按 `\n` 连接与固定 `page_json.text` 逐字节相等（34/35/36/37/38 分别 94/109/161/154/259 个 text region）。所以 v6 请求输入基础存在，但不证明模型能按编号产出有效知识。
-   - `mod.rs:347-365` v6 正文拆分上限为 2000 字节；真实五单元分别 2198/2272/3525/2615/3019 字节，v6 各会生成两个新请求，而不是旧 v3 的一个请求。必须在新 run/新准备记录中固定字节，不能复用旧请求体或伪造暂停状态。
+   - 历史只读判断曾按 `mod.rs:347-365` 的缺省 2000 字节推测 v6 各拆成两个请求；2026-12-09 独立诊断已否定其适用于当前桌面：生产发送原样采用 `config.max_chunk_bytes`，桌面为 6000，五页单元 2198/2272/3525/2615/3019 字节均只产生一个请求。必须在新 run/新准备记录中固定实际字节，不能复用旧请求体或伪造暂停状态；详见[独立诊断](../validation/assets/B19-T03-indexed-timeout-diagnosis-20261209.md)。
    - `indexed-unit-diagnosis`、`indexed-prepare-diagnosis` 指定 qoder/Qwen4-Max max 仍 HTTP503，无报告。上述为只读事实，未运行真实 v6 prepare、未发模型、未修改产品，不能充当独立审查。
    - 现有 `indexed_tests.rs:147-170` 明确：v1–v5 的 `prepare_with_source_page` 与旧 `prepare` 字节/binding/strategy/units 相同，v6 缺固定页必须报 COMPILE_EVIDENCE。`store.rs:1387-1417` 的候选提交重验也复用同一生产准备器、原请求字节和原响应 decode。后续独立实现可在不发送模型的真实固定页 fixture 中调用生产准备器，校验 v6 字节与编号切片，而不是另造一套协议。
    - `indexed_tests.rs:211-395` 已覆盖空 region 文本、保留精确 geometry、错误 bbox 降级、重复 region 的绝对顺序、跨页 source_id 冲突；但都是 synthetic 构造页，未直接读取本次真实 Berg 页。新增诊断实现应以真实固定页只读副本做生产准备器 fixture，并保留请求/页/region/切片的 SHA；不能把已有 25/25 扩大为真实页已验证。
