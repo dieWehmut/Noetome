@@ -10,8 +10,8 @@
 
 1. **页 34、35 是 `EXTRACT_TIMEOUT`，页 36–38 是 HTTP 200 后的 `COMPILE_EVIDENCE`，严格分开处理。** 前者没有模型响应，不能归因为引文错误；后者是模型改写/拼接的 quote 在固定单元中不存在，不能归因为网络超时。
 2. **v6 的最小方向是应用拥有的编号锚点，而非自动修复错误 quote。** 请求只发送带编号的固定页原文及可选保存的坐标；模型只返回 claim 与一基含端点 `first/last` 编号；应用恢复逐字连续切片、绝对 UTF-8 偏移与 SHA，再执行原有严格校验。
-3. **桌面目前没有显式 v6 或超过 60s 的配置入口。** live/local 均由 `compile_config` 固定 `request_strategy_version: None`、`request_timeout_ms: 60000`、`max_output_tokens: 8192`；live 另有 `reasoning_effort: "none"`。非本地生产的 60s 上限不能由 UI 绕过。
-4. **真实五页的文本/区域数据满足构造 v6 锚点的基础条件，但本轮没有执行生产 `prepare_with_source_page` 对真实页的直接离线调用。** 该私有生产函数目前没有 Berg fixture；25 个 synthetic 测试通过不等于真实页已验收。
+3. **原诊断基线的桌面没有显式 v6 或超过 60s 的配置入口。** live/local 均为 `request_strategy_version: None`、`request_timeout_ms: 60000`、`max_output_tokens: 8192`；live 另有 `reasoning_effort: "none"`。后续 424aaa1 只将 live 改为显式 Some(6)，local 仍为 None；非本地生产的 60s 上限未放宽。
+4. **真实五页的文本/区域数据满足构造 v6 锚点的基础条件，但原诊断没有执行生产 `prepare_with_source_page` 对真实页的直接离线调用。** 后续 424aaa1 已加入 Berg fixture 和真实页离线测试（27/27），仅证明离线协议行为，不证明真实模型或安装版闭环。
 
 ## 1. 固定证据与两类失败
 
@@ -85,6 +85,58 @@
 - 先做**不发模型**的配置单测：允许值、上限/下限、非法值、重开持久配置不变、live/local 都验证；若产品决定放宽 60s，必须同时审视 `provider.rs:124,126`、`extraction_api_config.rs:378-379` 和桌面固定值，并保留预算和未知状态。不能仅改 driver 或测试环境变量。
 - 真实 v6 的时延、finish/usage、编号合规率、召回/准确保留为后续新固定源、新 run 的验收项。只有 running 且至少 2 confirmed 才允许暂停；恢复、同快照导出和安装/阅读验收仍按 `B19-T03_EXECUTION_20261209_DIESW.md:18-25` 的依赖执行。
 
+## 2. 真实固定页与生产 v6 prepare
+
+### 2.1 本轮对固定页的实际离线检查
+
+只读读取 `D:/Noetome/.artifacts/b19-t03/ui/evidence/pdf-917332b-live-0045/corpus/pages-34-56.json`，对每页直接以 Python 标准库 JSON、UTF-8、hashlib 计算；核对 `query/post-exit/units.json` 的 `items` 身份与固定正文 SHA。五页原 v3 单元都是 `start_byte=0`、覆盖整页，身份为：
+
+| 页 | 原 unit_id | page_sha256 | 页正文字节 | 非空 text region / 最长 region（字节） |
+| --- | --- | --- | --- | ---: |
+| 34 | `2408ab7e-f5ef-4611-abdc-f3ea6d913e2e` | `e087d2b7deb081ded80d9e1e93172419bf3b6b5616023319ceeddd3bcffbbe44` | 2198 | 62 / 76 |
+| 35 | `c640aef4-312b-46f8-aba0-8c10250aba7a` | `b85b67e5c8fde7b739934be4a0a32642fde7568f6ab4894e289432511cd43103` | 2272 | 36 / 95 |
+| 36 | `9124d1ef-2081-4198-8556-8b0f84897765` | `45879337b8b84f93d6854d5fc2ae028311991c9b6a2a10f4fc15bcae1945e971` | 3525 | 84 / 91 |
+| 37 | `15892012-b9c2-40a6-a1d9-cc525d1e5737` | `82d006863b59043bf2cd7ecd931c209af3c2889cb457630117990e0e0bfe079f` | 2615 | 102 / 80 |
+| 38 | `d3319ee5-a345-44fa-87ac-2325b7d25651` | `fd5f25ed6319123b08f6ae2e8584741d6904546a24a6e15ad4b948741b0f5f27` | 3019 | 87 / 92 |
+
+实际检查结果：五页 `source_id/page_number` 均与上述固定身份一致；`page_sha256` 与 unit 固定摘要一致；正文 SHA 分别与 unit `excerpt_sha256` 一致。每个 region 有唯一 ordinal；非空 text region 以 `\n` 串接后逐字等于 page_json.text；最长 region 小于 `MAX_ANCHOR_BYTES=128`（`indexed_anchors.rs:5`）。这只证明输入及对齐基础，**不是生产 prepare 已运行或模型能遵守编号的证明**。
+
+### 2.2 `prepare_with_source_page` 的真实生产路径
+
+- 新请求从 `corpus::page_revision` 按 source_id、物理页和固定 page_sha256 取固定页（`production_compile/mod.rs:656-697`；`corpus/store.rs:410-440` 不静默切换当前页），再调用同一个 `provider::prepare_with_source_page`（`mod.rs:678-686`）。请求体/响应原 SHA、单元身份、固定输入字节核对在 `mod.rs:689-697` 与 `store.rs:1104-1141`。
+- 原响应接收和提交重验同样调用 `prepare_with_source_page`（`mod.rs:869-904`；`store.rs:1360-1417`）。准备字节变化会拒绝，候选需重新 decode 且与原请求一致，不能只在测试里构造另一套协议。
+- `provider.rs:160-217` 是统一入口：v6 缺固定页直接 `COMPILE_EVIDENCE`；v1–v5 保留原请求字节/binding/strategy/units。固定页锚点构造在 `indexed_anchors.rs:23-99`：核对页号、source_id、单元是固定页原始 UTF-8 切片；按 UTF-8 字符边界和 128 字节上限切分，保留原始空白/符号/LF，跨 region 边界仅保留已有几何提示。
+- `aligned_regions` 先尝试历史 text regions，再尝试原非空 regions；`align_regions` 逐 region 核对 `\n` 和精确原文切片（`indexed_anchors.rs:156-212`）。bbox 只在有限数值、合法面积和页边界内时保留；`bbox_scope` 不冒充精确几何（`indexed_anchors.rs:215-237`）。错误几何降级为无 bbox，**不能修复文字或推断图像含义**。
+- `provider.rs:227-240` 构造 `source_lines:[[编号,逐字文本,(可选 bbox)]]`；`compact_evidence.rs:25-28` 要求只返回 request_id 和 atoms，claim 的 evidence 只给 relation、first、last。`compact_evidence.rs:166-199` 严格反序列化封闭 claim schema，检查请求绑定，并按编号恢复 quote/offset/SHA。编号引用经 `indexed_anchors.rs:105-153` 验证：从 1 开始、含端点、连续相邻、至多 4 锚、384 字节、非空；多锚不能覆盖整单元；不搜索、不重定位、不自动纠正。最终仍运行 `precise_evidence::verify_quotes` 与既有候选校验（`provider.rs:347-376`），不是放宽 quote。
+- v6 沿用句末边界切分，配置 `max_chunk_bytes` 原样传入生产 `chunks`（`production_compile/mod.rs:331-374,575-581`）；本树没有 2000 字节硬上限。桌面该值为 6000，大于五页各自 2198–3525 字节，所以按这些固定页和当前桌面配置，**不能宣称 v6 会每页拆成两个单元或产生十个请求**。若用 `indexed_tests.rs:13-27` 的 2048 synthetic 配置，五页才可能拆成两个单元，实际切点仍由句末/换行规则确定。交接文档的 2000 字节/十请求说法与当前生产实现不符，不能作为预期。应用负责 claim/atom 与局部临时 evidence ID 的机械映射（`compact_evidence.rs:237-298`）；编号只定位证据，不是语义真实性或科学核验结论。
+
+## 3. 桌面策略、60s 与重试门
+
+- 桌面 `workbench.rs:325-339` 的 `compile_create_scoped` 只把 `compile_config(ledger, provider)` 传给 CLI。live/local 两个分支见 `workbench.rs:847-884`：strategy 都是 `None`，timeout=60000，max_output_tokens=8192；live 为 `reasoning_effort="none"`。`Some(6)` 的显式选择会保留（`model.rs:50-67`），但桌面原诊断基线没有该选择，不能由旧 run 的缺省 v3 推出桌面已经是 v6；后续 424aaa1 将 live 显式设为 Some(6)，local 仍 None。
+- `provider.rs:116-132` 对 live/test 还限制 `max_output_tokens<=8192`、`request_timeout_ms<=60000`；`extraction_api_config.rs:346-380` 的已保存模型选择配置门也限制 timeout 1–60000、max_output_tokens 16–8192。60000 是硬配置门，不是提示词或 UI driver 可以绕过的超时。
+- 34/35 是 v3 旧单元且未完成，不能以“加大超时后重放旧 response”验收。若批准延长，需同步更改桌面和 CLI/配置门的显式限制，并测试仍拒绝自动重试；60s 是否应改为某具体值不能由本轮两个样本推断。
+- 36–38 均 finish=stop，completion_tokens 分别 3712/3954/3660，无 length 截断；因此这三例不能靠盲目加 output token 解决缺失 quote。8192 是否足够覆盖新的 v6 分页请求仍必须实测，且不能恢复旧的未知预算预留。
+- 现有桌面断言只检查 live/local 的 8192、60000、strategy None（`workbench.rs:1366-1412`），以及 launcher/ledger 路径保护（`workbench.rs:1460-1511`）。没有覆盖显式 v6 或超时配置变更。
+
+## 4. 最小实现与离线测试建议（尚未实施）
+
+### P0：先把真实固定页接入生产准备器的离线 fixture
+
+1. 在`production_compile` 内部增加窄的 `#[cfg(test)]` fixture 测试模块，直接调用 `provider::prepare_with_source_page`，不复制生产 prompt、不通过 HTTP、不调用模型。读取上述五页**只读副本**和既有 unit 身份；保存 page/unit/region/请求体的 SHA、字节数、绝对区间和 `source_lines` 索引。真实教材 fixture 的许可/存放由主代理另行确认；不要把整本 PDF 或私人生产 Vault 提交仓库。
+2. 先验证旧整页 Unit 输入可构造合法编号锚，随后测试由真实生产 `chunks(...,6)` 在明确配置下得到的单元：页内 offset 正确、请求只含编号文本、无原文备份或旧 concept 上下文泄漏、模型端看不到伪造页身份。桌面 6000 字节配置应保留五个整页单元；另以明确 2000 字节测试配置覆盖拆页，保存实际请求哈希和切分点，不预设单元数或请求数。
+3. 对真实页增加 claim 编号解码的**人工 authored 响应**：合法连续 first/last、重复文本的明确 occurrence、0/越界/reverse/gap、超过 4 锚/384 字节、跨单元、错 request_id/binding、缺 supports、伪造 ID/quote/verification 均须拒绝。既有 synthetic 已覆盖这些类别的多数协议约束，但真实 Berg fixture 的直接生产调用仍缺失。
+
+### P0：v6 失败与超时的隔离回归
+
+- 保留现有 `EXTRACT_TIMEOUT` 语义测试（`extraction_api_transport.rs:388-441`），用本地测试 transport 在 1ms 截止产生无响应与部分响应；断言不进入 claim decode、不写 confirmed、不释放未知预算。不得以 synthetic 结果宣称真实超时已解决。
+- 用本地 test transport 构造合法 HTTP 200 但 quote 改写/缺失的旧式候选，断言 `COMPILE_EVIDENCE`；用编号型合法响应断言恢复切片/SHA 后仍跑严格 gate。把这两种 case 与连续失败、attempt<=2、停止调度、重开不自动重试组合测试，避免“修复引文却绕过超时保护”。
+- 若本轮结论是先在桌面显式选 v6：给 `compile_config` 或受控测试 profile 增加明确 `request_strategy_version=Some(6)` 入口，而不是将缺省 None 静默改名。桌面 live/local、配置序列化、旧缺省/历史 run 保持不变各加测试。`None` 新 run 仍为 v3，显式 Some(6) 才启动 v6。
+
+### P1：只有有实测理由才调整 60s/输出预算
+
+- 先做**不发模型**的配置单测：允许值、上限/下限、非法值、重开持久配置不变、live/local 都验证；若产品决定放宽 60s，必须同时审视 `provider.rs:125-126`、`extraction_api_config.rs:377-380` 和桌面固定值，并保留预算和未知状态。不能仅改 driver 或测试环境变量。
+- 真实 v6 的时延、finish/usage、编号合规率、召回/准确保留为后续新固定源、新 run 的验收项。只有 running 且至少 2 confirmed 才允许暂停；恢复、同快照导出和安装/阅读验收仍按 `B19-T03_EXECUTION_20261209_DIESW.md:18-25` 的依赖执行。
+
 ## 5. 本轮实际执行的检查
 
 | 检查 | 实际结果 | 能证明 / 不能证明 |
@@ -108,11 +160,11 @@
 - 没有运行完整 Rust/Python、Windows 原生、安装卸载/重装、暂停恢复、七类查询、一致导出、Obsidian 阅读或科学评测。旧构建/安装记录和 synthetic 25/25 都不替代这些验收。
 - 本报告仅供主代理核验后派发小步实现与独立对抗审查。B19-T03 尚未完成；严格逐字、连续、唯一、字节区间引文校验不放宽。
 
-## 7. 独立审查后的修订记录
+## 7. 独立审查后的修订记录（历史范围与后续修订）
 
 本节回映独立对抗审查报告 `doc/validation/assets/B19-T03-indexed-timeout-diagnosis-review-20261209.md`（30,093 B，SHA256 `1f1d21ec6498ebd6a40fb24a774b9af4951e539066824f6ef0157be31fb1ae38`；其审查对象是提交 `71154b9` 的 27,393 B / SHA256 `91f7852fe937a0352ebbca060b49ec1a4f62da3eefc9afe51084618817d88415` 版）。
 
-**本版只修正报告正文中的事实表述与源码/JSON 定位，没有改动任何原始证据、原始请求/响应指纹或核心诊断结论；P0-B 的编码口径已修正，并经独立复审再次纠正剥离引号边界；仍待独立复审，不构成真实 live 运行证据，也不构成任何实现或验收通过。**
+**本版只修正报告正文中的事实表述与源码/JSON 定位，未改动任何原始证据、原始请求/响应指纹或核心诊断结论；恢复此前修订中误省略的原第 2–4 节，并明确原诊断基线与 424aaa1 后续实现的区别；P0-B 的编码口径已修正，并经独立复审再次纠正剥离引号边界；仍待独立复审，不构成真实 live 运行证据，也不构成任何实现或验收通过。**
 
 | 项 | 审查发现 | 本版实际修订 | 复核依据 |
 | --- | --- | --- | --- |
