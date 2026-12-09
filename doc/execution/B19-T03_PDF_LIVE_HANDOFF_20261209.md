@@ -2,9 +2,9 @@
 
 ## 状态
 
-B19-T03 未完成。旧 qoder 独立诊断持续 HTTP 503 且没有报告；2026-12-09 用户已明确授权后续子代理改用 `diesw/Kimi-K3.1-Pro`、`max`。本轮已据此 reopen/start 账本为 in_progress，历史 block 记录保留；当前状态、分工和阶段门槛见[本轮执行清单](B19-T03_EXECUTION_20261209_DIESW.md)。
+B19-T03 未完成。旧 qoder 独立诊断持续 HTTP 503；2026-12-09 用户明确授权后续子代理改用 `diesw/Kimi-K3.1-Pro`、`max` 后，task-20 独立诊断成功并已提交推送为 `5017b71`。随后 task-21 实现与 task-23 只读预检多次续接仍连续 HTTP 502，没有完成回执；账本再次 block，历史保留。当前状态、分工和阶段门槛见[本轮执行清单](B19-T03_EXECUTION_20261209_DIESW.md)。
 
-不得把固定源构建、PDF 解析、凭据预检或退出后只读查询扩大为暂停/恢复/导出通过。真实失败 run 不重试、不释放 unknown，不创建空 Vault。当前唯一允许推进的是 task-20 的真实 Berg 固定页只读独立诊断；尚未因此发起新真实模型请求、产品修改、导出、Obsidian 阅读或安装卸载。
+不得把固定源构建、PDF 解析、凭据预检或退出后只读查询扩大为暂停/恢复/导出通过。真实失败 run 不重试、不释放 unknown，不创建空 Vault。task-21 留下未跟踪目录 `crates/noetome-cli/tests/fixtures/b19-t03-berg-pages-34-38/` 的 8 个 JSON（manifest/source/units 与 page-34..38），并部分修改 `crates/noetome-desktop/src/workbench.rs`；尚无生产准备器测试或实现报告，不能视为已验证或独立审查通过。主代理复读发现当前部分diff把 `Some(6)` 错放进 local return 分支、live 仍为 `None`，续接必须纠正并分别断言，不能沿用该中间状态。task-23 指定预检报告在阻塞记录时尚不存在。保留这些部分产物，续接时先核对文件和任务状态，不重置、不覆盖、不重复生成。尚未发起新真实模型请求、构建、导出、Obsidian 阅读或安装卸载。
 
 ## 固定源与安装
 
