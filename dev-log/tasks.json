@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B19-T02"
       ],
@@ -5863,6 +5863,24 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "指定qoder/Qwen4-Max max的task-20编号引文/超时独立诊断再次HTTP 503，未产报告；不得由主代理自审替代。真实run 1281b9e5不重试，917332b构建/PDF解析/退出查询证据保留。下一步须在指定模型可用后独立审查新run策略6与有证据的超时配置，再决定实现和新live；严格引文与预算不变。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-09T02:29:13Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "用户明确授权后续子代理改用 diesw/Kimi-K3.1-Pro max，解除旧 qoder 服务不可用造成的执行限制；历史阻塞保留。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-09T02:29:13Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "先完成真实Berg固定页策略6/v6与超时只读独立诊断，再派实现和对抗审查；不发真实模型、不重试旧run。",
           "validation": [],
           "artifacts": []
         }

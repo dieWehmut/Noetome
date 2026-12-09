@@ -2,7 +2,9 @@
 
 ## 状态
 
-B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、凭据预检或退出后只读查询扩大为暂停/恢复/导出通过。真实失败 run 不重试、不释放 unknown，不创建空 Vault。
+B19-T03 未完成。旧 qoder 独立诊断持续 HTTP 503 且没有报告；2026-12-09 用户已明确授权后续子代理改用 `diesw/Kimi-K3.1-Pro`、`max`。本轮已据此 reopen/start 账本为 in_progress，历史 block 记录保留；当前状态、分工和阶段门槛见[本轮执行清单](B19-T03_EXECUTION_20261209_DIESW.md)。
+
+不得把固定源构建、PDF 解析、凭据预检或退出后只读查询扩大为暂停/恢复/导出通过。真实失败 run 不重试、不释放 unknown，不创建空 Vault。当前唯一允许推进的是 task-20 的真实 Berg 固定页只读独立诊断；尚未因此发起新真实模型请求、产品修改、导出、Obsidian 阅读或安装卸载。
 
 ## 固定源与安装
 
@@ -65,7 +67,7 @@ B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、�
 ## 下一步执行清单
 
 1. 先读取本文件、dev-log/tasks.json 和离线审计。B19-T03 真实闭环尚未通过，不重新构建同一源或重试同一 run。
-2. 子代理统一 provider=qoder、model=Qwen4-Max、reasoning_effort=max。task-17 与 task-19 的入口/失败审查多次 HTTP 503，无报告、未完成；不切换模型、不把主代理观察当独立审查。
+2. 历史执行限制为 provider=qoder、model=Qwen4-Max、reasoning_effort=max；task-17 与 task-19 的入口/失败审查多次 HTTP 503，无报告、未完成。2026-12-09 用户已明确授权后续子代理改用 provider=diesw、model=Kimi-K3.1-Pro、reasoning_effort=max；该授权取代此处的旧模型限制，但不把主代理观察当独立审查，也不表示 qoder 已恢复。
 3. 只有经独立实现与对抗性审查后，才对已观察证据做小步修复。超时和引文是两类问题；不能把超时说成 PDF 污染，也不能把模型改写自动补全为引文。
    - 恢复后只读补充（2026-12-09）：桌面 `crates/noetome-desktop/src/workbench.rs:847-884` 的 `compile_config` 对 live/local 均固定 `request_strategy_version: None`、`request_timeout_ms: 60000`、`max_output_tokens: 8192`；live 使用 `reasoning_effort: "none"`。
    - `model.rs:7-12` 已有显式 `INDEXED_REQUEST_STRATEGY=6`；`compact_evidence.rs:166-199` 从固定原文编号范围恢复 quote、偏移与 SHA，再运行原有严格校验。它是候选诊断入口，不是允许新 run 直接切换的验收证明。
@@ -95,3 +97,4 @@ B19-T03 未完成，账本已 block。不得把固定源构建、PDF 解析、�
 - `git diff --check`：通过。
 - UI `VALIDATION OK` 只读预检 exit 0；真实 UI 验收 exit 1，错误见上。
 - 独立复核 HTTP 503：未完成，不计通过。
+- 2026-12-09 文档轮误用系统 Python 3.10 执行全量 `python3 -m unittest discover -s tests -p "test_*.py"`：`Ran 1447 tests`，`FAILED (failures=56, errors=21, skipped=58)`；明确出现缺少 `PIL`/`pdfplumber`、worker 要求 Python 3.12.14、WSL 调 Windows PowerShell `Exec format error` 等环境错误，也含未在本轮归因的既有断言失败。该结果不是通过证据，不归因于本次纯文档/账本改动，后续须用任务选定解释器重跑适用检查。
