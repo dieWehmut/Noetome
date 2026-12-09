@@ -1,8 +1,10 @@
-//! Authored, in-memory v6 fixtures only; no model, network, budget, PDF or scientific proof.
+//! Authored in-memory and frozen real-page v6 fixtures; no model, network,
+//! budget, PDF or scientific proof.
 use super::*;
 use crate::domain::{AtomKind, EvidenceRelation, ValueStatus, Verification};
 use crate::extraction_api_wire::ApiCandidates;
 use crate::project::ProjectError;
+use uuid::Uuid;
 
 const REQUEST: &str = "authored-indexed-request";
 const MODEL: &str = "noetome-test-indexed-evidence";
@@ -1038,4 +1040,246 @@ fn indexed_schema_serialization_leaves_no_quote_residue() {
     let indexed = serde_json::to_string(&compact_evidence::indexed_schema()).unwrap();
     assert!(quoted.contains("\"quote\""));
     assert!(!indexed.contains("\"quote\""));
+}
+
+#[test]
+fn real_berg_pages_34_to_38_prepare_decode_and_reject_tampering() {
+    const FIXTURE: &str = "tests/fixtures/b19-t03-berg-pages-34-38";
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    for entry in manifest["files"].as_array().unwrap() {
+        let bytes = fs::read(root.join(entry["path"].as_str().unwrap())).unwrap();
+        assert_eq!(bytes.len(), entry["bytes"].as_u64().unwrap() as usize);
+        assert_eq!(sha256(&bytes), entry["sha256"]);
+    }
+    let source: Value =
+        serde_json::from_slice(&fs::read(root.join("source.json")).unwrap()).unwrap();
+    let units: Vec<Unit> =
+        serde_json::from_slice(&fs::read(root.join("units.json")).unwrap()).unwrap();
+    assert_eq!(units.len(), 5);
+    let mut cfg = config(Some(INDEXED_REQUEST_STRATEGY));
+    cfg.max_chunk_bytes = 6000;
+    cfg.max_output_tokens = 8192;
+    cfg.request_timeout_ms = 60000;
+
+    for (ordinal, unit) in units.iter().enumerate() {
+        let page_number = 34 + ordinal as u32;
+        let page: Value = serde_json::from_slice(
+            &fs::read(root.join(format!("page-{page_number}.json"))).unwrap(),
+        )
+        .unwrap();
+        // The frozen fixture must never leak the Windows evidence path.
+        let stored_units = fs::read_to_string(root.join("units.json")).unwrap();
+        assert!(!stored_units.contains("/mnt/d/"));
+        assert!(crate::domain::is_sha(&unit.page_sha256));
+        assert_eq!(unit.page_number, page_number);
+        assert_eq!(
+            unit.page_number,
+            page["page_number"].as_u64().unwrap() as u32
+        );
+        assert_eq!(unit.source_id, source["source_id"]);
+        assert_eq!(unit.source_sha256, source["content_sha256"]);
+        assert_eq!(unit.page_sha256, page["page_sha256"]);
+        assert_eq!(unit.text, page["text"]);
+        assert_eq!(unit.start_byte, 0);
+        assert_eq!(unit.end_byte, unit.text.len());
+        assert!(unit.end_byte <= cfg.max_chunk_bytes);
+        assert_eq!(
+            unit.bbox,
+            [
+                0.0,
+                0.0,
+                page["width_pt"].as_f64().unwrap(),
+                page["height_pt"].as_f64().unwrap()
+            ]
+        );
+        assert_eq!(unit.source_status, page["status"]);
+        let regions = page["regions"].as_array().unwrap();
+        let joined = regions
+            .iter()
+            .map(|region| region["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(joined, unit.text);
+        let expected = indexed_anchors::build(unit, &page).unwrap();
+        let prepared =
+            provider::prepare_with_source_page(PROJECT, RUN, &unit.unit_id, unit, &cfg, &[], &page)
+                .unwrap();
+        assert_eq!(prepared.strategy_version, 6);
+        assert_eq!(
+            prepared.units.len(),
+            1,
+            "one frozen unit must produce exactly one request unit"
+        );
+        assert_eq!(prepared.units[0].text, unit.text);
+        assert_eq!(prepared.units[0].start_byte, 0);
+        assert_eq!(prepared.units[0].end_byte, unit.end_byte);
+        assert_eq!(prepared.binding.source_id, unit.source_id);
+        assert_eq!(prepared.binding.content_sha256, unit.source_sha256);
+        assert_eq!(
+            prepared.binding.parse_id.as_deref(),
+            Some(unit.page_sha256.as_str())
+        );
+        assert_eq!(
+            prepared.binding.manifest_sha256.as_deref(),
+            Some(unit.page_sha256.as_str())
+        );
+        assert_eq!(input(&prepared)["request_id"], unit.unit_id);
+        let locator = serde_json::to_value(&prepared.units[0].locator).unwrap();
+        assert_eq!(locator["kind"], "pdf");
+        assert_eq!(locator["page_index"], page_number - 1);
+        assert_eq!(locator["parse_id"], unit.page_sha256);
+        assert_eq!(locator["resource_sha256"], unit.page_sha256);
+        assert_eq!(locator["resource_id"], unit.unit_id);
+        assert_eq!(locator["region_id"], unit.unit_id);
+        assert_eq!(prepared.units[0].source_status, unit.source_status);
+        let mut previous = 0usize;
+        for (i, (anchor, line)) in expected.iter().zip(lines(&prepared)).enumerate() {
+            assert_eq!(line, json!([i + 1, anchor.text, anchor.bbox]));
+            assert_eq!(anchor.start_byte, previous);
+            previous = anchor.end_byte;
+            assert_eq!(&unit.text[anchor.start_byte..anchor.end_byte], anchor.text);
+        }
+        assert_eq!(previous, unit.end_byte);
+        let mut valid = payload(1, 1);
+        valid["request_id"] = json!(unit.unit_id);
+        let raw = serde_json::to_vec(&envelope(&valid.to_string())).unwrap();
+        let decoded = provider::decode(&raw, &prepared, &unit.unit_id).unwrap();
+        assert_eq!(decoded.binding, prepared.binding);
+        assert_eq!(decoded.atoms.len(), 1);
+        assert_eq!(decoded.evidence.len(), 1);
+        let evidence = &decoded.evidence[0];
+        assert_eq!(evidence.quote, expected[0].text);
+        assert_eq!(evidence.excerpt_start_byte, expected[0].start_byte);
+        assert_eq!(evidence.excerpt_end_byte, expected[0].end_byte);
+        assert_eq!(evidence.excerpt_sha256, sha256(evidence.quote.as_bytes()));
+        assert_eq!(
+            decoded.atoms[0].atom.evidence_links[0].evidence_id,
+            evidence.evidence_id
+        );
+        assert_eq!(
+            decoded.atoms[0].atom.evidence_links[0].relation,
+            EvidenceRelation::Supports
+        );
+        assert_eq!(decoded.binding.source_id, unit.source_id);
+        assert_eq!(
+            decoded.binding.parse_id.as_deref(),
+            Some(unit.page_sha256.as_str())
+        );
+        // Numbered evidence must name an existing, ascending, contiguous anchor
+        // range. It is never relocated by searching the page text, so a reversed
+        // range and an out-of-range index are both rejected.
+        for (first, last) in [(2usize, 1usize), (1, expected.len() + 1)] {
+            let mut invalid = payload(first, last);
+            invalid["request_id"] = json!(unit.unit_id);
+            let raw = serde_json::to_vec(&envelope(&invalid.to_string())).unwrap();
+            assert_eq!(
+                provider::decode(&raw, &prepared, &unit.unit_id)
+                    .unwrap_err()
+                    .code(),
+                "COMPILE_EVIDENCE"
+            );
+        }
+        let mut bad_request = valid;
+        bad_request["request_id"] = json!("not-this-request");
+        let raw = serde_json::to_vec(&envelope(&bad_request.to_string())).unwrap();
+        assert_eq!(
+            provider::decode(&raw, &prepared, &unit.unit_id)
+                .unwrap_err()
+                .code(),
+            "COMPILE_BINDING"
+        );
+    }
+}
+
+#[test]
+fn real_berg_page_identity_and_saved_sha_mismatches_are_rejected() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/b19-t03-berg-pages-34-38");
+    let units: Vec<Unit> =
+        serde_json::from_slice(&fs::read(root.join("units.json")).unwrap()).unwrap();
+    let mut page: Value =
+        serde_json::from_slice(&fs::read(root.join("page-34.json")).unwrap()).unwrap();
+    let unit = &units[0];
+    // A well-formed but unregistered UUID v4 reaches the source lookup, unlike a
+    // non-UUID label which is rejected earlier as SOURCE_INVALID_ID.
+    let unregistered = Uuid::new_v4().to_string();
+    let temp = std::env::temp_dir().join(format!("noetome-indexed-real-page-{}", Uuid::new_v4()));
+    let project = temp.join("project");
+    fs::create_dir_all(&temp).unwrap();
+    project::initialize(&project).unwrap();
+    let corpus = project.join(".noetome-corpus");
+    fs::create_dir(&corpus).unwrap();
+    let db = rusqlite::Connection::open(corpus.join("corpus.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata(singleton INTEGER PRIMARY KEY,project_id TEXT NOT NULL,schema_version INTEGER NOT NULL);CREATE TABLE sources(source_id TEXT PRIMARY KEY,page_count INTEGER);CREATE TABLE pages(source_id TEXT NOT NULL,page_number INTEGER NOT NULL,status TEXT NOT NULL,page_json TEXT,page_sha256 TEXT,PRIMARY KEY(source_id,page_number));CREATE TABLE page_revisions(source_id TEXT NOT NULL,page_number INTEGER NOT NULL,page_sha256 TEXT NOT NULL,page_json TEXT NOT NULL);",
+    )
+    .unwrap();
+    let project_id = project::inspect(&project).unwrap().project_id;
+    db.execute("INSERT INTO metadata VALUES(1,?1,1)", [project_id])
+        .unwrap();
+    db.execute("INSERT INTO sources VALUES(?1,38)", [&unit.source_id])
+        .unwrap();
+    // Use the exact stored page bytes to test the production SHA guard; the
+    // reduced pretty-printed page above is a prepare() fixture, not canonical JSON.
+    let saved = fs::read_to_string(root.join("page-34-saved.json")).unwrap();
+    let original_page = saved.strip_suffix('\n').unwrap();
+    assert_eq!(sha256(original_page.as_bytes()), unit.page_sha256);
+    db.execute(
+        "INSERT INTO pages VALUES(?1,?2,?3,?4,?5)",
+        rusqlite::params![
+            unit.source_id,
+            34,
+            page["status"].as_str().unwrap(),
+            original_page,
+            unit.page_sha256
+        ],
+    )
+    .unwrap();
+    assert!(corpus::page_revision(&project, &unit.source_id, 34, &unit.page_sha256).is_ok());
+    let other_sha = "0".repeat(64);
+    assert_eq!(
+        corpus::page_revision(&project, &unit.source_id, 34, &other_sha)
+            .unwrap_err()
+            .code(),
+        "CORPUS_PAGE_REVISION_NOT_FOUND"
+    );
+    assert_eq!(
+        corpus::page_revision(&project, &unregistered, 34, &unit.page_sha256)
+            .unwrap_err()
+            .code(),
+        "CORPUS_NOT_FOUND"
+    );
+    page["source_id"] = json!(SOURCE);
+    assert_eq!(
+        provider::prepare_with_source_page(
+            PROJECT,
+            RUN,
+            REQUEST,
+            unit,
+            &config(Some(6)),
+            &[],
+            &page
+        )
+        .err()
+        .unwrap()
+        .code(),
+        "COMPILE_EVIDENCE"
+    );
+    let mut changed_unit = unit.clone();
+    changed_unit.page_sha256 = other_sha;
+    assert_eq!(
+        corpus::page_revision(
+            &project,
+            &changed_unit.source_id,
+            34,
+            &changed_unit.page_sha256
+        )
+        .unwrap_err()
+        .code(),
+        "CORPUS_PAGE_REVISION_NOT_FOUND"
+    );
+    drop(db);
+    let _ = fs::remove_dir_all(temp);
 }

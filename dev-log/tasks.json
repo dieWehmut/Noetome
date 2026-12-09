@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B19-T02"
       ],
@@ -5890,6 +5890,24 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "task-20诊断已完成并推送5017b71；task-21实现与task-23预检续接后仍连续diesw HTTP502、无完成回执。保留未跟踪真实页fixture目录8个JSON，无对应产品代码/测试/报告，不算验收或审查通过。未发新真实模型、构建、导出或安装；待服务稳定后先核对部分产物再续接，不重复生成。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-09T05:18:27Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "diesw 服务恢复，主代理核对 task-20 修正版报告已单独提交 71154b9；保留实现部分产物，续接修复测试并派独立审查。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-09T05:18:29Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "续接真实页 v6 离线实现、诊断对抗审查；未发真实模型、未构建、未导出。",
           "validation": [],
           "artifacts": []
         }

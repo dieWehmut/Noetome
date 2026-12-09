@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "purpose": "Offline tests of the production v6 prepare/decode path over the fixed real Berg pages 34-38. No model response or scientific claim is frozen.",
+  "origin": {
+    "fixed_evidence_set": "pdf-917332b-live-0045",
+    "source_snapshot": "corpus/source.json",
+    "page_snapshot": "corpus/pages-34-56.json",
+    "unit_snapshot": ".noetome-compile/compile.sqlite (read-only; pages.units_json, page_number ascending)",
+    "raw_files": {
+      "corpus/source.json": {
+        "bytes": 4963,
+        "sha256": "243e05b147309d4b8a98aa7ab3fbad958f926485d5f975ff2f154c8a5f3db34e"
+      },
+      "corpus/pages-34-56.json": {
+        "bytes": 3193986,
+        "sha256": "adfacbbb6b6446be7dddbd13f15ad43dda7a6ad2c609f1944378b5fe57a99f3b"
+      }
+    },
+    "run_id": "1281b9e5-5981-4fd4-877e-fa69681e59ed",
+    "unit_snapshot_sha256": {
+      "34": {
+        "bytes": 2720,
+        "sha256": "a9a8edb791d507eff4c4df9b679b613068c3d8fce907843211f4be3dce29d2e8"
+      },
+      "35": {
+        "bytes": 2750,
+        "sha256": "9676c6b0f105c8dffbb12e0fa084df978a11a5a4c29a9a858b912fe9d4192006"
+      },
+      "36": {
+        "bytes": 4074,
+        "sha256": "d132c3af95e31f484e18f55f8e3b0f2de27f280bc36f42424b58310d4fd66aca"
+      },
+      "37": {
+        "bytes": 3177,
+        "sha256": "fbb482118c0b0ebe9c9a92446c991e1d49205694ade2efcf0e7b24f6e912f194"
+      },
+      "38": {
+        "bytes": 3566,
+        "sha256": "3e62196dd97fe4a976a26f91effa87bd9dee40518c336f30f3ddbe3eec798565"
+      }
+    },
+    "saved_page_sha256": {
+      "34": {
+        "bytes": 28824,
+        "sha256": "e087d2b7deb081ded80d9e1e93172419bf3b6b5616023319ceeddd3bcffbbe44"
+      },
+      "35": {
+        "bytes": 400709,
+        "sha256": "b85b67e5c8fde7b739934be4a0a32642fde7568f6ab4894e289432511cd43103"
+      },
+      "36": {
+        "bytes": 34043,
+        "sha256": "45879337b8b84f93d6854d5fc2ae028311991c9b6a2a10f4fc15bcae1945e971"
+      },
+      "37": {
+        "bytes": 49607,
+        "sha256": "82d006863b59043bf2cd7ecd931c209af3c2889cb457630117990e0e0bfe079f"
+      },
+      "38": {
+        "bytes": 53492,
+        "sha256": "fd5f25ed6319123b08f6ae2e8584741d6904546a24a6e15ad4b948741b0f5f27"
+      }
+    },
+    "unit_snapshot_database": {
+      "path": ".noetome-compile/compile.sqlite",
+      "bytes": 446464,
+      "sha256": "ad8e729f3aac0d2a62accf9d9c2e4dd5ecce463d49b0c2902e36090ab3d1c34d"
+    },
+    "saved_page_sha_note": "page-34-saved.json contains the exact stored canonical JSON plus one fixture-file newline; its content without the newline hashes to page_sha256. The reduced page-34..38 fixtures feed prepare_with_source_page directly."
+  },
+  "source_content_sha256": "129405d0b3e7ade5f7da01a91b99dc738e3b1a9e1ed21bdee08265044c43c37b",
+  "selection": {
+    "page_numbers": [
+      34,
+      35,
+      36,
+      37,
+      38
+    ],
+    "unit_order": "page_number ascending",
+    "unit_fields": "Complete production Unit records read from saved pages.units_json, not post-exit query status.",
+    "page_fields": "identity, saved page_sha256, exact text, dimensions, rotation, full page geometry, issues, and all text-bearing regions",
+    "region_fields": "bbox, kind, ordinal, region_id, text; unchanged from source",
+    "omitted": "parser/page_revision and empty-text vector/image regions; the production v6 path does not consume these fields",
+    "page_text_join": "Each non-empty text region is preserved verbatim and joined with LF; the result must equal page.text exactly. No PDF or model response is included."
+  },
+  "files": [
+    {
+      "path": "page-34.json",
+      "bytes": 22123,
+      "sha256": "4930d6a451de15435d2161a622bddf0b3587d08a327a0d63b3d34da8fb1d155f"
+    },
+    {
+      "path": "page-35.json",
+      "bytes": 15483,
+      "sha256": "670980d8b6795e43895aeb2bd1513bfda3746753c0e505c784f68ea0d6444d48"
+    },
+    {
+      "path": "page-36.json",
+      "bytes": 31510,
+      "sha256": "f35490b772c6627161d2da106a309b040f1ae558c5f79cadada76751b32a817c"
+    },
+    {
+      "path": "page-37.json",
+      "bytes": 33509,
+      "sha256": "e28b7293decbbc7d5db7d926ab42ecbdf97514811e380760434c7cab0c44d047"
+    },
+    {
+      "path": "page-38.json",
+      "bytes": 30577,
+      "sha256": "9085657ce86b2e4befc12e3cb0aff136ea090ecf937227f8f184003c6fa783c8"
+    },
+    {
+      "path": "units.json",
+      "bytes": 16933,
+      "sha256": "72bd173e9e975c4a82edf2669dffb55cc41bbe1c34ef2b39f3b75bd85b2a63fe"
+    },
+    {
+      "path": "source.json",
+      "bytes": 258,
+      "sha256": "ef17de897e93c86d3efe14f6f1201184059b59fb9c8d8d277909ce9ed61eb37b"
+    },
+    {
+      "path": "page-34-saved.json",
+      "bytes": 28825,
+      "sha256": "ef7b54893b44a3c27c82d6077c9642b04db8b15c7278b8e2bf79331e01865832"
+    }
+  ]
+}

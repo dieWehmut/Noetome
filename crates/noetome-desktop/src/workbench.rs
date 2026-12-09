@@ -863,6 +863,7 @@ fn compile_config(
             max_chunk_bytes: 6000,
             max_output_tokens: 8192,
             request_timeout_ms: 60000,
+            // Local keeps None so saved configurations retain the legacy default.
             request_strategy_version: None,
         };
     }
@@ -880,7 +881,7 @@ fn compile_config(
         max_chunk_bytes: 6000,
         max_output_tokens: 8192,
         request_timeout_ms: 60000,
-        request_strategy_version: None,
+        request_strategy_version: Some(6),
     }
 }
 fn production_model_status(mut status: ModelStatus, ledger: &Path) -> Result<ModelStatus, String> {
@@ -1377,7 +1378,8 @@ mod tests {
             "usage_ledger": ledger,
             "max_chunk_bytes": 6000,
             "max_output_tokens": 8192,
-            "request_timeout_ms": 60000
+            "request_timeout_ms": 60000,
+            "request_strategy_version": 6
         });
         assert_eq!(serde_json::to_value(&config).unwrap(), expected);
         assert_eq!(config.endpoint, ENDPOINT);
