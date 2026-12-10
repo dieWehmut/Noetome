@@ -395,6 +395,20 @@ fn check_stop(store: &Store, id: &str, cancel: &AtomicBool) -> Result<(), Projec
     Ok(())
 }
 
+/// Pause must not abort an HTTP request that is already on the wire: the
+/// attempt is billed either way, so letting it finish keeps its knowledge and
+/// keeps the pause boundary at the next unit. Only an explicit hard cancel
+/// interrupts the transport; pause is enforced by `check_stop` between units.
+fn check_transport_cancel(cancel: &AtomicBool) -> Result<(), ProjectError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(error(
+            "COMPILE_PAUSED",
+            "在途请求已停止并保留回执与未知预留。",
+        ));
+    }
+    Ok(())
+}
+
 fn finish_source_pages(
     project: &Path,
     run_id: &str,
@@ -712,7 +726,7 @@ fn execute(
             &prepared.body,
             Duration::from_millis(config.request_timeout_ms),
             1024 * 1024,
-            &|| check_stop(store, run_id, cancel),
+            &|| check_transport_cancel(cancel),
         )?;
         if !credential.is_empty()
             && crate::extraction_api::credential_echo(&transport.body, credential)

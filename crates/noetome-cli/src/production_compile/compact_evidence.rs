@@ -170,7 +170,23 @@ pub(super) fn expand_indexed(
     request_id: &str,
     anchors: &[indexed_anchors::Anchor],
 ) -> Result<ApiCandidates, ProjectError> {
-    let compact: CompactResponse<IndexedEvidence> = parse(value)?;
+    let mut compact: CompactResponse<IndexedEvidence> = parse(value)?;
+    // A single over-long or out-of-range span must not discard the whole unit:
+    // drop only the atoms whose evidence cannot be pinned to contiguous source
+    // anchors, and keep the strict 4-anchor/384-byte contract for the rest. The
+    // unit still fails when nothing can be pinned.
+    let had_atoms = !compact.atoms.is_empty();
+    compact.atoms.retain(|atom| {
+        atom.evidence
+            .iter()
+            .all(|evidence| indexed_anchors::span(anchors, evidence.first, evidence.last).is_ok())
+    });
+    if had_atoms && compact.atoms.is_empty() {
+        return Err(error(
+            "COMPILE_EVIDENCE",
+            "索引证据编号或连续原文跨度无效。",
+        ));
+    }
     expand_with(
         compact,
         binding,

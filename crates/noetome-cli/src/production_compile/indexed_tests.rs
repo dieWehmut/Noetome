@@ -1283,3 +1283,24 @@ fn real_berg_page_identity_and_saved_sha_mismatches_are_rejected() {
     drop(db);
     let _ = fs::remove_dir_all(temp);
 }
+
+#[test]
+fn indexed_v6_overlong_atom_is_dropped_without_discarding_pinned_atoms() {
+    let prepared = prepare_text("a\nb\nc\nd\ne\nf\n");
+    assert_eq!(lines(&prepared).len(), 6);
+    let pinned = atom(1, 2);
+    let overlong = atom(1, 6);
+    let decoded = decode(
+        &prepared,
+        json!({"request_id":REQUEST,"atoms":[overlong.clone(), pinned]}),
+    )
+    .unwrap();
+    assert_eq!(decoded.atoms.len(), 1);
+    assert_eq!(decoded.evidence.len(), 1);
+    assert_eq!(decoded.evidence[0].quote, "a\nb\n");
+    reject(
+        &prepared,
+        json!({"request_id":REQUEST,"atoms":[overlong]}),
+        "COMPILE_EVIDENCE",
+    );
+}
