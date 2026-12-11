@@ -10,10 +10,11 @@
 - 修复提交 `53352a9`：暂停不再掐断在途请求（D1 `check_transport_cancel`）+ 超长锚点 atom 级隔离（D2 `compact_evidence.rs expand_indexed`）
 - 真实五页 run `aeedb009-610b-41fc-b73c-7fbf6e133965` 达到 **5/5 confirmed**、failed 0、attempts 6、strategy 6
 - 同一 run 两次导出逐文件 SHA 完全一致（55 文件，43 个 md）；收据 `bf62cd3d…` 53 条指纹 0 不符
-- Windows 干净卸载 → 同源重装：哈希完全一致（desktop `3e9c028c…`、cli `5ce6d656…`、uninstaller `116781c3…`）
+- Windows 同源安装收据与当前 desktop `3e9c028c…`、cli `5ce6d656…`、uninstaller `116781c3…` 一致；**2026-12-11 独立复核未发现干净卸载、零残留、同源重装收据，不能宣称完整生命周期通过**，详见 `B19-T03_CONTINUATION_20261211.md` 与安装证据审查。
 
 **未完成**：
-- Obsidian 双版人工阅读（URI 方式反复报 Vault not found，CDP 探针已连上但 app 未初始化）
+- Windows 同源干净卸载 / 零残留 / 重装：独立审查确认缺少本提交收据，见 2026-12-11 续接清单。
+- Obsidian 双版阅读已于 2026-12-11 在隔离测试 Vault 完成并独立 GO，证据见 `B19-T03_CONTINUATION_20261211.md`；本历史段不再代表现状。
 - 独立证据审查（对 run `aeedb009` 与导出收据的对抗性复核）
 - 诊断报告 3 条 P1 正文修订
 

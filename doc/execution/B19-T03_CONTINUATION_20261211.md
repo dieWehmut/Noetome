@@ -4,7 +4,7 @@
 
 - 仓库：`/home/lyinn/project/Noetome-mainline`，分支 `codex/b19-t03-local-provider`。
 - 起点 HEAD：`eab75059e94be55f782d5502a85fb11c0b944190`，与远端同名分支一致。
-- B19-T03 仍为进行中；不重复已经验收的五页模型运行、两次导出或同源卸载/重装。
+- B19-T03 仍为进行中；不重复已独立验收的五页模型运行、两次导出或双版阅读。同源卸载/重装的完成说法已被 20:03 独立证据审查推翻，须见文末证据缺口，不再按旧交接视为已验收。
 
 ## 本轮已发生
 
@@ -49,6 +49,57 @@
 
 - `reading-harness` 交付新工具；Windows 20/20、WSL 19 pass / 1 Windows skip，未运行 GUI。独立 `reading-code-review` NO-GO，报告 `doc/validation/assets/B19-T03-obsidian-harness-review-20261211.md`：独立预期链接、junction canonical 防护、完整 Playwright 树与外联阻断、spawn 进程树清理四项 P1 未满足。
 - `reading-hardening` 正在原两份文件内修复并离线测试；未启动 Obsidian。原计划 EvidenceRoot `D:/NoetomeBuilds/b19-t03-reading-20261211-1135` 尚未创建，不得把参数预检当作真实运行。
+
+## 2026-12-11 12:06 加固中间态与主代理整合
+
+- `aa3d849` 已推送：仅包含已独立 GO 的规则、诊断和真实导出证据，不含未完成阅读脚本。
+- `reading-hardening` 已停止修改：独立链接图、canonical 路径、完整 Playwright 两包 pin、renderer route/offline 参数和定向进程树 helper 已接入；WSL 为 14 pass / 5 fail / 1 skip，当前不得启动 GUI。
+- 主代理接手整合测试及实现审查：真实链接 parser 与 resolvedLinks、截图双射、Windows 重定向、包锁生成、进程树存活身份和失败清理。真实执行前必须重新独立 GO，不接受仅有 helper 或源码正则。
+
+## 2026-12-11 12:48 阅读候选版本待独立复核
+
+- 已固定完整 Playwright 1.65.1 两包 176 个文件，锁文件 `doc/validation/assets/B19-T03-playwright-1.65.1-lock-20261211.json`；源 Vault 54 文件/43 Markdown/41 内部链接。
+- Windows 原生离线测试 25/25 通过，包含 NTFS junction 拒绝；WSL 25 项 23 pass/2 Windows-only skip。不是 GUI 通过。
+- `reading-code-rereview` 正在只读复核，收到 GO 前不启动 Obsidian。
+
+## 2026-12-11 13:24 独立复核与修复
+
+- `reading-code-rereview` NO-GO：源链接图空时 `not_present` 仍可直接 PASS。已修复为空图 failed、评估永不放行，并绑定冻结 manifest/run/54文件/43 Markdown/41链接；失败的链接覆盖不再记 executed。
+- 新增/更新离线负例，Windows 25/25 通过；`reading-final-review` 正在只读确认此闭环。未启动 GUI，未写生产 Vault。
+- 全量 Python 回归超时终止；账本+compile 17 pass/2 skip，PDF 套件因解释器 3.10 而非 worker 固定 3.12.14 失败，不宣称全量通过。
+
+## 2026-12-11 14:01 真实运行失败与恢复
+
+- `reading-final-review` 仅对修复后的代码和离线测试给 GO，报告 `doc/validation/assets/B19-T03-obsidian-harness-final-review-20261211.md`；不是 GUI 通过。
+- 已实际启动隔离 Obsidian 1.6.7（root PID 21256，动态 CDP 55889），写入新目录 `D:/NoetomeBuilds/b19-t03-reading-20261211-1250`，有 metadata-cache 46 条、索引顶部/滚动截图。运行随后报 `Error: EBUSY: resource busy or locked, read`，未生成 result.json；取消 job `pwsh-7098b6d378574276` 后已确认 Obsidian 进程 0、55889 listener 0。旧目录保留不改。
+- `runtime-failure-hardening` 正补齐异常时 result/failure 证据、清理 deadline 和运行时文件读取边界。真实链接截图未遍历，1.15.1 尚未启动；整体 B19-T03 仍不可 complete。
+
+## 2026-12-11 15:28 异常证据修复已落盘
+
+- `runtime-failure-hardening` 出现多次 HTTP 503 后返回完成；主代理核对 runner `7a89dc8f6b7ceec517768155d859fce1655cc4e7226ac80922f197bb43f15835`、test `d50663b8de2300168dd9a4e575a2e07063eed8d7c44762f48906b55f462c6614`。
+- Windows 主代理复跑 `node --check` 两文件通过、`node:test` 31/31；新增运行时 `.obsidian` 读取失败记录、清理超时、顶层失败落盘等负例。未启动第二次 GUI。
+- `runtime-failure-review` 正独立检查最终清理与证据；收到 GO 前不重复真实运行。旧失败目录保持冻结。
+
+## 2026-12-11 16:15 第三次真实结果与诊断
+
+- `runtime-helper-review` 代码 GO；新目录 `D:/NoetomeBuilds/b19-t03-reading-20261211-1603` 两版 runtimeVersionMatch true、正文预览和 41 internalLinks/listItems 可见，但 layoutReady false、getCache 产生46条空链接伪记录、41链接未遍历，Stop 后 root+3 descendants/CDP 残留，均失败。job `pwsh-fdd8cfda98a14cb9` 取消后已核实 Obsidian=0、53968/60889=0。旧目录不改。
+- 只读 `gui-behavior-diagnosis` 定位：须 getFileCache(TFile)，先等待 workspace.layoutReady；左右选择器应匹配 mod-left/right-split；/Date(ms)/ 统一 UTC，Stop code0 不等于消失，必须 root/children CIM 复查为零+CDP关闭。`gui-behavior-repair` 正在实现；禁止放弃真实链接/截图要求。
+
+## 2026-12-11 19:57 双版真实阅读闭环
+
+- 最终真实 EvidenceRoot：`D:/NoetomeBuilds/b19-t03-reading-20261211-1945`，只在新隔离目录与测试 Vault 副本运行；旧失败证据目录与原始 run/导出均未修改。
+- 固定 runner `scripts/acceptance/b19_t03_obsidian_reading.mjs` SHA256 `6dcf04b509d0acedd7918a600a5e58b6ef12844aa2e5abe3b21a0c06fc616a0a`；测试 `66f5fe7eeab63fd47d210e2ba41adeaeae76c8697c8d2bb22636215c84798499`。主代理 Windows 56/56，WSL 50 pass / 6 Windows-only skip；CDP 无监听专项审查 GO，见 `doc/validation/assets/B19-T03-obsidian-cdp-notfound-review-20261211.md`。
+- 两版真实运行均 pass：43 个 manifest 文件缓存、41 个唯一内部链接目标全部打开并正文渲染，41 张逐链接截图加索引顶部/滚动各 43 张；unresolved/anchorMissing/openFailure、console/page/request errors 均为 0。
+- 两版源 Vault 与隔离副本前后 hash 不变、运行版本与布局通过；每版 root + 3 verified descendants 定向停止，remaining=0，动态 CDP 关闭。当前独立进程查询无 Obsidian.exe。
+- `final-fingerprint.json` 的规范化 summary SHA256 为 `cf41ff646642e8639fd1ad2e7478612c260af11a9eb24bd22085cadb1482db53`，文件自身 SHA256 为 `82adce2b7e241f1643a0bf3be03bc508ecd4371aa08f54eded8d91ba5688dd29`；独立 `real-reading-evidence-review` GO，348 项证据逐文件 bytes/SHA 无差异，报告见 `doc/validation/assets/B19-T03-obsidian-real-reading-review-20261211.md`。
+- 本次不代表逐张 86 图语义审查、科学知识质量、PDF/模型抽取正确率或全部产品验收；这些边界仍保留。
+
+## 2026-12-11 20:03 同源安装生命周期独立证据 NO-GO
+
+- `install-evidence-review` 只读核验：`53352a9adc80e8b4d07b483e95b0e4cac7dc0fa0` 构建 manifest、安装器和 `desktop-install.json` 的真实 source commit / installer exit 0 一致；当前 desktop `3e9c028c2edacdfe06e3ddb1064f3f5977cf6f7d0d02c28f6c4b13097605506f`、cli `5ce6d656bf5dc230b0ae485d71a946275d659f658320cdc112b555c6cc3faf5d`、uninstaller `116781c353f11c50c2fa0bb97f36bb079381b584df9daa8fc1a77c743bc25180` 与安装收据一致。
+- P1 证据缺口：`D:/Noetome/.artifacts/b19-t03/53352a9-install` 只有安装收据与运行日志，没有干净卸载前后指纹、zero-residue、post-verify、同源重装或三 hash 前后一致收据。`D:/NoetomeBuilds` 与 artifacts 现有 `zero-residue/post-verify` 属于 `install-lifecycle-diesw-9760b3a`，不是本提交。
+- `doc/execution/B19-T03_INDEXED_CLOSURE_20261210_NIGHT.md:34-38` 原本明确生命周期未验收；`doc/execution/B19-T03_HANDOFF_20261210_NIGHT.md` 的“完成”说法已按证据更正，不能再自动重复本条。完整安装生命周期保持未验收，B19-T03 不 complete。
+- 会话历史检索当前不可用，无法从该渠道发现另一份收据；文件路径穷举只找到上述缺口。报告：`doc/validation/assets/B19-T03-install-lifecycle-evidence-review-20261211.md`。不冒用旧 9760b3a 收据，也不把这一证据审查误记为生命周期通过。
 
 ## 当前禁止
 
