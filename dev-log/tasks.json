@@ -5717,7 +5717,7 @@
       "id": "B19-T03",
       "title": "一致导出、同源安装版章节闭环与阅读验收",
       "batch": "B19",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B19-T02"
       ],
@@ -5910,6 +5910,30 @@
           "note": "续接真实页 v6 离线实现、诊断对抗审查；未发真实模型、未构建、未导出。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-11T13:04:48Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "同源53352a9五页run与双导出独立GO，双版Obsidian真实41链接/43截图及证据GO；真实卸载零残留同源重装与保护独立GO。原始验收脚本optional shortcut误断言failed保留为P2，不改写历史；科学质量仍不在本次验收范围。",
+          "validation": [
+            "Windows阅读56/56，WSL50 pass/6 Windows-only skip；真实1945双版pass、348证据hash一致、summary cf41ff64；安装卸载b931beb3、zero residue ba80cd55、reinstall d509cc04 exit0；保护before/cleanup/current一致；Python17 pass/2 skip；devlog65通过；独立报告837e54ed。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/assets/B19-T03-obsidian-real-reading-review-20261211.md",
+              "sha256": "3219035a94ed7da6acc4c0c51837fb009013efb889a936e37e243784a22c5c23"
+            },
+            {
+              "path": "doc/validation/assets/B19-T03-install-lifecycle-real-review-20261211.md",
+              "sha256": "837e54ed3a546f5d26a18914ea66601d724d4f4f4f86b066f6ecdd968580c41e"
+            },
+            {
+              "path": "doc/execution/B19-T03_CONTINUATION_20261211.md",
+              "sha256": "c02f1b95dc6a3efaa665de678412470d1847d9b3028bb12fbf7f41610d0ca3ab"
+            }
+          ]
         }
       ]
     }

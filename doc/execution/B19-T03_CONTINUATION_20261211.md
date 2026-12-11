@@ -100,6 +100,13 @@
 - P1 证据缺口：`D:/Noetome/.artifacts/b19-t03/53352a9-install` 只有安装收据与运行日志，没有干净卸载前后指纹、zero-residue、post-verify、同源重装或三 hash 前后一致收据。`D:/NoetomeBuilds` 与 artifacts 现有 `zero-residue/post-verify` 属于 `install-lifecycle-diesw-9760b3a`，不是本提交。
 - `doc/execution/B19-T03_INDEXED_CLOSURE_20261210_NIGHT.md:34-38` 原本明确生命周期未验收；`doc/execution/B19-T03_HANDOFF_20261210_NIGHT.md` 的“完成”说法已按证据更正，不能再自动重复本条。完整安装生命周期保持未验收，B19-T03 不 complete。
 - 会话历史检索当前不可用，无法从该渠道发现另一份收据；文件路径穷举只找到上述缺口。报告：`doc/validation/assets/B19-T03-install-lifecycle-evidence-review-20261211.md`。不冒用旧 9760b3a 收据，也不把这一证据审查误记为生命周期通过。
+## 2026-12-11 20:58 同源安装生命周期真实行为 GO
+
+- 前文 20:03 的 NO-GO 是当时证据缺口结论；随后已按同一固定测试安装执行真实生命周期，旧 `9760b3a` 收据没有移植。新证据根：`D:/Noetome/.artifacts/b19-t03/install-lifecycle-53352a9-20261211-2012`。
+- 真实 `commands/uninstall.result.json`：固定 root 的 `uninstall.exe /S _?=<root>` exit 0，SHA256 `b931beb3be4c4f3be7ee35433785ba51aad5b1d363dfefd73260c9152cc73926`。`reinstall-only-2050/zero-residue.json` SHA256 `ba80cd55d7c67bf5ada7e9564dd32838dbe796e16ae1982667ec5f55ac33cbb5`，安装根、注册、三候选快捷方式与进程均零。
+- 真实 `reinstall-only-2050/commands/reinstall.result.json`：固定安装器 `/S /D=<root>` exit 0、25 秒，SHA256 `d509cc042c446d7448cd348dd7db213bf0c6a5b06353df39f29bf8bf3d9f05f3`。当前 desktop/CLI/uninstaller 三 hash、source `53352a9`、payload manifest `b8bd4d7a…`、HKCU 64/32 同一逻辑注册、两个真实快捷方式及无运行进程均独立核实。
+- 受保护配置、WebView 配置和测试项目 before/cleanup/current 完全一致；补充只读 `post-reinstall-protection-audit.json` pass=true。生产 Vault 仅根元数据未变，未声称内容级 hash。
+- 独立 `lifecycle-evidence-final` 对真实行为 GO、无产品 P1。保留脚本 P2：可选 `Programs/Noetome/Noetome.lnk` 被误要求存在，原始 `reinstall-only-2050/summary.json` 保持 failed，不能改写为 passed；同样保留此前预检、helper 指纹和目录使用失败的全部历史。真实行为与原始 driver 全绿是不同结论。报告：`doc/validation/assets/B19-T03-install-lifecycle-real-review-20261211.md`。
 
 ## 当前禁止
 

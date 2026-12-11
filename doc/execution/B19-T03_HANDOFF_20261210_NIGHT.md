@@ -10,13 +10,13 @@
 - 修复提交 `53352a9`：暂停不再掐断在途请求（D1 `check_transport_cancel`）+ 超长锚点 atom 级隔离（D2 `compact_evidence.rs expand_indexed`）
 - 真实五页 run `aeedb009-610b-41fc-b73c-7fbf6e133965` 达到 **5/5 confirmed**、failed 0、attempts 6、strategy 6
 - 同一 run 两次导出逐文件 SHA 完全一致（55 文件，43 个 md）；收据 `bf62cd3d…` 53 条指纹 0 不符
-- Windows 同源安装收据与当前 desktop `3e9c028c…`、cli `5ce6d656…`、uninstaller `116781c3…` 一致；**2026-12-11 独立复核未发现干净卸载、零残留、同源重装收据，不能宣称完整生命周期通过**，详见 `B19-T03_CONTINUATION_20261211.md` 与安装证据审查。
+- Windows 同源干净卸载 / 零残留 / 重装已于 2026-12-11 实际执行并独立行为 GO；desktop `3e9c028c…`、cli `5ce6d656…`、uninstaller `116781c3…` 一致。原始 driver 仍有可选快捷方式误断言 failed，保留不改写，详见 `B19-T03_CONTINUATION_20261211.md`。
 
 **未完成**：
-- Windows 同源干净卸载 / 零残留 / 重装：独立审查确认缺少本提交收据，见 2026-12-11 续接清单。
+- 本历史交接的未完成项已在 2026-12-11 续接清单逐项关闭；scientific quality 仍不属于本次验收范围。
 - Obsidian 双版阅读已于 2026-12-11 在隔离测试 Vault 完成并独立 GO，证据见 `B19-T03_CONTINUATION_20261211.md`；本历史段不再代表现状。
-- 独立证据审查（对 run `aeedb009` 与导出收据的对抗性复核）
-- 诊断报告 3 条 P1 正文修订
+- 独立证据审查（对 run `aeedb009` 与导出收据的对抗性复核）：已于 2026-12-11 独立 GO，历史待办已关闭。
+- 诊断报告 3 条 P1 正文修订：已于 2026-12-11 修订并独立 GO，历史待办已关闭。
 
 ## 关键路径与文件
 
