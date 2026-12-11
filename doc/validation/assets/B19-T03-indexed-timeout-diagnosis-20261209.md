@@ -82,8 +82,6 @@
 - 原始 `request-body.json` 可复现两类字节表示：`json.dumps(text, ensure_ascii=False)` 的长度为 34/35/36/37/38 页分别 2261/2309/3610/2718/3107，5/5 均不直接出现在 raw；双层 `json.dumps(json.dumps(text, ensure_ascii=False), ensure_ascii=False)` 剥离最外层引号后，长度分别 2324/2346/3695/2821/3195，5/5 均在 raw 完整命中。保留最外层引号时长度为 2326/2348/3697/2823/3197，因边界不匹配而不命中。
 - 同样可复现的是完整内层请求字符串的外层表示：`json.dumps(inner, ensure_ascii=False).encode()` 在 5/5 raw 完整命中，长度分别 6805/6807/8181/7302/7676；外层改用 `ensure_ascii=True` 后仅 35 页命中，34/36/37/38 页因非 ASCII 转义而失败。这里 inner 是 `outer["messages"][1]["content"]` 的字符串，不是解析后的对象。
 - 更强且不依赖字节搜索的证据是：解析 `inner` 后，5/5 的 `sha256(text.encode())` 与清单 `unit_text_sha256` 一致，且 5/5 满足 `page.text[excerpt_start_byte:excerpt_end_byte] == text`。因此 `unit_text_in_request:false` 仍是离线清单字面子串口径的假阴性，不能据此说正文未发出。字节比较须按 JSON 字符串实际书写形式剥离最外层引号，不能把未剥离形式的不命中误作正文缺失。
-- 先做**不发模型**的配置单测：允许值、上限/下限、非法值、重开持久配置不变、live/local 都验证；若产品决定放宽 60s，必须同时审视 `provider.rs:124,126`、`extraction_api_config.rs:378-379` 和桌面固定值，并保留预算和未知状态。不能仅改 driver 或测试环境变量。
-- 真实 v6 的时延、finish/usage、编号合规率、召回/准确保留为后续新固定源、新 run 的验收项。只有 running 且至少 2 confirmed 才允许暂停；恢复、同快照导出和安装/阅读验收仍按 `B19-T03_EXECUTION_20261209_DIESW.md:18-25` 的依赖执行。
 
 ## 2. 真实固定页与生产 v6 prepare
 
@@ -99,6 +97,8 @@
 | 37 | `15892012-b9c2-40a6-a1d9-cc525d1e5737` | `82d006863b59043bf2cd7ecd931c209af3c2889cb457630117990e0e0bfe079f` | 2615 | 102 / 80 |
 | 38 | `d3319ee5-a345-44fa-87ac-2325b7d25651` | `fd5f25ed6319123b08f6ae2e8584741d6904546a24a6e15ad4b948741b0f5f27` | 3019 | 87 / 92 |
 
+`page_sha256` 是页身份摘要，不等于 `sha256(page.text UTF-8)`，两者不可互换。例如页 34 的 `page_sha256` 为 `e087d2b7…`，其正文 UTF-8 SHA256 为 `548e53fa…`；后者对应固定单元的 `excerpt_sha256`。
+
 实际检查结果：五页 `source_id/page_number` 均与上述固定身份一致；`page_sha256` 与 unit 固定摘要一致；正文 SHA 分别与 unit `excerpt_sha256` 一致。每个 region 有唯一 ordinal；非空 text region 以 `\n` 串接后逐字等于 page_json.text；最长 region 小于 `MAX_ANCHOR_BYTES=128`（`indexed_anchors.rs:5`）。这只证明输入及对齐基础，**不是生产 prepare 已运行或模型能遵守编号的证明**。
 
 ### 2.2 `prepare_with_source_page` 的真实生产路径
@@ -107,8 +107,8 @@
 - 原响应接收和提交重验同样调用 `prepare_with_source_page`（`mod.rs:869-904`；`store.rs:1360-1417`）。准备字节变化会拒绝，候选需重新 decode 且与原请求一致，不能只在测试里构造另一套协议。
 - `provider.rs:160-217` 是统一入口：v6 缺固定页直接 `COMPILE_EVIDENCE`；v1–v5 保留原请求字节/binding/strategy/units。固定页锚点构造在 `indexed_anchors.rs:23-99`：核对页号、source_id、单元是固定页原始 UTF-8 切片；按 UTF-8 字符边界和 128 字节上限切分，保留原始空白/符号/LF，跨 region 边界仅保留已有几何提示。
 - `aligned_regions` 先尝试历史 text regions，再尝试原非空 regions；`align_regions` 逐 region 核对 `\n` 和精确原文切片（`indexed_anchors.rs:156-212`）。bbox 只在有限数值、合法面积和页边界内时保留；`bbox_scope` 不冒充精确几何（`indexed_anchors.rs:215-237`）。错误几何降级为无 bbox，**不能修复文字或推断图像含义**。
-- `provider.rs:227-240` 构造 `source_lines:[[编号,逐字文本,(可选 bbox)]]`；`compact_evidence.rs:25-28` 要求只返回 request_id 和 atoms，claim 的 evidence 只给 relation、first、last。`compact_evidence.rs:166-199` 严格反序列化封闭 claim schema，检查请求绑定，并按编号恢复 quote/offset/SHA。编号引用经 `indexed_anchors.rs:105-153` 验证：从 1 开始、含端点、连续相邻、至多 4 锚、384 字节、非空；多锚不能覆盖整单元；不搜索、不重定位、不自动纠正。最终仍运行 `precise_evidence::verify_quotes` 与既有候选校验（`provider.rs:347-376`），不是放宽 quote。
-- v6 沿用句末边界切分，配置 `max_chunk_bytes` 原样传入生产 `chunks`（`production_compile/mod.rs:331-374,575-581`）；本树没有 2000 字节硬上限。桌面该值为 6000，大于五页各自 2198–3525 字节，所以按这些固定页和当前桌面配置，**不能宣称 v6 会每页拆成两个单元或产生十个请求**。若用 `indexed_tests.rs:13-27` 的 2048 synthetic 配置，五页才可能拆成两个单元，实际切点仍由句末/换行规则确定。交接文档的 2000 字节/十请求说法与当前生产实现不符，不能作为预期。应用负责 claim/atom 与局部临时 evidence ID 的机械映射（`compact_evidence.rs:237-298`）；编号只定位证据，不是语义真实性或科学核验结论。
+- `provider.rs:227-240` 构造 `source_lines:[[编号,逐字文本,(可选 bbox)]]`；`compact_evidence.rs:25-28` 是 v6 的 `INDEXED_INSTRUCTION` 提示词，要求只返回 request_id 和 atoms，claim 的 evidence 只给 relation、first、last；它不是 schema 定义位置。真实 `indexed_schema` 在 `:123-133`（required `:126`、properties `:127-131`），严格反序列化 `parse` 在 `:202-209`，请求绑定在 `:222-224`，唯一固定单元与字节边界在 `:225-239`，`expand_indexed` 在 `:166-200` 按编号恢复 quote/offset/SHA。编号引用经 `indexed_anchors.rs:104-154` 验证：从 1 开始、含端点、连续相邻、至多 4 锚、384 字节、非空；多锚不能覆盖整单元；不搜索、不重定位、不自动纠正。最终仍运行 `precise_evidence::verify_quotes` 与既有候选校验（`provider.rs:347-376`），不是放宽 quote。
+- v6 沿用句末边界切分，配置 `max_chunk_bytes` 原样传入生产 `chunks`（函数 `production_compile/mod.rs:308-386`，实际调用 `:575-581`）；本树没有 2000 字节硬上限。桌面该值为 6000，大于五页各自 2198–3525 字节，所以按这些固定页和当前桌面配置，**不能宣称 v6 会每页拆成两个单元或产生十个请求**。若用 `indexed_tests.rs:13-27` 的 2048 synthetic 配置，五页才可能拆成两个单元，实际切点仍由句末/换行规则确定。交接文档的 2000 字节/十请求说法与当前生产实现不符，不能作为预期。`:237-239` 是固定单元边界错误的返回尾部；应用负责 claim/atom 与局部临时 evidence ID 的机械映射主体为 `compact_evidence.rs:240-298`；编号只定位证据，不是语义真实性或科学核验结论。
 
 ## 3. 桌面策略、60s 与重试门
 
@@ -128,7 +128,7 @@
 
 ### P0：v6 失败与超时的隔离回归
 
-- 保留现有 `EXTRACT_TIMEOUT` 语义测试（`extraction_api_transport.rs:388-441`），用本地测试 transport 在 1ms 截止产生无响应与部分响应；断言不进入 claim decode、不写 confirmed、不释放未知预算。不得以 synthetic 结果宣称真实超时已解决。
+- 保留现有 `EXTRACT_TIMEOUT` 语义测试（`extraction_api_transport.rs:388-430`，`timeout_and_cancel_drop_future_and_keep_partial_body`），用本地测试 transport 在 1ms 截止产生无响应与部分响应；断言不进入 claim decode、不写 confirmed、不释放未知预算。不得以 synthetic 结果宣称真实超时已解决。
 - 用本地 test transport 构造合法 HTTP 200 但 quote 改写/缺失的旧式候选，断言 `COMPILE_EVIDENCE`；用编号型合法响应断言恢复切片/SHA 后仍跑严格 gate。把这两种 case 与连续失败、attempt<=2、停止调度、重开不自动重试组合测试，避免“修复引文却绕过超时保护”。
 - 若本轮结论是先在桌面显式选 v6：给 `compile_config` 或受控测试 profile 增加明确 `request_strategy_version=Some(6)` 入口，而不是将缺省 None 静默改名。桌面 live/local、配置序列化、旧缺省/历史 run 保持不变各加测试。`None` 新 run 仍为 v3，显式 Some(6) 才启动 v6。
 
@@ -162,7 +162,7 @@
 
 ## 7. 独立审查后的修订记录（历史范围与后续修订）
 
-本节回映独立对抗审查报告 `doc/validation/assets/B19-T03-indexed-timeout-diagnosis-review-20261209.md`（30,093 B，SHA256 `1f1d21ec6498ebd6a40fb24a774b9af4951e539066824f6ef0157be31fb1ae38`；其审查对象是提交 `71154b9` 的 27,393 B / SHA256 `91f7852fe937a0352ebbca060b49ec1a4f62da3eefc9afe51084618817d88415` 版）。
+本节回映独立对抗审查报告 `doc/validation/assets/B19-T03-indexed-timeout-diagnosis-review-20261209.md`（其审查对象是提交 `71154b9` 的 27,393 B / SHA256 `91f7852fe937a0352ebbca060b49ec1a4f62da3eefc9afe51084618817d88415` 版）。此前记录的审查报告指纹 `30,093 B / 1f1d21ec…` 不代表本报告自身的提交对象；当前可验证的审查报告 Git 对象见本节末尾。
 
 **本版只修正报告正文中的事实表述与源码/JSON 定位，未改动任何原始证据、原始请求/响应指纹或核心诊断结论；恢复此前修订中误省略的原第 2–4 节，并明确原诊断基线与 424aaa1 后续实现的区别；P0-B 的编码口径已修正，并经独立复审再次纠正剥离引号边界；仍待独立复审，不构成真实 live 运行证据，也不构成任何实现或验收通过。**
 
@@ -175,18 +175,20 @@
 | P2-E | 交接文档 `mod.rs:347-365` 也是过期位置 | 已补注真实 `chunks(` 在 `production_compile/mod.rs:308`、调用点 `mod.rs:575-581` | `git show ee34d41` 的 `mod.rs` 配合 `nl -ba` |
 | P2-F | 未说明 `page_sha256` 不等于 `sha256(page.text)` | 已在正文补注两者不可互换（34 页 `e087d2b7…` 对正文 `548e53fa…`） | 五页 `page_sha256` 与正文 SHA 独立重算 |
 | P2-G | 轻微引用偏差（span 差 1 行、测试 `388-441`） | `span` 保持 `indexed_anchors.rs:104-154`（`pub(super) fn span(` 起于 104）；测试范围改为 `388-430`；审查报告自身给出的 `precise_evidence` `42-58` 不准确，未采纳，本报告的 `:71`（`find(quote)`）、`:75`（`unit.text[next..].contains(quote)`）、`:86`（`sha256(excerpt.as_bytes())`）逐行核对成立 | `git show ee34d41` 对应文件配合 `nl -ba` |
-| 补充（主代理复核） | 第 121 行把 `compact_evidence.rs:25-28` 当作 evidence schema 位置 | 现明确 `:25-28` 是 `INDEXED_INSTRUCTION`（v6 提示词正文），不是 schema；真实 `indexed_schema` 在 `:123-133`（required `:126`、properties `:127-131`），基础 `schema()` 在 `:67-121`（基础 evidence `:86-98`），`expand_indexed` 在 `:166-200`（编号切片 `:166-187`、恢复 `:187-197`），严格反序列化 `parse` 在 `:202-209`，绑定与单元边界在 `:222-239`，应用映射在 `:237-298` | `git show ee34d41` 的 `compact_evidence.rs` 配合 `nl -ba` |
+| 补充（主代理复核） | 第 121 行把 `compact_evidence.rs:25-28` 当作 evidence schema 位置 | 现明确 `:25-28` 是 `INDEXED_INSTRUCTION`（v6 提示词正文），不是 schema；真实 `indexed_schema` 在 `:123-133`（required `:126`、properties `:127-131`），基础 `schema()` 在 `:67-121`（基础 evidence `:86-98`），`expand_indexed` 在 `:166-200`（编号切片 `:166-187`、恢复 `:187-197`），严格反序列化 `parse` 在 `:202-209`，绑定与单元边界在 `:222-239`，应用映射主体在 `:240-298` | `git show ee34d41` 的 `compact_evidence.rs` 配合 `nl -ba` |
 
 修订时对主代理给出的 `compact_evidence.rs` 定位全部用 `git show ee34d41:crates/noetome-cli/src/production_compile/compact_evidence.rs | nl -ba` 复核，正文采用复核值：
 
-- 基础 schema `:65-94` → 第 65 行为空行，`schema()` 实际起于 67、收于 121，正文写 `:67-121`（基础 evidence 为 `relation`/`quote` 的 `:86-98`）。
-- indexed schema `:123-132` → `indexed_schema()` 起于 123、`:132` 返回 `value`、`:133` 为收尾花括号，正文写 `:123-133`；required `:126`、properties `:127-131` 与主代理一致。
-- `expand_indexed` `:166-187` → 函数体实际为 `:166-200`，其中编号切片 `:166-187`（`:180` 调 `indexed_anchors::span`）、恢复块 `:187-197`、`:198-200` 收尾；正文写 `:166-200` 并保留子区间。
-- 绑定/恢复 `:192-208` → 严格反序列化 `parse` 实际在 `:202-209`，`request_id` 绑定 `:222-224`，唯一固定单元与字节边界 `:225-239`；正文按实际值书写。
-- 应用映射 `:237-298` → `:237-239` 是固定单元边界错误的返回尾部，映射主体为 `:240-298`（`ApiCandidates` 初始化 `:248-255`、循环 `:256-297`、`:298` 返回）；正文保留 `:237-298` 外包并标注实际子区间。
+- 基础 schema `:65-94` → 第 65 行为空行，`schema()` 实际起于 67、收于 121，基础 evidence 的 `relation`/`quote` 为 `:86-98`。
+- indexed schema `:123-132` → `indexed_schema()` 起于 123、`:132` 返回 `value`、`:133` 为收尾花括号；required 在 `:126`、properties 在 `:127-131`。
+- `expand_indexed` 为 `:166-200`，其中编号切片为 `:166-187`（`:180` 调 `indexed_anchors::span`）、恢复块为 `:187-197`、`:198-200` 收尾。
+- 严格反序列化 `parse` 实际在 `:202-209`；`request_id` 绑定在 `:222-224`，唯一固定单元与字节边界在 `:225-239`，二者合写为 `:222-239`。
+- 应用映射 `:237-298` → `:240-298`（`ApiCandidates` 初始化 `:248-255`、循环 `:256-297`、`:298` 返回）。
 
-以上差异只影响行号定位，不改变核心结论或原始证据。P0-B 的编码边界已由独立复审确认：双层 text 剥离最外层引号后 5/5 命中；此前主代理的否定性表述已删除。
+以上差异只影响行号定位，不改变核心结论或原始证据。P0-B 的编码边界已由独立复审确认：双层 text 剥离最外层引号后 5/5 命中；此前主代理的否定性表述已删除。P2-F 的页身份摘要/正文 SHA 区分已在 §2.1 表格后补注：34 页 `page_sha256 = e087d2b7…`，而 `sha256(page.text UTF-8) = 548e53fa…`。原报告所指的 `chunks(` 基础切片函数为 `crates/noetome-cli/src/production_compile/mod.rs:308-386`，固定页实际调用点为 `:575-581`。
 
-复审报告为 doc/validation/assets/B19-T03-indexed-timeout-diagnosis-rereview-20261209.md（30,909 B，SHA256 831105c77397a90627ff4097a2a2393f6448f7576230852f1ee50877ee191561），对 24,027 B / dc415252… 修订版给出 GO，同时要求修正双层 text 剥离最外层引号的表述。本版已完成该修正；复审的 P2-R3/R4 历史 HEAD 与配置门定位也已补正。
+独立审查报告 `doc/validation/assets/B19-T03-indexed-timeout-diagnosis-review-20261209.md` 的 Git 提交对象（`b2c18ff`）为 30,092 B / SHA256 `09dcaf355bbb184ec5ea3c8cf19960df595466c1b3a04df0dd68e6f68ef551ec`。对象自身已有结尾 LF。该对象再追加一个 LF 后为 30,093 B / `1f1d21ec6498ebd6a40fb24a774b9af4951e539066824f6ef0157be31fb1ae38`，对应此前记录口径；两者是不同字节序列，报告未把 +LF 指纹冒认为提交对象自身的指纹。
+
+复审报告 `doc/validation/assets/B19-T03-indexed-timeout-diagnosis-rereview-20261209.md` 的 Git 提交对象（`424aaa1`）为 30,908 B / SHA256 `0b0054ad8be5b277091adbaa29f62028f57a705a78692bf6b6f08d0494f35143`；该对象再追加一个 LF 后为 30,909 B / `831105c77397a90627ff4097a2a2393f6448f7576230852f1ee50877ee191561`，对应此前记录口径。该复审对其所述 24,027 B / `dc415252…` 修订版给出 GO；该诊断对象不在本仓库 Git 历史中，不将其冒认为本次提交的诊断版本。双层 text 剥离最外层引号的表述修正、P2-R3/R4 的历史 HEAD 与配置门定位补正，均不改变本报告的真实失败分类与严格校验边界。
 
 修订后本报告的字节数与 SHA256 由主代理验收时重新计算，本节不预先声称任何哈希。原始请求/响应指纹、核心结论与未核实边界保持不变；P0-B 的编码边界已修正；60s / 6000 / 8192 配置门、严格逐字 quote 校验与旧 run 保护均未放宽。
