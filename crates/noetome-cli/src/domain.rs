@@ -103,34 +103,84 @@ pub fn nonempty(value: &str) -> bool {
     !value.trim().is_empty() && !value.contains('\0')
 }
 
-/// plain-text-v1 forbids hidden content and undeclared links or images.
-/// Single brackets and mathematical comparisons remain ordinary text.
-fn chemical_group(group: &str) -> bool {
-    !group.is_empty()
-        && group.len() <= 12
-        && group.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        && group
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '−' | '·'))
-        && group
-            .chars()
-            .any(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '−'))
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEGACY_PLAIN_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn concentration_bracket(value: &str, close: usize) -> bool {
-    let Some(open) = value[..close].rfind('[') else {
+/// Flat formulas only: 1–8 real element symbols, optional counts 1–99 (ASCII
+/// or subscript), and one optional terminal charge. No valence inference.
+/// A lone neutral symbol with or without a number is too close to a label.
+fn formula_charge(formula: &str) -> Option<bool> {
+    const ELEMENTS: [&str; 118] = [
+        "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S",
+        "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga",
+        "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd",
+        "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm",
+        "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os",
+        "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa",
+        "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg",
+        "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+    ];
+    let unsigned = formula.strip_suffix(['+', '-', '−', '⁺', '⁻']);
+    let mut body = match unsigned {
+        Some(base) => base
+            .strip_suffix(['¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'])
+            .unwrap_or(base),
+        None => formula,
+    };
+    let mut terms = 0;
+    while !body.is_empty() {
+        let width = 1 + usize::from(body.as_bytes().get(1).is_some_and(u8::is_ascii_lowercase));
+        let (symbol, tail) = body.split_at_checked(width)?;
+        if terms == 8 || !ELEMENTS.contains(&symbol) {
+            return None;
+        }
+        terms += 1;
+        body = match tail.chars().next() {
+            Some('0' | '₀') => return None,
+            Some('1'..='9') => tail.trim_start_matches(|digit: char| digit.is_ascii_digit()),
+            Some('₁'..='₉') => tail.trim_start_matches(|digit| matches!(digit, '₀'..='₉')),
+            _ => tail,
+        };
+        if tail[..tail.len() - body.len()].chars().count() > 2 {
+            return None;
+        }
+    }
+    (terms > 0 && (unsigned.is_some() || terms > 1)).then_some(unsigned.is_some())
+}
+
+/// Only two adjacent, non-nested groups of at most 32 UTF-8 bytes each.
+/// At least one must carry a charge; never extend the exception to a chain.
+fn concentration_bracket(value: &str, open: usize, close: usize) -> bool {
+    #[cfg(test)]
+    if LEGACY_PLAIN_TEXT.get() {
+        return false;
+    }
+    const MAX_BYTES: usize = 32;
+    let left = &value[open + 1..close];
+    if left.len() > MAX_BYTES || value[..open].ends_with(['\\', ']']) {
+        return false;
+    }
+    let Some(right) = value[close + 1..].strip_prefix('[') else {
         return false;
     };
-    let Some(right_end) = value[close + 1..]
-        .strip_prefix('[')
-        .and_then(|rest| rest.find(']'))
+    let Some(end) = right
+        .bytes()
+        .take(MAX_BYTES + 1)
+        .position(|byte| byte == b']')
     else {
         return false;
     };
-    chemical_group(&value[open + 1..close])
-        && chemical_group(&value[close + 2..close + 2 + right_end])
+    !right[end + 1..].starts_with(['[', ']'])
+        && matches!(
+            (formula_charge(left), formula_charge(&right[..end])),
+            (Some(true), Some(_)) | (Some(_), Some(true))
+        )
 }
 
+/// plain-text-v1 forbids hidden content and undeclared links or images.
+/// Single brackets and mathematical comparisons remain ordinary text.
 pub fn plain_text(value: &str) -> bool {
     if value
         .chars()
@@ -144,19 +194,25 @@ pub fn plain_text(value: &str) -> bool {
     {
         return false;
     }
-    // Adjacent concentration brackets such as [H+][OH-] are ordinary
-    // biochemistry notation, not a Markdown reference link. A bracket pair is
-    // only exempted when the preceding group looks like a chemical species
-    // (letters/digits with a charge sign, starts with an element capital, contains a digit or charge).
-    // Inline links ("]("), reference definitions ("]:") and prose labels such
-    // as [幽灵][target] stay rejected.
-    if value.match_indices(']').any(|(offset, _)| {
+    let mut depth = 0_usize;
+    let mut open = 0;
+    for (offset, bracket) in value.match_indices(['[', ']']) {
+        if bracket == "[" {
+            if depth == 0 {
+                open = offset;
+            }
+            depth += 1;
+            continue;
+        }
         let rest = value[offset + 1..].trim_start();
-        rest.starts_with('(')
+        if rest.starts_with('(')
             || rest.starts_with(':')
-            || (rest.starts_with('[') && !concentration_bracket(value, offset))
-    }) {
-        return false;
+            || (rest.starts_with('[')
+                && (depth != 1 || !concentration_bracket(value, open, offset)))
+        {
+            return false;
+        }
+        depth = depth.saturating_sub(1);
     }
     !value.match_indices('<').any(|(offset, _)| {
         value[offset + 1..]
@@ -326,6 +382,9 @@ mod tests {
     #[test]
     fn plain_text_allows_adjacent_concentration_brackets() {
         assert!(plain_text("K = [H+][OH-]/[H2O]。"));
+        assert!(plain_text("[H+][OH−]/[H2O]"));
+        assert!(plain_text("[Na+][Cl−]"));
+        assert!(plain_text("[Na+][Cl-]"));
         assert!(plain_text("[H+] 与 [OH-] 同时存在"));
         assert!(plain_text("[H+] = [OH−] 时呈中性。"));
         assert!(plain_text("[H+][H2O]"));
@@ -333,6 +392,18 @@ mod tests {
         assert!(!plain_text("[label][target]"));
         assert!(!plain_text("[A][B]"));
         assert!(!plain_text("[A1][B]"));
+        assert!(!plain_text("[A1][B2]"));
+        assert!(!plain_text("[Label1][Target2]"));
+        assert!(!plain_text("[H+] [x]"));
+        assert!(!plain_text("[H+] [OH-]"));
+        assert!(!plain_text("[H+]\n[OH-]"));
+        assert!(!plain_text("[H+][OH−]: URL"));
+        assert!(!plain_text("[H+][OH−](URL)"));
+        assert!(!plain_text("[A1][H+][OH−]"));
+        assert!(!plain_text("[H+][OH−][B2]"));
+        assert!(!plain_text("[H+][OH−] [H+][OH−]"));
+        assert!(!plain_text("![Na+][Cl−]"));
+        assert!(!plain_text("[[H+][OH−]]"));
         assert!(!plain_text("[H+][x]"));
         assert!(!plain_text("[H+][target]"));
         assert!(!plain_text("[H+][OH−][x]"));
@@ -341,6 +412,51 @@ mod tests {
         assert!(!plain_text("[label](https://example.com)"));
         assert!(!plain_text("[label]: https://example.com"));
         assert!(!plain_text("![alt](image.png)"));
+    }
+
+    #[test]
+    fn concentration_pairs_accept_other_ions_and_mixed_notation() {
+        for text in [
+            "[K+][Cl-]",
+            "[Ca2+][Cl−]",
+            "浓度积 [Mg²⁺][SO₄²⁻]，以及 [NH₄⁺][NO3−]。",
+            "[H₂O][Fe3+]",
+            "[HCO₃−][C6H12O6]",
+        ] {
+            assert!(plain_text(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn concentration_pairs_reject_labels_invalid_formulas_and_markdown() {
+        for text in [
+            "[NaCl][H₂O]",
+            "[Ref2][K+]",
+            "[K+][B2]",
+            "[Xx2+][Cl−]",
+            "[Ca2+][Zz₃−]",
+            "[К+][Cl-]",
+            "[K+][Cl−−]",
+            "[Ca+2][Cl−]",
+            "[K+][−]",
+            "[K+][O₀H−]",
+            "[H02+][Cl-]",
+            "[C2₃+][Cl-]",
+            "[H100+][Cl-]",
+            "[K+][CHCHCHCHC−]",
+            "[K+][Na₁₂Na₁₂Na₁₂Na₁₂−]",
+            "[K+]\u{a0}[Cl−]",
+            "[K+][Cl\u{200b}−]",
+            "[K+][Cl-][Ca2+]",
+            "[注 [K+][Cl-] 释]",
+            r"\[K+][Cl-]",
+            "[K+][Cl-] (url)",
+            "[K+][Cl-]\n: url",
+            "[K+][Cl-] 与 [说明][链接]",
+            "![Mg²⁺][SO₄²⁻]",
+        ] {
+            assert!(!plain_text(text), "{text}");
+        }
     }
 
     #[test]
