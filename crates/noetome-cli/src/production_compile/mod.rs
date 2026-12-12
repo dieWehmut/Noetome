@@ -16,6 +16,8 @@ mod precise_tests;
 mod preflight_tests;
 mod provider;
 #[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
 mod scope_tests;
 mod sentence_segments;
 #[cfg(test)]
