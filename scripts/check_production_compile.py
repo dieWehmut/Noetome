@@ -28,7 +28,15 @@ FAKE_MODEL = "noetome-test-production-compile"
 USAGE = 150
 OUTPUT_TOKENS = 256
 CHUNK_BYTES = 256
-SCENARIOS = ("success", "two_runs", "pause", "kill", "near_limit", "empty", "malformed", "auth", "timeout", "cancel")
+SERVICE_ERRORS = {
+    "auth_200": {"type": "authentication_error"},
+    "auth_failure_200": {"type": "authentication_failure", "code": "invalid_token"},
+    "invalid_token_200": {"code": "invalid_token"},
+    "forbidden_200": {"code": "permission_denied"},
+    "permission_code_200": {"code": 403},
+}
+FAULTS = ("empty", "malformed", "auth", "timeout", "forbidden", "five_empty", "reset_streak", *SERVICE_ERRORS)
+SCENARIOS = ("success", "two_runs", "pause", "pause_drain", "kill", "near_limit", "cancel", "repeat_failure", *FAULTS)
 
 
 def sha(data: bytes) -> str:
@@ -87,9 +95,20 @@ def fake_candidates(body: dict, empty=False) -> dict:
     return candidates
 
 
-def chat_response(body: dict, empty=False, malformed=False) -> bytes:
-    content = "{ this is not JSON" if malformed else json.dumps(fake_candidates(body, empty), ensure_ascii=False)
+def chat_response(body: dict, empty=False, malformed=False, error_words=False) -> bytes:
+    candidates = fake_candidates(body, empty)
+    if error_words:
+        candidates["atoms"][0]["atom"]["content"] = 'Authored text: {"error":{"type":"authentication_error","code":403}}'
+    content = "{ this is not JSON" if malformed else json.dumps(candidates, ensure_ascii=False)
     return json.dumps({"id": "chatcmpl-explicit-fake", "object": "chat.completion", "model": FAKE_MODEL, "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}], "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": USAGE}}, ensure_ascii=False).encode("utf8")
+
+
+def injected_mode(mode, ordinal, fault_at):
+    if mode == "five_empty":
+        return "empty" if 2 <= ordinal <= 6 else "good"
+    if mode == "reset_streak":
+        return "empty" if ordinal <= 4 or 6 <= ordinal <= 10 else "good"
+    return mode if ordinal == fault_at else "good"
 
 
 class FakeChat:
@@ -124,13 +143,16 @@ class FakeChat:
                     (owner.output / f"request-{ordinal:04d}.bin").write_bytes(raw)
                     save(owner.output / f"request-{ordinal:04d}.json", record)
                     owner.condition.notify_all()
-                mode = owner.mode if ordinal == owner.fault_at else "good"
+                mode = injected_mode(owner.mode, ordinal, owner.fault_at)
                 if mode == "delay":
                     owner.release.wait(30)
-                if mode == "auth":
-                    status, response = 401, b'{"error":{"type":"authentication_error","message":"explicit fake refusal"}}'
+                if mode in ("auth", "forbidden"):
+                    status = 401 if mode == "auth" else 403
+                    response = b'{"error":{"type":"authentication_error","message":"explicit fake refusal"}}'
+                elif mode in SERVICE_ERRORS:
+                    status, response = 200, json_bytes({"error": SERVICE_ERRORS[mode]})
                 else:
-                    status, response = 200, chat_response(body, empty=mode == "empty", malformed=mode == "malformed")
+                    status, response = 200, chat_response(body, empty=mode == "empty", malformed=mode == "malformed", error_words=mode == "error_words")
                 (owner.output / f"response-{ordinal:04d}.bin").write_bytes(response)
                 try:
                     self.send_response(status)
@@ -185,14 +207,12 @@ class Blackbox:
         self.output = output.absolute()
         output.mkdir(parents=True, exist_ok=False)
         self.temp = Path(tempfile.mkdtemp(prefix="noetome-production-compile-blackbox-"))
-        self.env = os.environ.copy()
-        for name in ("NOETOME_TANGMAO_API_KEY", "NOETOME_DIESW_API_KEY", "NOETOME_API_KEY", "NOETOME_OCR_PROFILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-            self.env.pop(name, None)
+        self.env = {name: os.environ[name] for name in ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LOCALAPPDATA", "LANG") if name in os.environ}
         self.env.update({FAKE_ENV: FAKE_KEY, "NOETOME_PDF_PYTHON": str(self.pdf_python), "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
         self.checks, self.results = [], []
         self.command_number = 0
         self.first_reservation = None
-        save(output / "inputs.json", {"scope": "Explicit fake model, authored PDF, temporary artificial external ledger; zero external HTTP", "started_at_utc": self.started_at, "binary": str(self.binary), "binary_sha256": self.binary_sha, "harness_sha256": sha(Path(__file__).read_bytes()), "pdf_python": str(self.pdf_python), "temporary_root": str(self.temp), "scenarios": list(SCENARIOS), "authored_pdf_sha256": {"success_and_near_limit": sha(authored_pdf(4, 10)), "other_scenarios": sha(authored_pdf(2, 8))}, "previous_evidence": self.previous_evidence})
+        save(output / "inputs.json", {"scope": "Explicit fake model, authored PDF, temporary artificial external ledger; zero external HTTP", "started_at_utc": self.started_at, "binary": str(self.binary), "binary_sha256": self.binary_sha, "harness_sha256": sha(Path(__file__).read_bytes()), "pdf_python": str(self.pdf_python), "temporary_root": str(self.temp), "scenarios": list(SCENARIOS), "authored_pdf_sha256": {"success_near_limit_five_empty_reset_streak": sha(authored_pdf(4, 10)), "other_scenarios": sha(authored_pdf(2, 8))}, "previous_evidence": self.previous_evidence})
 
     def check(self, name, condition, details=None):
         self.checks.append({"name": name, "passed": bool(condition), "details": details})
@@ -243,6 +263,7 @@ class Blackbox:
         source_id = imported["source_id"]
         parsed = self.call("corpus", "process", project, source_id)
         self.check(name + ".real_pdf_page_count", parsed["page_count"] == pages + 1, parsed)
+        self.check(name + ".parsed_blank_not_ocr", parsed["blank_pages"] == 1 and parsed["needs_ocr_pages"] == 0)
         ledger = root / "artificial.usage.json"
         baseline = {"schema_version": 1, "approved_total_tokens": cap, "accounted_tokens": opening, "pending_reserved_tokens": 0, "remaining_tokens": cap - opening, "model_attempts": 1, "records": [{"invocation_id": "authored-opening", "reservation_tokens": max(opening, 1), "confirmed_total_tokens": opening, "network_attempts": 1, "status": "settled_valid_usage_text", "reason": "Artificial historical consumption, never a real account"}], "updated_at": "2026-11-16T00:00:00Z"}
         save(ledger, baseline)
@@ -250,6 +271,7 @@ class Blackbox:
         save(selection, [source_id])
         save(config, {"schema_version": 1, "endpoint": server.endpoint, "model": FAKE_MODEL, "credential_env": FAKE_ENV, "transport_mode": "local_http_test", "usage_ledger": str(ledger), "max_chunk_bytes": CHUNK_BYTES, "max_output_tokens": OUTPUT_TOKENS, "request_timeout_ms": timeout})
         created = self.call("compile", "create", project, selection, config)
+        self.check(name + ".bound_test_provider", created["bound_provider"] == {"mode": "local_http_test", "service": server.endpoint.split("/v1/")[0], "model": FAKE_MODEL})
         self.check(name + ".opening_preserved", created["budget"]["accounted_tokens"] == opening and created["budget"]["history_count"] == 1)
         return {"root": root, "project": project, "ledger": ledger, "selection": selection, "config": config, "source_id": source_id, "run_id": created["run_id"], "original": original, "original_sha": sha(original.read_bytes()), "baseline_sha": sha(ledger.read_bytes()), "opening": opening}
 
@@ -283,6 +305,20 @@ class Blackbox:
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
             connection.row_factory = sqlite3.Row
             return [dict(row) for row in connection.execute(f"SELECT * FROM {table} WHERE run_id=?", (fixture["run_id"],))]
+
+    def verify_terminal_budget(self, fixture, report, expected):
+        run = fixture["run_id"]
+        attempts = sorted(self.db_rows(fixture, "attempts"), key=lambda row: row["request_id"])
+        revision = self.db_rows(fixture, "runs")[0]["ir_revision"]
+        progress = [revision, len(self.db_rows(fixture, "pages")), sum(row["status"] == "failed" for row in self.db_rows(fixture, "units"))]
+        parts = [[2, run, progress]]
+        for row in attempts:
+            self.check("budget.terminal_attempt", row["state"] in ("accepted", "failed", "no_request"))
+            parts.append([row[key] for key in ("request_id", "unit_id", "attempt_no", "state", "request_sha256", "response_sha256", "receipt_sha256")] + [None])
+        version = sha(b"".join(json.dumps(part, separators=(",", ":")).encode() for part in parts))
+        pins = [row for row in self.db_rows(fixture, "export_budget_versions") if row["version"] == version]
+        self.check("budget.frozen_version", len(pins) == 1 and pins[0]["sha256"] == sha(pins[0]["json"].encode()) and json.loads(pins[0]["json"]) == {"schema_version": 2, "run_id": run, "version": version, "budget": expected})
+        self.check("budget.frozen_report", report["summary"]["budget_version"] == version and report["summary"]["budget"] == expected)
 
     def coverage(self, name, fixture, summary):
         path = fixture["project"] / ".noetome-corpus/corpus.sqlite"
@@ -355,6 +391,10 @@ class Blackbox:
             saved_units = self.db_rows(fixture, "units")
             units_by_id = {json.loads(row["unit_json"])["unit_id"]: json.loads(row["unit_json"]) for row in saved_units}
             self.check("success.export_all_physical_pages_and_blank_page", len(page_index) == final["physical_pages"] and {p["page_number"] for p in page_index} == set(range(1, final["physical_pages"] + 1)) and all(p["source_id"] == fixture["source_id"] for p in page_index) and sum(p["units_total"] for p in page_index) == final["units_total"])
+            blank = page_index[-1]
+            with contextlib.closing(sqlite3.connect((fixture["project"] / ".noetome-corpus/corpus.sqlite").as_uri() + "?mode=ro", uri=True)) as connection:
+                raw, pin = connection.execute("SELECT page_json,page_sha256 FROM pages WHERE source_id=? AND page_number=?", (fixture["source_id"], final["physical_pages"])).fetchone()
+            self.check("success.blank_version_no_attempt", final["blank_pages"] == 1 and final["pending_ocr_pages"] == 0 and blank["page_number"] == final["physical_pages"] and blank["status"] == json.loads(raw)["status"] == "blank" and blank["page_sha256"] == pin == sha(raw.encode()) and blank["source_sha256"] == fixture["original_sha"] and blank["units_total"] == 0 and all(unit["page_number"] != blank["page_number"] for unit in unit_index))
             self.check("success.export_every_unit_once", len(unit_index) == len(units_by_id) == final["units_total"] and {u["unit_id"] for u in unit_index} == set(units_by_id))
             for unit in unit_index:
                 saved = units_by_id[unit["unit_id"]]
@@ -374,19 +414,54 @@ class Blackbox:
             return {"summary": final, "coverage": coverage, "http_requests": request_count, "first_reservation": self.first_reservation, "export_files": len(export_before)}
 
     def two_runs(self):
-        with FakeChat(self.output / "two-runs-http") as server:
+        with FakeChat(self.output / "two-runs-http", mode="error_words") as server:
             fixture = self.fixture("two-runs", server)
             first = self.run_cli(fixture)
             snapshot = self.identity_snapshot(fixture)
+            self.check("two_runs.error_words_are_content", first["units_confirmed"] == first["units_total"] and any("authentication_error" in atom["content"] for atom in snapshot["atoms"]))
+            before = self.call("compile", "export", fixture["project"], fixture["run_id"], fixture["root"] / "before")
             next_run = self.call("compile", "create", fixture["project"], fixture["selection"], fixture["config"])
             self.check("two_runs.same_authority_no_reset", next_run["budget"]["authority_id"] == first["budget"]["authority_id"] and next_run["budget"]["accounted_tokens"] == first["budget"]["accounted_tokens"])
             second_fixture = {**fixture, "run_id": next_run["run_id"]}
             final = self.run_cli(second_fixture)
             self.check("two_runs.all_usage_cumulative", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * len(server.records) and final["budget"]["history_count"] == 1)
             self.check("two_runs.first_ir_unchanged", self.identity_snapshot(fixture) == snapshot)
+            after = self.call("compile", "export", fixture["project"], fixture["run_id"], fixture["root"] / "after")
+            self.check("two_runs.frozen_export", before == after and first["budget"] == after["summary"]["budget"] and first["ir_revision"] == after["summary"]["ir_revision"])
+            self.verify_terminal_budget(fixture, after, first["budget"])
+            self.check("two_runs.live_status", self.status(fixture)["budget"] == final["budget"] and final["budget"]["remaining_tokens"] < first["budget"]["remaining_tokens"])
             self.check("two_runs.list_two", len(self.call("compile", "list", fixture["project"])) == 2)
             self.source_unchanged("two_runs", fixture)
             return {"first_run_id": fixture["run_id"], "second_run_id": final["run_id"], "summary": final, "http_requests": len(server.records)}
+
+    def pause_drain(self):
+        with FakeChat(self.output / "pause_drain-http", mode="delay") as server:
+            fixture = self.fixture("pause_drain", server, timeout=30000)
+            owned = self.spawn("compile", "run", fixture["project"], fixture["run_id"])
+            try:
+                server.wait_requests(2)
+                started = time.monotonic()
+                paused = self.call("compile", "control", fixture["project"], fixture["run_id"], "pause")
+                server.release.set()
+                self.finish(owned, timeout=5)
+                self.check("pause_drain.bounded_exit", time.monotonic() - started < 5)
+            finally:
+                if owned.process.poll() is None:
+                    owned.process.kill()
+                    owned.process.wait(10)
+            stopped = self.status(fixture)
+            self.check("pause_drain.no_further_dispatch", stopped["status"] == "paused" and stopped["units_confirmed"] == len(server.records) == 2 < stopped["units_total"])
+            self.check("pause_drain.known_usage", stopped["budget"]["accounted_tokens"] == fixture["opening"] + 2 * USAGE and stopped["budget"]["pending_reserved_tokens"] == 0)
+            self.env["NOETOME_COMPILE_PAUSE_REVISION"] = str(paused["pause_revision"] - 1)
+            try:
+                self.check("pause_drain.stale_launch", self.run_cli(fixture) == stopped and len(server.records) == 2)
+            finally:
+                del self.env["NOETOME_COMPILE_PAUSE_REVISION"]
+            final = self.run_cli(fixture)
+            self.check("pause_drain.resume_once", final["units_confirmed"] == final["units_total"] == len(server.records) and final["units_failed"] == 0)
+            self.check("pause_drain.exact_usage", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * len(server.records) and final["budget"]["pending_reserved_tokens"] == 0)
+            self.source_unchanged("pause_drain", fixture)
+            return {"paused": stopped, "summary": final, "http_requests": len(server.records)}
 
     def interruption(self, name):
         with FakeChat(self.output / (name + "-http"), mode="delay") as server:
@@ -450,33 +525,72 @@ class Blackbox:
             self.source_unchanged("near_limit", fixture)
             return {"summary": final, "http_requests": len(server.records), "derived_cap": 100 + self.first_reservation}
 
+    def repeat_failure(self):
+        with FakeChat(self.output / "repeat-failure-http", mode="empty", fault_at=1) as server:
+            fixture = self.fixture("repeat-failure", server, pages=1, lines=1)
+            reports = []
+            for number in (1, 2):
+                if number == 2:
+                    self.call("compile", "control", fixture["project"], fixture["run_id"], "retry")
+                    server.fault_at = 2
+                final = self.run_cli(fixture)
+                self.check("repeat_failure.no_ir", final["units_total"] == final["units_failed"] == 1 and final["ir_revision"] == 0 and final["attempts"] == len(server.records) == number)
+                self.check("repeat_failure.exact_settlement", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * number and final["budget"]["pending_reserved_tokens"] == 0)
+                args = ("compile", "export", fixture["project"], fixture["run_id"])
+                report = self.call(*args, fixture["root"] / f"export-{number}")
+                self.verify_terminal_budget(fixture, report, final["budget"])
+                self.check("repeat_failure.reexport", report == self.call(*args, fixture["root"] / f"repeat-{number}"))
+                reports.append(report["summary"])
+            self.check("repeat_failure.distinct_versions", reports[0]["budget_version"] != reports[1]["budget_version"] and len(self.db_rows(fixture, "export_budget_versions")) == 2)
+            self.source_unchanged("repeat_failure", fixture)
+            return {"summaries": reports, "http_requests": len(server.records)}
+
     def failure(self, name):
         mode = "delay" if name == "timeout" else name
         with FakeChat(self.output / (name + "-http"), mode=mode) as server:
-            fixture = self.fixture(name, server, timeout=400 if name == "timeout" else 3000)
-            final = self.run_cli(fixture)
-            if name == "empty":
-                self.check(name + ".empty_unresolved_not_fatal", final["units_failed"] == 1 and final["units_confirmed"] == final["units_total"] - 1 and len(server.records) == final["units_total"] and final["status"] == "needs_review", final)
-                self.check(name + ".empty_valid_usage_charged", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * len(server.records))
+            streak = name in ("five_empty", "reset_streak")
+            service = name in ("auth", "forbidden") or name in SERVICE_ERRORS
+            fixture = self.fixture(name, server, pages=4 if streak else 2, lines=10 if streak else 8, timeout=400 if name == "timeout" else 3000)
+            initial = self.run_cli(fixture)
+            server.release.set()
+            units = self.query(fixture, "units", limit=10)
+            total = initial["units_total"]
+            sent = 2 if service else {"five_empty": 6, "reset_streak": 10}.get(name, total)
+            failed = {2}
+            if name == "five_empty":
+                failed = set(range(2, 7))
+            elif name == "reset_streak":
+                failed = {1, 2, 3, 4, 6, 7, 8, 9, 10}
+            expected = ["failed" if number in failed else "confirmed" if number <= sent else "pending" for number in range(1, total + 1)]
+            self.check(name + ".request_boundary", len(units) == total > 2 and len(server.records) == initial["attempts"] == sent and (not (service or streak) or total > sent), initial)
+            self.check(name + ".all_units_including_unsent", [row["status"] for row in units] == expected and [record["request"]["unit"]["unit_id"] for record in server.records] == [row["unit_id"] for row in units[:sent]])
+            self.check(name + ".known_successes_only", initial["units_confirmed"] == initial["atoms"] == initial["ir_revision"] == sent - len(failed) and initial["retryable_units"] == initial["units_failed"] == len(failed))
+            failed_ids = {units[number - 1]["unit_id"] for number in failed}
+            issues = [row for row in self.query(fixture, "issues", limit=10) if row["scope"].startswith("unit:")]
+            self.check(name + ".exact_failed_issues", len(issues) == len(failed) and {row["detail"]["unit_id"] for row in issues if row["resolution"] == "pending"} == failed_ids)
+            if service or streak:
+                code = "COMPILE_SERVICE_STOP" if service else "COMPILE_UNIT_FAILURES"
+                self.check(name + ".durable_global_stop", initial["status"] == "failed" and initial["error"]["code"] == code)
             else:
-                self.check(name + ".global_stop_after_bad_second", final["status"] == "failed" and len(server.records) == 2 and final["units_confirmed"] == 1 and final["units_total"] > 2, final)
-                self.check(name + ".bad_second_has_issue", final["error"] is not None and final["units_failed"] == 1 and bool(self.query(fixture, "issues", limit=2)))
-                if name == "malformed":
-                    self.check(name + ".valid_usage_of_bad_response_charged", final["budget"]["accounted_tokens"] == fixture["opening"] + 2 * USAGE and final["budget"]["pending_reserved_tokens"] == 0)
-                else:
-                    self.check(name + ".unknown_preserved", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE and final["budget"]["pending_reserved_tokens"] > 0)
-            initial = final
-            if name == "auth":
-                pending = final["budget"]["pending_reserved_tokens"]
-                before = self.identity_snapshot(fixture)
-                blocked = self.run_cli(fixture)
-                self.check(name + ".global_error_no_automatic_retry", blocked["status"] == "failed" and len(server.records) == 2 and blocked["budget"]["pending_reserved_tokens"] == pending)
-                server.mode = "good"
-                self.call("compile", "control", fixture["project"], fixture["run_id"], "retry")
-                final = self.run_cli(fixture)
-                self.check(name + ".explicit_retry_keeps_unknown_hold", final["units_confirmed"] == final["units_total"] and final["units_failed"] == 0 and final["budget"]["pending_reserved_tokens"] == pending)
-                self.check(name + ".explicit_retry_known_usage_only", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * (len(server.records) - 1))
-                self.check(name + ".original_confirmed_ids_retained", {a["atom_id"] for a in before["atoms"]}.issubset({a["atom_id"] for a in self.query(fixture, "atoms", limit=2)}))
+                self.check(name + ".continued_after_bad_second", initial["status"] == "needs_review" and initial["error"] is None and initial["failed_pages"] == 1 and initial["unresolved_pages"] >= 1)
+            issue_code = "COMPILE_SERVICE_STOP" if service else {"timeout": "EXTRACT_TIMEOUT", "malformed": "EXTRACT_API_CANDIDATES"}.get(name, "COMPILE_NO_ATOMS")
+            self.check(name + ".failure_code", all(issue["code"] == issue_code for issue in issues))
+            unknown = int(service or name == "timeout")
+            pending = (server.records[1]["body_bytes"] + 1024 + OUTPUT_TOKENS) * unknown
+            self.check(name + ".exact_settlement_and_hold", initial["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * (sent - unknown) and initial["budget"]["pending_reserved_tokens"] == pending and initial["budget"]["model_attempts"] == sent + 1)
+            before = self.identity_snapshot(fixture)
+            reopened = self.run_cli(fixture)
+            self.check(name + ".no_automatic_retry", reopened == initial and len(server.records) == sent)
+            server.mode = "good"
+            queued = self.call("compile", "control", fixture["project"], fixture["run_id"], "retry")
+            self.check(name + ".explicit_retry_position", queued["budget"] == initial["budget"] and queued["units_confirmed"] == initial["units_confirmed"] and queued["error"] is None)
+            final = self.run_cli(fixture)
+            expected_retry = [row["unit_id"] for row in units if row["status"] != "confirmed"]
+            self.check(name + ".resume_exact_missing_units", [row["request"]["unit"]["unit_id"] for row in server.records[sent:]] == expected_retry)
+            self.check(name + ".new_attempt_only", len({row["request"]["request_id"] for row in server.records}) == len(server.records) == final["attempts"] == total + len(failed))
+            self.check(name + ".explicit_retry_keeps_unknown_hold", final["units_confirmed"] == final["atoms"] == total and final["units_failed"] == 0 and final["budget"]["pending_reserved_tokens"] == pending)
+            self.check(name + ".explicit_retry_known_usage_only", final["budget"]["accounted_tokens"] == fixture["opening"] + USAGE * (len(server.records) - unknown) and final["budget"]["model_attempts"] == len(server.records) + 1)
+            self.check(name + ".original_confirmed_ids_retained", {a["atom_id"] for a in before["atoms"]}.issubset({a["atom_id"] for a in self.query(fixture, "atoms", limit=2)}))
             self.check(name + ".science_not_run", final["scientific_quality"] == "not_run")
             self.source_unchanged(name, fixture)
             server.release.set()
@@ -488,7 +602,7 @@ class Blackbox:
             try:
                 if name in ("pause", "kill", "cancel"):
                     details = self.interruption(name)
-                elif name in ("empty", "malformed", "auth", "timeout"):
+                elif name in FAULTS:
                     details = self.failure(name)
                 else:
                     details = getattr(self, name)()

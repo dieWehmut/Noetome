@@ -96,6 +96,15 @@ impl Fixture {
             .unwrap();
         (store, run)
     }
+    fn use_local_openai(&mut self) {
+        self.config.transport_mode = "local_openai".into();
+        self.config.credential_mode = Some("none".into());
+        self.config.credential_env.clear();
+        self.config.usage_ledger = self
+            .config
+            .usage_ledger
+            .with_file_name("local-openai.usage.json");
+    }
     fn authority(&self) -> BudgetAuthority {
         // An artificial cumulative history proves recovery preserves the opening balance.
         let original = json!({"schema_version":1,"approved_total_tokens":1000000,"accounted_tokens":100,"pending_reserved_tokens":0,"remaining_tokens":999900,"model_attempts":1,"records":[{"invocation_id":"authored-history","reservation_tokens":2000,"confirmed_total_tokens":100,"network_attempts":1,"status":"settled_valid_usage_text"}],"updated_at":"2026-11-16T00:00:00Z"});
@@ -307,14 +316,10 @@ fn saved_recovery_fixture_with_transport(
         outcomes.len()
     ];
     let mut fixture = Fixture::new(&texts);
-    fixture.config.transport_mode = transport_mode.into();
     if transport_mode == "local_openai" {
-        fixture.config.credential_mode = Some("none".into());
-        fixture.config.credential_env.clear();
-        fixture.config.usage_ledger = fixture
-            .config
-            .usage_ledger
-            .with_file_name("local-openai.usage.json");
+        fixture.use_local_openai();
+    } else {
+        fixture.config.transport_mode = transport_mode.into();
     }
     let mut budget = fixture.authority();
     let (store, run) = fixture.run();
@@ -335,12 +340,37 @@ fn saved_recovery_fixture_with_transport(
                 vec![],
             )
             .unwrap();
+        if *outcome == "pending" {
+            continue;
+        }
         let (attempt, _) = fixture.originals(&store, &run, &unit, &[], false, |candidate| {
             if *outcome == "candidate_failure" {
                 candidate.atoms[0].atom.required = true;
+            } else if *outcome == "empty" {
+                candidate.atoms.clear();
+                candidate.concepts.clear();
+                candidate.evidence.clear();
             }
         });
         match *outcome {
+            "400" | "401" | "403" | "408" | "429" | "503" => rewrite_authored_receipt(
+                &store,
+                &attempt,
+                100,
+                50,
+                outcome.parse().unwrap(),
+                true,
+                None,
+            ),
+            "timeout" => rewrite_authored_receipt(
+                &store,
+                &attempt,
+                100,
+                50,
+                200,
+                false,
+                Some("EXTRACT_TIMEOUT"),
+            ),
             "request_failure" => rewrite_authored_receipt(
                 &store,
                 &attempt,
@@ -369,7 +399,7 @@ fn saved_recovery_fixture_with_transport(
                 )
                 .unwrap();
             }
-            "candidate_failure" | "success" => {}
+            "candidate_failure" | "success" | "empty" => {}
             other => panic!("unknown authored recovery outcome: {other}"),
         }
         fixture.reserve_sent(&mut budget, &run, &attempt);
@@ -1018,7 +1048,7 @@ fn assert_export_keeps_source_and_candidate_markdown_literal(precise_strategy: u
         assert_eq!(
             note,
             format!(
-                "# {title}\n\n相关称谓：{alias}。\n\n## {section}\n\n<!-- noetome-block ordinal=0 atom_id={atom_id} -->\n{content}\n\n适用条件、单位与例外：{qualifier}。\n\n{source}"
+                "# {title}\n\n候选草稿，语义未核验。证据位置不代表主张得到支持。\n\n相关称谓：{alias}。\n\n## {section}\n\n<!-- noetome-block ordinal=0 atom_id={atom_id} -->\n{content}\n\n适用条件、单位与例外：{qualifier}。\n\n{source}"
             )
         );
         let overview = fs::read_to_string(output.join("学习笔记.md")).unwrap();
@@ -2668,6 +2698,2395 @@ fn finish_rejects_usage_over_request_limits_after_accounting() {
             assert_eq!(store.summary(&run).unwrap().atoms, 0);
         }
     }
+}
+
+#[test]
+fn r01_budget_permit_rechecks_durable_stop_under_the_write_lock() {
+    for cancel in [false, true] {
+        let fixture = Fixture::new(&[("Authored pause while waiting.", "text_ready")]);
+        let mut budget = fixture.authority();
+        let (store, run) = fixture.run();
+        let controller = Store::open(&fixture.project).unwrap().unwrap();
+        let unit = fixture.prepare_all(&store, &run).remove(0);
+        let body = b"authored request";
+        let mut attempt = store
+            .begin_attempt(&run, &unit, &Uuid::new_v4().to_string(), &sha256(body))
+            .unwrap();
+        let directory = store.root.join(&attempt.directory);
+        fs::write(directory.join("request-body.json"), body).unwrap();
+        let key = super::super::key(&run, &attempt);
+        budget
+            .reserve(&BudgetRequest {
+                key: key.clone(),
+                request_sha256: sha256(body),
+                reserved_tokens: 2000,
+            })
+            .unwrap();
+        attempt.state = "sending".into();
+        store.update_attempt(&run, &attempt).unwrap();
+        let contender = Connection::open(crate::production_budget::default_database_path(
+            &fixture.config.usage_ledger,
+        ))
+        .unwrap();
+        contender.busy_timeout(Duration::ZERO).unwrap();
+        assert!(!store.should_stop(&run).unwrap());
+        let failure = budget
+            .mark_sent_if(&key, || {
+                let locked = contender.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+                assert_eq!(
+                    locked.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy)
+                );
+                controller.control(&run, cancel)?;
+                super::super::check_stop(&store, &run, &Default::default())
+            })
+            .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_PAUSED");
+        assert_eq!(
+            budget.attempt(&key).unwrap().unwrap().state,
+            BudgetAttemptState::Reserved
+        );
+        super::super::recover_without_receipt(&store, &run, &mut budget, &attempt, &directory)
+            .unwrap();
+        assert_eq!(
+            budget.attempt(&key).unwrap().unwrap().state,
+            BudgetAttemptState::NotSent
+        );
+        let status = budget.status().unwrap();
+        assert_eq!(
+            (status.pending_reserved_tokens, status.model_attempts),
+            (0, 1)
+        );
+    }
+}
+
+#[test]
+fn r01_deadline_crossed_during_permit_recheck_rolls_back_before_first_poll() {
+    let fixture = Fixture::new(&[("Authored permit timeout.", "text_ready")]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let body = b"authored request";
+    let mut attempt = store
+        .begin_attempt(&run, &unit, &Uuid::new_v4().to_string(), &sha256(body))
+        .unwrap();
+    let directory = store.root.join(&attempt.directory);
+    fs::write(directory.join("request-body.json"), body).unwrap();
+    let key = super::super::key(&run, &attempt);
+    budget
+        .reserve(&BudgetRequest {
+            key: key.clone(),
+            request_sha256: sha256(body),
+            reserved_tokens: 2000,
+        })
+        .unwrap();
+    let timeout = Duration::from_millis(400);
+    let permitting = std::cell::Cell::new(false);
+    let transport = crate::extraction_api_transport::send_with_start(
+        &fixture.config.endpoint,
+        "",
+        body,
+        timeout,
+        1024,
+        &|started| {
+            assert!(!started);
+            if permitting.get() {
+                std::thread::sleep(timeout);
+            }
+            super::super::check_stop(&store, &run, &Default::default())
+        },
+        |before_commit| {
+            attempt.state = "sending".into();
+            store.update_attempt(&run, &attempt)?;
+            permitting.set(true);
+            let permit = budget.mark_sent_if(&key, before_commit);
+            assert!(permit.is_err());
+            permit
+        },
+    )
+    .unwrap();
+    assert!(permitting.get());
+    assert_eq!(transport.failure.unwrap().code(), "EXTRACT_TIMEOUT");
+    assert_eq!(transport.attempts, 0);
+    assert_eq!(
+        budget.attempt(&key).unwrap().unwrap().state,
+        BudgetAttemptState::Reserved
+    );
+    super::super::recover_without_receipt(&store, &run, &mut budget, &attempt, &directory).unwrap();
+    assert_eq!(
+        budget.attempt(&key).unwrap().unwrap().state,
+        BudgetAttemptState::NotSent
+    );
+    let status = budget.status().unwrap();
+    assert_eq!(status.pending_reserved_tokens, 0);
+    assert_eq!((status.accounted_tokens, status.model_attempts), (100, 1));
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+    assert!(store.next_unit(&run).unwrap().is_none());
+    assert_eq!(store.summary(&run).unwrap().retryable_units, 1);
+}
+
+#[test]
+fn r01_repeated_zero_sends_preserve_history_and_two_explicit_model_attempts() {
+    let fixture = Fixture::new(&[
+        ("Already confirmed.", "text_ready"),
+        ("Interrupted.", "text_ready"),
+    ]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    store
+        .connection
+        .execute_batch("DROP TABLE attempts;")
+        .unwrap();
+    store
+        .connection
+        .execute_batch(&ATTEMPTS.replace("4294967295", "2"))
+        .unwrap();
+    store
+        .connection
+        .execute_batch("CREATE INDEX attempts_recovery ON attempts(run_id,state);")
+        .unwrap();
+    store.connection.execute_batch(DISPOSITION_PINS).unwrap();
+    let units = fixture.prepare_all(&store, &run);
+    let (saved, batch) = fixture.sealed(&store, &run, &units[0], &[], |_| {});
+    store.commit_batch(&run, &units[0], &saved, batch).unwrap();
+    let unit = &units[1];
+    for number in 1..=3 {
+        let failure = super::super::execute(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            "invalid\nheader",
+            &mut budget,
+            &Default::default(),
+        )
+        .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_NOT_SENT");
+        let summary = store.summary(&run).unwrap();
+        assert_eq!(
+            (
+                summary.attempts,
+                summary.retryable_units,
+                summary.units_confirmed
+            ),
+            (number + 1, 1, 1)
+        );
+        assert!(store.next_unit(&run).unwrap().is_none());
+        assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+        store.retry_failed(&run).unwrap();
+    }
+    assert_eq!(
+        store
+            .query(&run, "issues", 0, 5, "COMPILE_NOT_SENT")
+            .unwrap()["total"],
+        3
+    );
+    assert_eq!(budget.status().unwrap().model_attempts, 1);
+    assert_eq!(budget.status().unwrap().pending_reserved_tokens, 0);
+    drop(store);
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    for number in 4..=5 {
+        let (attempt, _) = fixture.sealed(&store, &run, unit, &[], |candidate| {
+            candidate.atoms[0].atom.required = true
+        });
+        assert_eq!(attempt.attempt_no, number);
+        fixture.reserve_sent(&mut budget, &run, &attempt);
+        let failure = super::super::finish(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            &mut budget,
+            unit,
+            &attempt,
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_CANDIDATE_FAILED");
+        assert_eq!(
+            store.summary(&run).unwrap().retryable_units,
+            u64::from(number == 4)
+        );
+        store.retry_failed(&run).unwrap();
+    }
+    assert!(store.next_unit(&run).unwrap().is_none());
+    assert_eq!(
+        store
+            .attempts(&run)
+            .unwrap()
+            .iter()
+            .filter(|attempt| attempt.state == "no_request")
+            .count(),
+        3
+    );
+    assert_eq!(
+        store.query(&run, "issues", 0, 10, &unit.unit_id).unwrap()["total"],
+        5
+    );
+    assert_eq!(budget.status().unwrap().model_attempts, 3);
+    assert_eq!(store.query(&run, "atoms", 0, 5, "").unwrap()["total"], 1);
+}
+
+#[test]
+fn r01_first_failure_keeps_unit_scope_and_repeated_code_keeps_both_requests() {
+    let fixture = Fixture::new(&[("Authored timeout.", "text_ready")]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let unit_scope = format!("unit:{}", unit.unit_id);
+    for number in 1..=2 {
+        if number == 2 {
+            store.retry_failed(&run).unwrap();
+        }
+        let (attempt, _) = fixture.originals(&store, &run, &unit, &[], false, |_| {});
+        fixture.reserve_sent(&mut budget, &run, &attempt);
+        rewrite_authored_receipt(
+            &store,
+            &attempt,
+            100,
+            50,
+            200,
+            false,
+            Some("EXTRACT_TIMEOUT"),
+        );
+        let failure = super::super::finish(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            &mut budget,
+            &unit,
+            &attempt,
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_REQUEST_FAILED");
+        let issues = store.query(&run, "issues", 0, 10, "").unwrap();
+        let rows = issues["items"].as_array().unwrap();
+        assert_eq!(rows.len(), number);
+        assert_eq!(
+            rows.iter().filter(|row| row["scope"] == unit_scope).count(),
+            1
+        );
+        let issue = rows
+            .iter()
+            .find(|row| row["detail"]["request_id"] == attempt.request_id)
+            .unwrap();
+        assert_eq!(issue["detail"]["unit_id"], unit.unit_id);
+        assert_eq!(issue["code"], "EXTRACT_TIMEOUT");
+        assert_eq!(issue["resolution"], "pending");
+        if number == 2 {
+            assert_eq!(issue["scope"], format!("request:{}", attempt.request_id));
+        }
+    }
+    let held = budget.status().unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE attempts SET state='no_request' WHERE attempt_no=1",
+            [],
+        )
+        .unwrap();
+    assert!(store.retry_failed(&run).is_err());
+    assert!(store.next_unit(&run).unwrap().is_none());
+    let third = BudgetRequest {
+        key: crate::production_budget::BudgetAttemptKey {
+            run_id: run.clone(),
+            unit_id: unit.unit_id.clone(),
+            attempt_no: 3,
+            request_id: Uuid::new_v4().to_string(),
+        },
+        request_sha256: sha256(b"third"),
+        reserved_tokens: 2000,
+    };
+    assert_eq!(
+        budget.reserve(&third).unwrap_err().code(),
+        "COMPILE_ATTEMPT_LIMIT"
+    );
+    assert_eq!(budget.status().unwrap(), held);
+}
+
+#[test]
+fn r01_unknown_usage_keeps_both_request_audits_and_legacy_issues() {
+    let fixture = Fixture::new(&[("Missing reply.", "text_ready")]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let tx = store.transaction().unwrap();
+    add_issue(
+        &tx,
+        &run,
+        &format!("unit:{}", unit.unit_id),
+        "COMPILE_USAGE_UNKNOWN",
+        &json!({"unit_id":unit.unit_id,"message":"legacy"}),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let body = b"authored request with missing receipt";
+    let first = store
+        .begin_attempt(&run, &unit, &Uuid::new_v4().to_string(), &sha256(body))
+        .unwrap();
+    let directory = store.root.join(&first.directory);
+    fs::write(directory.join("request-body.json"), body).unwrap();
+    fixture.reserve_sent(&mut budget, &run, &first);
+    super::super::recover_without_receipt(&store, &run, &mut budget, &first, &directory).unwrap();
+    store.retry_failed(&run).unwrap();
+    let (second, _) = fixture.originals(&store, &run, &unit, &[], false, |_| {});
+    fixture.reserve_sent(&mut budget, &run, &second);
+    super::super::recover_without_receipt(&store, &run, &mut budget, &first, &directory).unwrap();
+    assert_eq!(
+        store.attempts_needing_recovery(&run).unwrap()[0].request_id,
+        second.request_id
+    );
+    let directory = store.root.join(&second.directory);
+    let bytes = serde_json::to_vec(&provider::Receipt {
+        schema_version: 1,
+        request_id: second.request_id.clone(),
+        request_sha256: second.request_sha256.clone(),
+        status: None,
+        network_attempts: 0,
+        complete: false,
+        response_sha256: sha256(b""),
+        response_bytes: 0,
+        failure_code: Some("COMPILE_PAUSED".into()),
+    })
+    .unwrap();
+    fs::write(directory.join("receipt.json"), &bytes).unwrap();
+    fs::write(directory.join("response.bin"), b"").unwrap();
+    for _ in 0..2 {
+        super::super::finish(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            &mut budget,
+            &unit,
+            &second,
+            "",
+        )
+        .unwrap();
+    }
+    let issues = store
+        .query(&run, "issues", 0, 5, "COMPILE_USAGE_UNKNOWN")
+        .unwrap();
+    assert_eq!(issues["total"], 3);
+    let rows = issues["items"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["detail"]["message"] == "legacy"));
+    for attempt in [&first, &second] {
+        let issue = rows
+            .iter()
+            .find(|row| row["detail"]["request_id"] == attempt.request_id)
+            .unwrap();
+        assert_eq!(issue["scope"], format!("request:{}", attempt.request_id));
+        assert_eq!(issue["detail"]["unit_id"], unit.unit_id);
+        if attempt.attempt_no == 2 {
+            assert_eq!(issue["detail"]["unsealed_receipt_sha256"], sha256(&bytes));
+        }
+    }
+    assert_eq!(budget.status().unwrap().pending_reserved_tokens, 4000);
+    assert_eq!(store.summary(&run).unwrap().retryable_units, 0);
+    let held = budget.status().unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE attempts SET state='no_request' WHERE attempt_no=1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        store.retry_failed(&run).unwrap_err().code(),
+        "PRODUCTION_BUDGET_INTEGRITY"
+    );
+    store
+        .connection
+        .execute("UPDATE units SET status='pending'", [])
+        .unwrap();
+    assert!(
+        store
+            .begin_attempt(&run, &unit, &Uuid::new_v4().to_string(), &sha256(body))
+            .is_err()
+    );
+    assert_eq!(store.attempts(&run).unwrap().len(), 2);
+    assert_eq!(budget.status().unwrap(), held);
+}
+
+#[test]
+fn r01_review_stop_before_network_poll_or_request_build_releases_only_zero_send() {
+    for mode in ["pause", "cancel", "invalid_header"] {
+        let fixture = Fixture::new(&[("Authored preflight interruption.", "text_ready")]);
+        let mut budget = fixture.authority();
+        let (store, run) = fixture.run();
+        fixture.prepare_all(&store, &run);
+        let control = match mode {
+            "pause" => "UPDATE runs SET pause_requested=1 WHERE run_id=NEW.run_id;",
+            "cancel" => "UPDATE runs SET cancel_requested=1 WHERE run_id=NEW.run_id;",
+            _ => "SELECT RAISE(ABORT,'invalid header reached send');",
+        };
+        store
+            .connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER stop_before_poll AFTER UPDATE OF state ON attempts
+             WHEN NEW.state IN ('sending','sent') BEGIN {control} END;"
+            ))
+            .unwrap();
+        let invalid = mode == "invalid_header";
+        let stopped = super::super::execute(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            if invalid { "invalid\nheader" } else { "" },
+            &mut budget,
+            &Default::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            stopped.code(),
+            if invalid {
+                "COMPILE_NOT_SENT"
+            } else {
+                "COMPILE_PAUSED"
+            }
+        );
+        let attempt = store.attempts(&run).unwrap().remove(0);
+        let bytes = fs::read(store.root.join(&attempt.directory).join("receipt.json")).unwrap();
+        let receipt: provider::Receipt = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!((receipt.network_attempts, receipt.response_bytes), (0, 0));
+        assert_eq!(
+            receipt.failure_code.as_deref(),
+            Some(if invalid {
+                "EXTRACT_API_TRANSPORT"
+            } else {
+                "COMPILE_PAUSED"
+            })
+        );
+        let key = super::super::key(&run, &attempt);
+        let record = budget.attempt(&key).unwrap().unwrap();
+        assert_eq!(record.state, BudgetAttemptState::NotSent);
+        assert_eq!(record.settlement.unwrap().receipt_sha256, sha256(&bytes));
+        assert!(budget.mark_sent(&key).is_err());
+        assert!(store.attempts_needing_recovery(&run).unwrap().is_empty());
+        assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+        let total = budget.status().unwrap();
+        assert_eq!(
+            (
+                total.accounted_tokens,
+                total.pending_reserved_tokens,
+                total.model_attempts
+            ),
+            (100, 0, 1)
+        );
+    }
+}
+
+#[test]
+fn r01_pre_poll_pause_recovers_zero_receipt_after_crash_before_sealing() {
+    let fixture = Fixture::new(&[("Authored pause before permit.", "text_ready")]);
+    let (store, run) = fixture.run();
+    fixture.prepare_all(&store, &run);
+    let mut budget = fixture.authority();
+    store.connection.execute_batch(
+        "CREATE TEMP TRIGGER pause_before_permit AFTER UPDATE OF state ON attempts
+         WHEN NEW.state='sending' BEGIN UPDATE runs SET pause_requested=1 WHERE run_id=NEW.run_id; END;
+         CREATE TEMP TRIGGER interrupt_before_seal BEFORE UPDATE OF state ON attempts
+         WHEN NEW.state='response_saved' BEGIN SELECT RAISE(ABORT,'before seal'); END;",
+    ).unwrap();
+    let execute = |store: &Store, budget: &mut BudgetAuthority| {
+        super::super::execute(
+            &fixture.project,
+            &run,
+            store,
+            &fixture.config,
+            "",
+            budget,
+            &Default::default(),
+        )
+        .unwrap_err()
+    };
+    assert_eq!(execute(&store, &mut budget).code(), "COMPILE_DATABASE");
+    let attempt = store.attempts_needing_recovery(&run).unwrap().remove(0);
+    assert!(attempt.receipt_sha256.is_none() && attempt.response_sha256.is_none());
+    let key = super::super::key(&run, &attempt);
+    let path = store.root.join(&attempt.directory).join("receipt.json");
+    let bytes = fs::read(&path).unwrap();
+    let receipt: provider::Receipt = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(receipt.network_attempts, 0);
+    assert_eq!(
+        budget.attempt(&key).unwrap().unwrap().state,
+        BudgetAttemptState::Reserved
+    );
+    drop(store);
+    drop(budget);
+
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+    assert!(store.should_stop(&run).unwrap());
+    store.resume(&run).unwrap();
+    assert_eq!(execute(&store, &mut budget).code(), "COMPILE_PAUSED");
+    let record = budget.attempt(&key).unwrap().unwrap();
+    assert_eq!(record.state, BudgetAttemptState::NotSent);
+    assert_eq!(record.settlement.unwrap().receipt_sha256, sha256(&bytes));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+    assert!(store.attempts_needing_recovery(&run).unwrap().is_empty());
+    let paid = budget.status().unwrap();
+    assert_eq!((paid.pending_reserved_tokens, paid.model_attempts), (0, 1));
+}
+
+#[test]
+fn r01_unsealed_zero_claim_after_sent_is_audited_without_refund_or_resend() {
+    for mode in [
+        "pause",
+        "timeout",
+        "changed_request",
+        "changed_response",
+        "wrong_id",
+        "sealed",
+    ] {
+        let (fixture, run, attempts) =
+            saved_recovery_fixture_with_transport(&["success", "success"], "local_openai");
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let mut first = attempts[0].clone();
+        let directory = store.root.join(&first.directory);
+        let path = directory.join("receipt.json");
+        if mode == "sealed" {
+            first.state = "response_saved".into();
+            first.receipt_sha256 = Some(sha256(&fs::read(&path).unwrap()));
+            first.response_sha256 =
+                Some(sha256(&fs::read(directory.join("response.bin")).unwrap()));
+            store.update_attempt(&run, &first).unwrap();
+        }
+        let receipt = provider::Receipt {
+            schema_version: 1,
+            request_id: if mode == "wrong_id" {
+                attempts[1].request_id.clone()
+            } else {
+                first.request_id.clone()
+            },
+            request_sha256: first.request_sha256.clone(),
+            status: None,
+            network_attempts: 0,
+            complete: false,
+            response_sha256: sha256(b""),
+            response_bytes: 0,
+            failure_code: Some(
+                if mode == "timeout" {
+                    "EXTRACT_TIMEOUT"
+                } else {
+                    "COMPILE_PAUSED"
+                }
+                .into(),
+            ),
+        };
+        let bytes = serde_json::to_vec(&receipt).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        fs::write(directory.join("response.bin"), b"").unwrap();
+        if mode == "changed_request" {
+            fs::write(directory.join("request-body.json"), b"changed").unwrap();
+        } else if mode == "changed_response" {
+            fs::write(directory.join("response.bin"), b"changed").unwrap();
+        }
+        let key = super::super::key(&run, &first);
+        for _ in 0..2 {
+            let summary = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+            assert_eq!(summary.attempts, 2);
+            let paid = summary.budget.unwrap();
+            assert_eq!(paid["model_attempts"], 3);
+            if matches!(mode, "pause" | "timeout") {
+                assert!(summary.error.is_none());
+                assert_eq!((summary.units_failed, summary.units_confirmed), (1, 1));
+                assert_eq!(paid["pending_reserved_tokens"], 2000);
+                assert_eq!(paid["accounted_tokens"], 250);
+                assert!(store.attempts_needing_recovery(&run).unwrap().is_empty());
+                let issues = store
+                    .query(&run, "issues", 0, 1, "COMPILE_USAGE_UNKNOWN")
+                    .unwrap();
+                assert_eq!(issues["total"], 1);
+                let message = issues["items"][0]["detail"]["message"].as_str().unwrap();
+                assert!(message.contains(&first.request_id) && message.contains(&sha256(&bytes)));
+            } else {
+                assert_eq!(summary.error.unwrap().code, "COMPILE_RECEIPT", "{mode}");
+                assert_eq!((summary.units_failed, summary.units_confirmed), (0, 0));
+                assert_eq!(paid["pending_reserved_tokens"], 4000);
+                assert_eq!(store.attempts_needing_recovery(&run).unwrap().len(), 2);
+                store.retry_failed(&run).unwrap();
+            }
+        }
+        let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+        assert_eq!(
+            budget.attempt(&key).unwrap().unwrap().state,
+            BudgetAttemptState::Sent
+        );
+        assert!(budget.mark_sent(&key).is_err());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(!directory.join("not-sent.json").exists());
+    }
+}
+
+#[test]
+fn r01_review_pause_drains_only_started_requests_and_cancel_dominates() {
+    let fixture = Fixture::new(&[("Authored pause.", "text_ready")]);
+    let (store, run) = fixture.run();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let since = std::cell::Cell::new(None);
+    let check = |started| super::super::check_transfer(&store, &run, &cancel, started, &since);
+    store.pause(&run).unwrap();
+    assert!(check(false).is_err());
+    check(true).unwrap();
+    since.set(Some(std::time::Instant::now() - super::super::PAUSE_DRAIN));
+    assert!(check(true).is_err());
+    since.set(None);
+    store.cancel(&run).unwrap();
+    assert!(check(true).is_err());
+}
+
+#[test]
+fn r01_review_reserved_and_not_sent_recovery_are_idempotent_at_zero_balance() {
+    let fixture = Fixture::new(&[("Authored reservation.", "text_ready")]);
+    let (store, run) = fixture.run();
+    let mut budget = fixture.authority();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let body = b"authored request";
+    let attempt = store
+        .begin_attempt(&run, &unit, &Uuid::new_v4().to_string(), &sha256(body))
+        .unwrap();
+    let directory = store.root.join(&attempt.directory);
+    fs::write(directory.join("request-body.json"), body).unwrap();
+    let key = super::super::key(&run, &attempt);
+    let request = BudgetRequest {
+        key: key.clone(),
+        request_sha256: sha256(body),
+        reserved_tokens: budget.status().unwrap().remaining_tokens,
+    };
+    budget.reserve(&request).unwrap();
+    let held = super::super::status(&fixture.project, &run).unwrap();
+    assert!(held.has_recoverable_attempt);
+    assert_eq!(held.budget.unwrap()["remaining_tokens"], 0);
+    store
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER interrupt_after_settle BEFORE UPDATE ON units
+         BEGIN SELECT RAISE(ABORT,'simulated crash before IR'); END;",
+        )
+        .unwrap();
+    assert!(
+        super::super::recover_without_receipt(&store, &run, &mut budget, &attempt, &directory)
+            .is_err()
+    );
+    assert_eq!(
+        budget.attempt(&key).unwrap().unwrap().state,
+        BudgetAttemptState::NotSent
+    );
+    let released = encoded(&budget.status().unwrap()).unwrap();
+    drop(budget);
+    drop(store);
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+    super::super::execute(
+        &fixture.project,
+        &run,
+        &store,
+        &fixture.config,
+        "",
+        &mut budget,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        budget.reserve(&request).unwrap().state,
+        BudgetAttemptState::NotSent
+    );
+    assert!(budget.mark_sent(&key).is_err());
+    assert_eq!(encoded(&budget.status().unwrap()).unwrap(), released);
+    assert_eq!(
+        budget.status().unwrap().remaining_tokens,
+        request.reserved_tokens
+    );
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+    assert_eq!(store.summary(&run).unwrap().retryable_units, 1);
+    assert!(store.attempts_needing_recovery(&run).unwrap().is_empty());
+}
+
+#[test]
+fn r01_review_sent_without_pins_or_receipt_keeps_reservation() {
+    let (fixture, run, attempts) =
+        saved_recovery_fixture_with_transport(&["success"], "local_openai");
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let directory = store.root.join(&attempts[0].directory);
+    fs::remove_file(directory.join("receipt.json")).unwrap();
+    fs::remove_file(directory.join("response.bin")).unwrap();
+    for _ in 0..2 {
+        let stopped = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+        assert_eq!((stopped.units_failed, stopped.attempts), (1, 1));
+        let held = stopped.budget.unwrap();
+        assert_eq!(held["pending_reserved_tokens"], 2000);
+        assert_eq!(held["model_attempts"], 2);
+        assert_eq!(store.consecutive_failures(&run).unwrap(), 1);
+        assert!(!directory.join("not-sent.json").exists());
+    }
+}
+
+#[test]
+fn r01_sent_without_receipt_requires_original_before_scheduling_or_retry() {
+    for missing in [false, true] {
+        let (fixture, run, attempts) =
+            saved_recovery_fixture_with_transport(&["success", "pending"], "local_openai");
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+        let held = budget.status().unwrap();
+        let first = &attempts[0];
+        let key = super::super::key(&run, first);
+        let directory = store.root.join(&first.directory);
+        let request = directory.join("request-body.json");
+        fs::remove_file(directory.join("receipt.json")).unwrap();
+        fs::remove_file(directory.join("response.bin")).unwrap();
+        if missing {
+            fs::remove_file(&request).unwrap();
+        } else {
+            fs::write(&request, b"changed").unwrap();
+        }
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER forbid_dispatch BEFORE INSERT ON attempts
+                 BEGIN SELECT RAISE(ABORT,'unexpected new request'); END;",
+            )
+            .unwrap();
+        for retry in [false, true] {
+            if retry {
+                store.retry_failed(&run).unwrap();
+            }
+            let stopped = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+            assert_eq!(stopped.error.unwrap().code, "COMPILE_REQUEST_CHANGED");
+            assert_eq!(
+                (
+                    stopped.attempts,
+                    stopped.units_failed,
+                    stopped.units_confirmed
+                ),
+                (1, 0, 0)
+            );
+            assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+            assert_eq!(
+                encoded(&store.attempts_needing_recovery(&run).unwrap()).unwrap(),
+                encoded(&attempts).unwrap()
+            );
+            assert_eq!(
+                store.query(&run, "units", 1, 1, "").unwrap()["items"][0]["status"],
+                "pending"
+            );
+            assert_eq!(
+                budget.attempt(&key).unwrap().unwrap().state,
+                BudgetAttemptState::Sent
+            );
+            assert_eq!(budget.status().unwrap(), held);
+            assert!(!directory.join("not-sent.json").exists());
+            assert_eq!(
+                fs::read(&request).ok(),
+                (!missing).then(|| b"changed".to_vec())
+            );
+        }
+    }
+}
+
+#[test]
+fn r01_prepared_without_reservation_allows_absent_but_not_changed_request() {
+    for body in [None, Some("original"), Some("changed")] {
+        let fixture = Fixture::new(&[("Prepared only.", "text_ready")]);
+        let (store, run) = fixture.run();
+        let mut budget = fixture.authority();
+        let before = budget.status().unwrap();
+        let unit = fixture.prepare_all(&store, &run).remove(0);
+        let attempt = store
+            .begin_attempt(
+                &run,
+                &unit,
+                &Uuid::new_v4().to_string(),
+                &sha256(b"original"),
+            )
+            .unwrap();
+        let directory = store.root.join(&attempt.directory);
+        if let Some(body) = body {
+            fs::write(directory.join("request-body.json"), body).unwrap();
+        }
+        let result =
+            super::super::recover_without_receipt(&store, &run, &mut budget, &attempt, &directory);
+        let state = store.attempts(&run).unwrap().remove(0).state;
+        if body == Some("changed") {
+            assert_eq!(result.unwrap_err().code(), "COMPILE_REQUEST_CHANGED");
+            assert_eq!(state, "prepared");
+        } else {
+            result.unwrap();
+            assert_eq!(state, "no_request");
+            store.retry_failed(&run).unwrap();
+            assert_eq!(
+                store.next_unit(&run).unwrap().unwrap().unit_id,
+                unit.unit_id
+            );
+        }
+        assert_eq!(budget.status().unwrap(), before);
+    }
+}
+
+#[test]
+fn r01_review_lost_settled_or_sealed_receipt_blocks_recovery_and_retry() {
+    for state in [
+        BudgetAttemptState::Known,
+        BudgetAttemptState::Unknown,
+        BudgetAttemptState::Sent,
+    ] {
+        let (fixture, run, attempts) =
+            saved_recovery_fixture_with_transport(&["success", "success"], "local_openai");
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+        let mut first = attempts[0].clone();
+        let directory = store.root.join(&first.directory);
+        let receipt = fs::read(directory.join("receipt.json")).unwrap();
+        let response = fs::read(directory.join("response.bin")).unwrap();
+        if state != BudgetAttemptState::Unknown {
+            first.state = "response_saved".into();
+            first.receipt_sha256 = Some(sha256(&receipt));
+            first.response_sha256 = Some(sha256(&response));
+            store.update_attempt(&run, &first).unwrap();
+        }
+        if state != BudgetAttemptState::Sent {
+            let settlement = BudgetSettlement {
+                network_attempts: 1,
+                usage: if state == BudgetAttemptState::Known {
+                    provider::usage(&response)
+                } else {
+                    None
+                },
+                receipt_sha256: sha256(&receipt),
+            };
+            let record = budget
+                .settle(&super::super::key(&run, &first), &settlement)
+                .unwrap();
+            assert_eq!(record.state, state);
+        }
+        let paid = encoded(&budget.status().unwrap()).unwrap();
+        fs::remove_file(directory.join("receipt.json")).unwrap();
+        for retry in [false, true] {
+            if retry {
+                store.retry_failed(&run).unwrap();
+            }
+            let summary = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+            assert_eq!(summary.error.unwrap().code, "COMPILE_RECEIPT");
+            assert_eq!(
+                (
+                    summary.attempts,
+                    summary.units_failed,
+                    summary.units_confirmed
+                ),
+                (2, 0, 0)
+            );
+            assert_eq!(store.attempts_needing_recovery(&run).unwrap().len(), 2);
+            assert_eq!(encoded(&budget.status().unwrap()).unwrap(), paid);
+        }
+    }
+}
+
+#[test]
+fn r01_corpus_status_conflict_blocks_fixed_page_and_reservation() {
+    let fixture = Fixture::new(&[("Already prepared.", "text_ready")]);
+    let (store, run) = fixture.run();
+    fixture.prepare_all(&store, &run);
+    let mut budget = fixture.authority();
+    let before = budget.status().unwrap();
+    let project = &fixture.project;
+    let source = &fixture.scope.source_id;
+    let corpus = Connection::open(project.join(".noetome-corpus/corpus.sqlite")).unwrap();
+    corpus.execute("INSERT INTO page_revisions SELECT source_id,page_number,page_sha256,page_json FROM pages", []).unwrap();
+    for wrong in ["unknown", "blank", "ocr_ready", "pending"] {
+        corpus
+            .execute("UPDATE pages SET status=?1", [wrong])
+            .unwrap();
+        assert!(corpus::list(project).is_err());
+        assert!(corpus::pages(project, source, 0, 1).is_err());
+        assert!(corpus::page_snapshot(project, source, 1).is_err());
+        assert!(corpus::page_revision(project, source, 1, &fixture.pages[0].2).is_err());
+        let result = super::super::execute(
+            project,
+            &run,
+            &store,
+            &fixture.config,
+            "invalid\nheader",
+            &mut budget,
+            &Default::default(),
+        );
+        assert_eq!(result.unwrap_err().code(), "CORPUS_PAGE_CHANGED");
+        assert!(store.attempts(&run).unwrap().is_empty());
+        assert_eq!(budget.status().unwrap(), before);
+    }
+}
+
+#[test]
+fn r01_review_sql_page_state_conflicts_fail_before_reservation() {
+    let fixture = Fixture::new(&[
+        ("Authored nonblank.", "text_ready"),
+        ("", "blank"),
+        ("", "needs_ocr"),
+    ]);
+    let (store, run) = fixture.run();
+    let mut budget = fixture.authority();
+    let before = encoded(&budget.status().unwrap()).unwrap();
+    fixture.prepare_all(&store, &run);
+    for (page, wrong) in [
+        (1u32, "blank"),
+        (1, "invalid"),
+        (1, "ocr_ready"),
+        (2, "needs_ocr"),
+        (3, "blank"),
+    ] {
+        store
+            .connection
+            .execute(
+                "UPDATE pages SET status=?1 WHERE page_number=?2",
+                params![wrong, page],
+            )
+            .unwrap();
+        assert!(store.summary(&run).is_err());
+        for kind in ["pages", "units"] {
+            assert!(
+                store.query(&run, kind, 0, 1, "").is_err(),
+                "{page} {wrong} {kind}"
+            );
+        }
+        if page == 1 {
+            assert!(store.next_unit(&run).is_err());
+        }
+        assert!(
+            super::super::execute(
+                &fixture.project,
+                &run,
+                &store,
+                &fixture.config,
+                "",
+                &mut budget,
+                &Default::default()
+            )
+            .is_err()
+        );
+        assert!(store.attempts(&run).unwrap().is_empty());
+        assert_eq!(encoded(&budget.status().unwrap()).unwrap(), before);
+        store
+            .connection
+            .execute(
+                "UPDATE pages SET status=?1 WHERE page_number=?2",
+                params![fixture.pages[page as usize - 1].1, page],
+            )
+            .unwrap();
+    }
+    assert_eq!(store.summary(&run).unwrap().blank_pages, 1);
+    assert_eq!(
+        store.query(&run, "pages", 1, 1, "").unwrap()["items"][0]["status"],
+        "blank"
+    );
+    assert_eq!(store.query(&run, "units", 0, 1, "").unwrap()["total"], 1);
+}
+
+#[test]
+fn r01_review_legacy_ipc_captures_revision_before_queueing() {
+    let (fixture, run, _) = saved_recovery_fixture_with_transport(&["success"], "local_openai");
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+    let remaining = budget.status().unwrap().remaining_tokens;
+    budget
+        .reserve(&BudgetRequest {
+            key: crate::production_budget::BudgetAttemptKey {
+                run_id: Uuid::new_v4().to_string(),
+                unit_id: Uuid::new_v4().to_string(),
+                attempt_no: 1,
+                request_id: Uuid::new_v4().to_string(),
+            },
+            request_sha256: sha256(b"unrelated reservation"),
+            reserved_tokens: remaining,
+        })
+        .unwrap();
+    let capture =
+        |revision| super::super::launch_pause_revision(&fixture.project, &run, revision).unwrap();
+    let launch = |revision| {
+        super::super::run_at_pause_revision(
+            &fixture.project,
+            &run,
+            Default::default(),
+            Some(revision),
+        )
+        .unwrap()
+    };
+    assert_eq!(capture(None), 0);
+    store.pause(&run).unwrap();
+    let queued = capture(None);
+    assert_eq!(queued, 1);
+    store.pause(&run).unwrap();
+    assert_eq!(capture(Some(0)), 0);
+    let stale = launch(queued);
+    assert_eq!(stale.status, "paused");
+    assert_eq!(stale.budget.unwrap()["remaining_tokens"], 0);
+    assert!(stale.has_recoverable_attempt);
+    assert_eq!(launch(capture(Some(1))).units_confirmed, 0);
+    let resumed = launch(capture(None));
+    assert_eq!(
+        (
+            resumed.pause_revision,
+            resumed.units_confirmed,
+            resumed.attempts
+        ),
+        (2, 1, 1)
+    );
+    let paid = budget.status().unwrap();
+    assert_eq!(
+        (
+            paid.accounted_tokens,
+            paid.pending_reserved_tokens,
+            paid.model_attempts
+        ),
+        (250, remaining, 2)
+    );
+}
+
+#[test]
+fn r01_zero_balance_recovers_only_this_runs_saved_receipt() {
+    let (fixture, run, attempts) =
+        saved_recovery_fixture_with_transport(&["success"], "local_openai");
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let other = store
+        .create_run(&fixture.config, std::slice::from_ref(&fixture.scope))
+        .unwrap();
+    let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+    let other_hold = budget.status().unwrap().remaining_tokens;
+    budget
+        .reserve(&BudgetRequest {
+            key: crate::production_budget::BudgetAttemptKey {
+                run_id: other.clone(),
+                unit_id: Uuid::new_v4().to_string(),
+                attempt_no: 1,
+                request_id: Uuid::new_v4().to_string(),
+            },
+            request_sha256: sha256(b"another pending reservation"),
+            reserved_tokens: other_hold,
+        })
+        .unwrap();
+    let before = super::super::status(&fixture.project, &run).unwrap();
+    assert!(before.has_recoverable_attempt);
+    assert!(budget.status().unwrap().stopped);
+    assert_eq!(before.budget.unwrap()["remaining_tokens"], 0);
+    assert!(
+        !super::super::status(&fixture.project, &other)
+            .unwrap()
+            .has_recoverable_attempt
+    );
+    super::super::preflight_run_launch(&fixture.project, &run, |_| Ok(())).unwrap();
+    let denied = super::super::run(&fixture.project, &other, Default::default()).unwrap();
+    assert_eq!(denied.error.unwrap().code, "PRODUCTION_BUDGET_STOP");
+    assert!(!denied.has_recoverable_attempt);
+    let recovered = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert!(!recovered.has_recoverable_attempt);
+    assert_eq!((recovered.attempts, recovered.units_confirmed), (1, 1));
+    let paid = budget.status().unwrap();
+    assert_eq!(
+        (
+            paid.model_attempts,
+            paid.accounted_tokens,
+            paid.pending_reserved_tokens
+        ),
+        (2, 250, other_hold)
+    );
+    assert_eq!(
+        budget
+            .attempt(&super::super::key(&run, &attempts[0]))
+            .unwrap()
+            .unwrap()
+            .state,
+        BudgetAttemptState::Known
+    );
+}
+
+#[test]
+fn r01_queued_desktop_worker_never_clears_a_later_pause() {
+    let (fixture, run, _) = saved_recovery_fixture_with_transport(&["success"], "local_openai");
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let launch = |revision| {
+        super::super::run_at_pause_revision(
+            &fixture.project,
+            &run,
+            Default::default(),
+            Some(revision),
+        )
+        .unwrap()
+    };
+    for revision in 0..2 {
+        assert_eq!(store.summary(&run).unwrap().pause_revision, revision);
+        let paused = super::super::control(&fixture.project, &run, "pause").unwrap();
+        assert_eq!(paused.pause_revision, revision + 1);
+        assert!(!store.resume_at(&run, revision).unwrap());
+        let late = launch(revision);
+        assert_eq!(late.status, "paused");
+        assert_eq!(late.units_confirmed, 0);
+        assert_eq!(late.budget, paused.budget);
+        assert!(store.should_stop(&run).unwrap());
+    }
+    assert_eq!(launch(2).units_confirmed, 1);
+    assert_eq!(launch(2).attempts, 1);
+    store.pause(&run).unwrap();
+    assert_eq!(launch(2).status, "paused");
+    let resumed = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert_eq!(resumed.status, "completed");
+    assert_eq!(resumed.attempts, 1);
+}
+
+#[test]
+fn r01_export_tracks_settlement_before_ir_and_failed_retries() {
+    let fixture = Fixture::new(&[("Authored retry.", "text_ready")]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let legacy = encoded(
+        &json!({"schema_version":1,"run_id":run,"ir_revision":0,"budget":budget.status().unwrap()}),
+    )
+    .unwrap();
+    store.connection.execute_batch("CREATE TABLE export_budgets(run_id TEXT,ir_revision INTEGER,json TEXT,sha256 TEXT,PRIMARY KEY(run_id,ir_revision))").unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO export_budgets VALUES(?1,0,?2,?3)",
+            params![run, legacy, sha256(legacy.as_bytes())],
+        )
+        .unwrap();
+    let export_to = |name: &str| {
+        super::super::export(&fixture.project, &run, &fixture._temp.path().join(name)).unwrap()
+    };
+    let original = export_to("no-attempt");
+    assert_eq!(original["summary"]["budget"]["accounted_tokens"], 100);
+    for number in 1..=2 {
+        if number == 2 {
+            store.retry_failed(&run).unwrap();
+        }
+        let (attempt, _) = fixture.sealed(&store, &run, &unit, &[], |candidate| {
+            candidate.atoms[0].atom.required = true;
+        });
+        fixture.reserve_sent(&mut budget, &run, &attempt);
+        let held = export_to(&format!("held-{number}"));
+        assert_eq!(held["summary"]["budget"]["pending_reserved_tokens"], 2000);
+        let live = super::super::status(&fixture.project, &run).unwrap();
+        assert!(live.has_recoverable_attempt);
+        assert_eq!(
+            held["summary"]["has_recoverable_attempt"],
+            live.has_recoverable_attempt
+        );
+        if number == 1 {
+            let other = crate::production_budget::BudgetAttemptKey {
+                run_id: Uuid::new_v4().to_string(),
+                unit_id: Uuid::new_v4().to_string(),
+                attempt_no: 1,
+                request_id: Uuid::new_v4().to_string(),
+            };
+            budget
+                .reserve(&BudgetRequest {
+                    key: other.clone(),
+                    request_sha256: sha256(b"other request"),
+                    reserved_tokens: 3000,
+                })
+                .unwrap();
+            assert_eq!(budget.status().unwrap().pending_reserved_tokens, 5000);
+            assert_eq!(held, export_to("still-held"));
+            budget
+                .settle(
+                    &other,
+                    &BudgetSettlement {
+                        network_attempts: 0,
+                        usage: None,
+                        receipt_sha256: sha256(b"not sent"),
+                    },
+                )
+                .unwrap();
+        }
+        let response = fs::read(store.root.join(&attempt.directory).join("response.bin")).unwrap();
+        budget
+            .settle(
+                &super::super::key(&run, &attempt),
+                &BudgetSettlement {
+                    network_attempts: 1,
+                    usage: provider::usage(&response),
+                    receipt_sha256: attempt.receipt_sha256.clone().unwrap(),
+                },
+            )
+            .unwrap();
+        let paid = export_to(&format!("settled-{number}"));
+        assert_eq!(paid["summary"]["has_recoverable_attempt"], true);
+        assert_eq!(paid["summary"]["budget"]["pending_reserved_tokens"], 0);
+        assert_eq!(
+            paid["summary"]["budget"]["accounted_tokens"],
+            100 + 150 * number
+        );
+        let failure = super::super::finish(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            &mut budget,
+            &unit,
+            &attempt,
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_CANDIDATE_FAILED");
+        super::super::finish_run(&store, &run).unwrap();
+        let failed = export_to(&format!("failed-{number}"));
+        assert_eq!(failed["summary"]["has_recoverable_attempt"], false);
+        assert_eq!(failed["summary"]["ir_revision"], 0);
+        assert_eq!(failed["summary"]["attempts"], number);
+        assert_eq!(failed["summary"]["units_failed"], 1);
+        assert_eq!(failed["summary"]["budget"], json!(budget.status().unwrap()));
+        assert_ne!(
+            held["summary"]["budget_version"],
+            paid["summary"]["budget_version"]
+        );
+        assert_ne!(
+            paid["summary"]["budget_version"],
+            failed["summary"]["budget_version"]
+        );
+        assert_eq!(failed, export_to(&format!("repeat-{number}")));
+    }
+    let preserved: String = store
+        .connection
+        .query_row(
+            "SELECT json FROM export_budgets WHERE run_id=?1",
+            [&run],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(preserved, legacy);
+    let earlier = fixture._temp.path().join("failed-1");
+    let report: Value =
+        serde_json::from_slice(&fs::read(earlier.join("处理范围.json")).unwrap()).unwrap();
+    let summary: RunSummary = serde_json::from_value(report["summary"].clone()).unwrap();
+    let files = manifest_files(&earlier);
+    super::super::export::validate_export_bundle(&earlier, &run, &summary, &files).unwrap();
+    assert!(
+        super::super::export::validate_export_bundle_with_project(
+            Some(&fixture.project),
+            &earlier,
+            &run,
+            &summary,
+            &files
+        )
+        .is_err()
+    );
+    store
+        .connection
+        .execute(
+            "UPDATE export_budget_versions SET sha256='invalid' WHERE run_id=?1",
+            [&run],
+        )
+        .unwrap();
+    assert!(
+        super::super::export(
+            &fixture.project,
+            &run,
+            &fixture._temp.path().join("tampered-budget")
+        )
+        .is_err()
+    );
+}
+
+fn finish_indexed_rejections(
+    fixture: &Fixture,
+    store: &Store,
+    run: &str,
+    budget: &mut BudgetAuthority,
+    unit: &Unit,
+    rejected: u32,
+) -> String {
+    let page = corpus::page_revision(
+        &fixture.project,
+        &unit.source_id,
+        unit.page_number,
+        &unit.page_sha256,
+    )
+    .unwrap();
+    let request = Uuid::new_v4().to_string();
+    let prepared = provider::prepare_with_source_page(
+        store.project_id(),
+        run,
+        &request,
+        unit,
+        &fixture.config,
+        &[],
+        &page,
+    )
+    .unwrap();
+    let attempt = store
+        .begin_attempt(run, unit, &request, &sha256(&prepared.body))
+        .unwrap();
+    let atom = |last| json!({"concept":"First","kind":"statement","content":"First sentence.","qualifiers":[],"evidence":[{"relation":"supports","first":1,"last":last}]});
+    let atoms = if rejected == 0 {
+        vec![atom(1)]
+    } else {
+        vec![atom(2), atom(if rejected == 1 { 1 } else { 3 })]
+    };
+    let content = encoded(&json!({"request_id":request,"atoms":atoms})).unwrap();
+    let response = encoded(&json!({"id":"authored","object":"chat.completion","model":fixture.config.model,
+            "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content}}],
+            "usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}})).unwrap();
+    let directory = store.root.join(&attempt.directory);
+    fs::write(directory.join("request-body.json"), prepared.body).unwrap();
+    fs::write(directory.join("response.bin"), &response).unwrap();
+    let receipt = provider::Receipt {
+        schema_version: 1,
+        request_id: request.clone(),
+        request_sha256: attempt.request_sha256.clone(),
+        status: Some(200),
+        network_attempts: 1,
+        complete: true,
+        response_sha256: sha256(response.as_bytes()),
+        response_bytes: response.len() as u64,
+        failure_code: None,
+    };
+    fs::write(directory.join("receipt.json"), encoded(&receipt).unwrap()).unwrap();
+    fixture.reserve_sent(budget, run, &attempt);
+    let outcome = super::super::finish(
+        &fixture.project,
+        run,
+        store,
+        &fixture.config,
+        budget,
+        unit,
+        &attempt,
+        "",
+    );
+    if rejected < 2 {
+        outcome.unwrap();
+    } else {
+        assert_eq!(outcome.unwrap_err().code(), "COMPILE_CANDIDATE_FAILED");
+    }
+    request
+}
+
+#[test]
+fn r01_sealed_dispositions_recheck_originals_once_per_snapshot_and_before_resume() {
+    for file in ["request-body.json", "response.bin", "receipt.json"] {
+        let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready"); 2]);
+        fixture.use_local_openai();
+        fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+        let mut budget = fixture.authority();
+        let (store, run) = fixture.run();
+        let units = fixture.prepare_all(&store, &run);
+        let request = finish_indexed_rejections(&fixture, &store, &run, &mut budget, &units[0], 1);
+        store.pause(&run).unwrap();
+        let paid = budget.status().unwrap();
+        let directory = store
+            .run_directory(&run)
+            .unwrap()
+            .join("attempts")
+            .join(request);
+        let snapshot = store.read_snapshot().unwrap();
+        snapshot.query(&run, "dispositions", 0, 1, "").unwrap();
+        if file == "receipt.json" {
+            fs::remove_file(directory.join(file)).unwrap();
+        } else {
+            fs::write(directory.join(file), b"changed").unwrap();
+        }
+        snapshot.query(&run, "dispositions", 1, 1, "").unwrap();
+        drop(snapshot);
+        assert_eq!(store.summary(&run).unwrap().rejected_candidates, 1);
+        assert!(store.query(&run, "dispositions", 1, 1, "no match").is_err());
+        let output = fixture._temp.path().join("changed-original");
+        assert!(super::super::export(&fixture.project, &run, &output).is_err());
+        assert!(!output.exists());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        assert!(super::super::run(&fixture.project, &run, cancel).is_err());
+        assert_eq!(store.attempts(&run).unwrap().len(), 1);
+        assert_eq!(budget.status().unwrap(), paid);
+    }
+}
+
+#[test]
+fn r01_accepted_dispositions_require_the_stored_atom_and_batch_binding() {
+    for damage in ["local_id", "request", "unit", "json", "sha256"] {
+        let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready"); 2]);
+        fixture.use_local_openai();
+        fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+        let mut budget = fixture.authority();
+        let (store, run) = fixture.run();
+        let units = fixture.prepare_all(&store, &run);
+        let first = finish_indexed_rejections(&fixture, &store, &run, &mut budget, &units[0], 0);
+        let second = finish_indexed_rejections(&fixture, &store, &run, &mut budget, &units[1], 0);
+        super::super::finish_run(&store, &run).unwrap();
+        let paid = budget.status().unwrap();
+        let output = fixture._temp.path().join("before");
+        let exported = super::super::export(&fixture.project, &run, &output).unwrap();
+        let summary: RunSummary = serde_json::from_value(exported["summary"].clone()).unwrap();
+        assert_eq!((summary.dispositions, summary.atoms), (2, 2));
+        let db = &store.connection;
+        match damage {
+            "local_id" => {
+                db.execute(
+                    "UPDATE atoms SET local_id='compact-atom-2' WHERE request_id=?1",
+                    [&first],
+                )
+                .unwrap();
+            }
+            "request" => {
+                db.execute(
+                    "UPDATE atoms SET local_id='swap' WHERE request_id=?1",
+                    [&first],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE atoms SET request_id=CASE request_id WHEN ?1 THEN ?2 ELSE ?1 END",
+                    params![first, second],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE atoms SET local_id='compact-atom-1' WHERE local_id='swap'",
+                    [],
+                )
+                .unwrap();
+            }
+            "unit" => {
+                db.execute(
+                    "UPDATE batches SET unit_id=CASE unit_id WHEN ?1 THEN ?2 ELSE ?1 END",
+                    params![units[0].unit_id, units[1].unit_id],
+                )
+                .unwrap();
+            }
+            "json" => {
+                db.execute("WITH saved AS MATERIALIZED (SELECT request_id,json,sha256 FROM atoms)
+                    UPDATE atoms SET (json,sha256)=(SELECT json,sha256 FROM saved WHERE request_id!=atoms.request_id)", []).unwrap();
+            }
+            "sha256" => {
+                db.execute(
+                    "UPDATE atoms SET sha256=?1 WHERE request_id=?2",
+                    params![sha256(b"changed"), first],
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        for kind in ["dispositions", "atoms", "pages", "units"] {
+            let result = store.query(&run, kind, 1, 1, "");
+            assert_eq!(
+                result.unwrap_err().code(),
+                "COMPILE_INTEGRITY",
+                "{damage} {kind}"
+            );
+        }
+        assert!(store.query(&run, "dispositions", 0, 1, "no match").is_err());
+        let result = super::super::run(&fixture.project, &run, Default::default());
+        assert_eq!(result.unwrap_err().code(), "COMPILE_INTEGRITY", "{damage}");
+        let destination = fixture._temp.path().join("after");
+        assert!(super::super::export(&fixture.project, &run, &destination).is_err());
+        assert!(!destination.exists());
+        assert!(
+            super::super::export::validate_export_bundle_with_project(
+                Some(&fixture.project),
+                &output,
+                &run,
+                &summary,
+                &manifest_files(&output),
+            )
+            .is_err()
+        );
+        assert_eq!(budget.status().unwrap(), paid);
+        if damage == "request" {
+            let mut decisions = index_lines(&output, "dispositions");
+            let (left, right) = decisions.split_at_mut(1);
+            std::mem::swap(&mut left[0]["atom_id"], &mut right[0]["atom_id"]);
+            assert_integrity_failure(
+                &output,
+                &summary,
+                ".noetome-index/dispositions.ndjson",
+                &decisions,
+                "接受处置与原子顺序、请求或单元不一致",
+            );
+        }
+    }
+}
+
+#[test]
+fn r01_legacy_atoms_without_disposition_table_remain_readable() {
+    let (fixture, run, _) = saved_recovery_fixture_with_transport(&["success"], "local_openai");
+    let summary = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert_eq!((summary.atoms, summary.dispositions), (1, 0));
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    assert_eq!(store.query(&run, "atoms", 0, 1, "").unwrap()["total"], 1);
+    assert_eq!(
+        store.query(&run, "dispositions", 0, 1, "").unwrap()["total"],
+        0
+    );
+    let output = fixture._temp.path().join("legacy");
+    super::super::export(&fixture.project, &run, &output).unwrap();
+    assert!(!output.join(".noetome-index/dispositions.ndjson").exists());
+    assert!(!table_exists(&store.connection, "dispositions").unwrap());
+    assert!(!has_disposition_pins(&store.connection).unwrap());
+}
+
+#[test]
+fn r01_page_window_keeps_each_partial_request_and_counts_the_page_once() {
+    let text = "First sentence.\n";
+    let mut fixture = Fixture::new(&[("", "blank"), (&text.repeat(2), "text_ready")]);
+    fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    store
+        .save_page(
+            &run,
+            &fixture.scope,
+            1,
+            &fixture.pages[0].2,
+            "blank",
+            vec![],
+            vec![],
+        )
+        .unwrap();
+    let units = [0, text.len()].map(|start| Unit {
+        start_byte: start,
+        end_byte: start + text.len(),
+        text: text.into(),
+        ..fixture.unit(2)
+    });
+    store
+        .save_page(
+            &run,
+            &fixture.scope,
+            2,
+            &fixture.pages[1].2,
+            "text_ready",
+            units.to_vec(),
+            vec![],
+        )
+        .unwrap();
+    for unit in &units {
+        finish_indexed_rejections(&fixture, &store, &run, &mut budget, unit, 1);
+    }
+    super::super::finish_run(&store, &run).unwrap();
+    let page = &store.query(&run, "pages", 1, 1, "").unwrap()["items"][0];
+    assert_eq!(page["page_number"], 2);
+    assert_eq!(page["units_confirmed"], 2);
+    assert_eq!(page["partial_rejections"].as_array().unwrap().len(), 2);
+    let output = fixture._temp.path().join("two-on-one");
+    let exported = super::super::export(&fixture.project, &run, &output).unwrap();
+    let summary: RunSummary = serde_json::from_value(exported["summary"].clone()).unwrap();
+    assert_eq!(
+        (
+            summary.unresolved_pages,
+            summary.rejected_candidates,
+            summary.dispositions
+        ),
+        (1, 2, 4)
+    );
+    let mut locations = index_lines(&output, "source-locations");
+    assert_eq!(locations.len(), 1);
+    assert_eq!(
+        locations[0]["partial_rejections"],
+        page["partial_rejections"]
+    );
+    locations[0]["partial_rejections"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_integrity_failure(
+        &output,
+        &summary,
+        ".noetome-index/source-locations.ndjson",
+        &locations,
+        "部分拒绝",
+    );
+}
+
+#[test]
+fn r01_indexed_partial_or_total_rejection_is_durable_on_an_otherwise_clean_page() {
+    for rejected in [1, 2, 0] {
+        let partial = rejected == 1;
+        let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+        fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+        let mut budget = fixture.authority();
+        let (store, run) = fixture.run();
+        let unit = fixture.prepare_all(&store, &run).remove(0);
+        let request =
+            finish_indexed_rejections(&fixture, &store, &run, &mut budget, &unit, rejected);
+        super::super::finish_run(&store, &run).unwrap();
+        drop(store);
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let summary = store.summary(&run).unwrap();
+        if rejected == 0 {
+            assert_eq!(summary.status, "completed");
+            assert_eq!(
+                (
+                    summary.dispositions,
+                    summary.rejected_candidates,
+                    summary.atoms
+                ),
+                (1, 0, 1)
+            );
+            super::super::export(
+                &fixture.project,
+                &run,
+                &fixture._temp.path().join("accepted"),
+            )
+            .unwrap();
+            store
+                .connection
+                .execute("DELETE FROM dispositions", [])
+                .unwrap();
+            assert!(
+                super::super::export(
+                    &fixture.project,
+                    &run,
+                    &fixture._temp.path().join("accepted-missing")
+                )
+                .is_err()
+            );
+            continue;
+        }
+        assert_eq!(summary.status, "needs_review");
+        assert_eq!((summary.dispositions, summary.unresolved_pages), (2, 1));
+        assert_eq!(
+            (
+                summary.ir_revision,
+                summary.atoms,
+                summary.units_failed,
+                summary.rejected_candidates
+            ),
+            if partial { (1, 1, 0, 1) } else { (0, 0, 1, 2) }
+        );
+        let first = store.query(&run, "dispositions", 0, 1, &request).unwrap()["items"][0].clone();
+        assert_eq!(first["original_ordinal"], 1);
+        assert_eq!(first["rejection"]["code"], "COMPILE_EVIDENCE");
+        assert_eq!(first["page_sha256"], unit.page_sha256);
+        assert!(first["atom_id"].is_null());
+        let second = store.query(&run, "dispositions", 1, 1, &request).unwrap()["items"][0].clone();
+        assert_eq!(second["original_ordinal"], 2);
+        assert_eq!(second["semantic_status"], "unverified");
+        if partial {
+            assert_eq!(second["local_id"], "compact-atom-1");
+            assert_eq!(
+                second["atom_id"],
+                store.query(&run, "atoms", 0, 1, "").unwrap()["items"][0]["atom_id"]
+            );
+        } else {
+            assert!(second["atom_id"].is_null());
+        }
+        let output = fixture._temp.path().join("vault");
+        let exported = super::super::export(&fixture.project, &run, &output).unwrap();
+        let scope = fs::read_to_string(output.join("处理范围.md")).unwrap();
+        let issue = if partial {
+            let summary: RunSummary = serde_json::from_value(exported["summary"].clone()).unwrap();
+            let page = &store.query(&run, "pages", 0, 1, "").unwrap()["items"][0];
+            assert_eq!(page["source_issues"], json!([]));
+            assert_eq!(page["compile_issues"], json!([]));
+            let issues = store
+                .query(&run, "issues", 0, 1, PARTIAL_REJECTION)
+                .unwrap();
+            assert_eq!(page["partial_rejections"], issues["items"]);
+            assert_eq!(
+                page["partial_rejections"][0]["detail"]["rejected_ordinals"],
+                json!([1])
+            );
+            assert_eq!(
+                page["partial_rejections"][0]["detail"]["request_id"],
+                request
+            );
+            assert_eq!(index_lines(&output, "pages")[0], *page);
+            let mut locations = index_lines(&output, "source-locations");
+            assert_eq!(locations.len(), 1);
+            assert_eq!(locations[0]["page_sha256"], unit.page_sha256);
+            assert_eq!(locations[0]["partial_rejections"], issues["items"]);
+            assert!(scope.contains("### 物理页 1") && scope.contains(&request));
+            let relative = ".noetome-index/source-locations.ndjson";
+            assert_integrity_failure(&output, &summary, relative, &[], "来源定位索引覆盖不完整");
+            locations[0]["partial_rejections"][0]["detail"]["rejected_ordinals"] = json!([2]);
+            assert_integrity_failure(&output, &summary, relative, &locations, "部分拒绝");
+            let tx = store.connection.unchecked_transaction().unwrap();
+            tx.execute("DELETE FROM issues WHERE code=?1", [PARTIAL_REJECTION])
+                .unwrap();
+            tx.commit().unwrap();
+            assert!(store.query(&run, "pages", 0, 1, "").is_err());
+            assert!(store.summary(&run).is_err());
+            let original = &issues["items"][0];
+            let raw = encoded(original).unwrap();
+            store
+                .connection
+                .execute(
+                    "INSERT INTO issues VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        original["issue_id"].as_str().unwrap(),
+                        run,
+                        original["scope"].as_str().unwrap(),
+                        PARTIAL_REJECTION,
+                        raw,
+                        sha256(raw.as_bytes())
+                    ],
+                )
+                .unwrap();
+            PARTIAL_REJECTION
+        } else {
+            "COMPILE_EVIDENCE"
+        };
+        assert!(scope.contains(&issue.replace('_', "\\_")));
+        assert_eq!(
+            store.query(&run, "issues", 0, 2, issue).unwrap()["items"][0]["code"],
+            issue
+        );
+        assert_eq!(budget.status().unwrap().accounted_tokens, 250);
+        let mut changed = first.clone();
+        changed["rejection"]["reason"] = json!("altered but locally rehashed");
+        let raw = encoded(&changed).unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE dispositions SET json=?1,sha256=?2 WHERE ordinal=1",
+                params![raw, sha256(raw.as_bytes())],
+            )
+            .unwrap();
+        assert!(store.query(&run, "dispositions", 0, 1, "altered").is_err());
+        assert!(store.query(&run, "dispositions", 1, 1, &request).is_err());
+        assert!(store.query(&run, "dispositions", 0, 1, "no match").is_err());
+        assert!(
+            super::super::export(
+                &fixture.project,
+                &run,
+                &fixture._temp.path().join("tampered-group")
+            )
+            .is_err()
+        );
+        assert!(
+            store
+                .read_snapshot()
+                .unwrap()
+                .verify_dispositions(&run)
+                .is_err()
+        );
+        store
+            .connection
+            .execute("DELETE FROM dispositions WHERE ordinal=1", [])
+            .unwrap();
+        assert!(store.query(&run, "dispositions", 0, 1, "").is_err());
+        assert!(
+            super::super::export(
+                &fixture.project,
+                &run,
+                &fixture._temp.path().join("missing")
+            )
+            .is_err()
+        );
+        store
+            .connection
+            .execute("DELETE FROM dispositions", [])
+            .unwrap();
+        let destination = fixture._temp.path().join("missing-group");
+        assert!(store.query(&run, "dispositions", 0, 1, "").is_err());
+        assert!(super::super::export(&fixture.project, &run, &destination).is_err());
+        assert!(!destination.exists());
+    }
+}
+
+#[test]
+fn r01_legacy_four_failures_stop_on_recovered_fifth_before_sixth_request() {
+    let (fixture, run, _) = saved_recovery_fixture_with_transport(
+        &[
+            "timeout", "timeout", "timeout", "paused", "timeout", "pending",
+        ],
+        "local_openai",
+    );
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    store.connection.execute_batch(
+        "CREATE TRIGGER forbid_sixth BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT,'sixth request'); END;",
+    ).unwrap();
+    let before = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert_eq!((before.units_failed, before.attempts), (4, 5));
+    store.pause(&run).unwrap();
+    store
+        .connection
+        .execute_batch("DROP TABLE unit_failures; DROP TABLE unit_failure_runs;")
+        .unwrap();
+    drop(store);
+    for _ in 0..2 {
+        let stopped = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+        assert_eq!(stopped.error.unwrap().code, "COMPILE_UNIT_FAILURES");
+        assert_eq!((stopped.units_failed, stopped.attempts), (5, 5));
+        assert_eq!(stopped.budget, before.budget);
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        assert_eq!(store.consecutive_failures(&run).unwrap(), 5);
+        assert_eq!(store.next_unit(&run).unwrap().unwrap().page_number, 6);
+    }
+}
+
+#[test]
+fn r01_legacy_streaks_merge_once_per_run_and_stop_at_confirmed_output() {
+    let (fixture, first, _) = saved_recovery_fixture_with_transport(
+        &[
+            "timeout", "timeout", "timeout", "timeout", "success", "timeout", "paused",
+        ],
+        "local_openai",
+    );
+    let before = super::super::run(&fixture.project, &first, Default::default()).unwrap();
+    assert_eq!((before.units_confirmed, before.units_failed), (1, 6));
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let second = store
+        .create_run(&fixture.config, std::slice::from_ref(&fixture.scope))
+        .unwrap();
+    let units = fixture.prepare_all(&store, &second);
+    let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+    for unit in &units[..5] {
+        let attempt = store
+            .begin_attempt(&second, unit, &Uuid::new_v4().to_string(), &sha256(b"body"))
+            .unwrap();
+        fs::write(
+            store
+                .root
+                .join(&attempt.directory)
+                .join("request-body.json"),
+            b"body",
+        )
+        .unwrap();
+        fixture.reserve_sent(&mut budget, &second, &attempt);
+        store
+            .mark_unit_failed(&second, &unit.unit_id, "COMPILE_USAGE_UNKNOWN", "sent")
+            .unwrap();
+    }
+    store.connection.execute_batch("DROP TABLE unit_failure_runs;
+        CREATE TRIGGER forbid_new BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT,'new request'); END;").unwrap();
+    store
+        .connection
+        .execute(
+            "DELETE FROM unit_failures WHERE run_id=?1 OR unit_id<>?2",
+            params![first, units[4].unit_id],
+        )
+        .unwrap();
+    let held = budget.status().unwrap();
+    for _ in 0..2 {
+        store.restore_failure_history(&first, &mut budget).unwrap();
+        assert_eq!(store.consecutive_failures(&first).unwrap(), 2);
+        assert_eq!(store.consecutive_failures(&second).unwrap(), 1);
+    }
+    let stopped = super::super::run(&fixture.project, &second, Default::default()).unwrap();
+    assert_eq!(stopped.error.unwrap().code, "COMPILE_UNIT_FAILURES");
+    assert_eq!(store.consecutive_failures(&second).unwrap(), 5);
+    assert_eq!(budget.status().unwrap(), held);
+    assert_eq!(
+        store.summary(&first).unwrap().ir_revision,
+        before.ir_revision
+    );
+    assert_eq!(store.summary(&first).unwrap().atoms, before.atoms);
+}
+
+#[test]
+fn r01_legacy_zero_sends_do_not_count_or_reset_and_retry_stays_reset() {
+    let mut fixture = Fixture::new(&[("Authored legacy unit.", "text_ready"); 3]);
+    fixture.use_local_openai();
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let units = fixture.prepare_all(&store, &run);
+    for unit in &units {
+        let attempt = store
+            .begin_attempt(&run, unit, &Uuid::new_v4().to_string(), &sha256(b"body"))
+            .unwrap();
+        let directory = store.root.join(&attempt.directory);
+        fs::write(directory.join("request-body.json"), b"body").unwrap();
+        if unit.page_number == 2 {
+            budget
+                .reserve(&BudgetRequest {
+                    key: super::super::key(&run, &attempt),
+                    request_sha256: attempt.request_sha256.clone(),
+                    reserved_tokens: 2000,
+                })
+                .unwrap();
+        } else {
+            fixture.reserve_sent(&mut budget, &run, &attempt);
+        }
+        super::super::recover_without_receipt(&store, &run, &mut budget, &attempt, &directory)
+            .unwrap();
+    }
+    store
+        .connection
+        .execute_batch(
+            "UPDATE attempts SET state='failed' WHERE state='no_request';
+        DROP TABLE unit_failure_runs; DROP TABLE unit_failures;",
+        )
+        .unwrap();
+    let held = budget.status().unwrap();
+    store.restore_failure_history(&run, &mut budget).unwrap();
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 2);
+    assert!(
+        store
+            .attempts(&run)
+            .unwrap()
+            .iter()
+            .all(|attempt| attempt.state == "failed")
+    );
+    store.retry_failed(&run).unwrap();
+    store
+        .connection
+        .execute_batch("DROP TABLE unit_failure_runs;")
+        .unwrap();
+    store.restore_failure_history(&run, &mut budget).unwrap();
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+    let attempt = store
+        .begin_attempt(
+            &run,
+            &units[0],
+            &Uuid::new_v4().to_string(),
+            &sha256(b"retry"),
+        )
+        .unwrap();
+    assert_eq!(attempt.attempt_no, 2);
+    fixture.reserve_sent(&mut budget, &run, &attempt);
+    store
+        .mark_unit_failed(&run, &units[0].unit_id, "COMPILE_USAGE_UNKNOWN", "retry")
+        .unwrap();
+    store
+        .connection
+        .execute_batch("DROP TABLE unit_failure_runs; DELETE FROM unit_failures;")
+        .unwrap();
+    store.restore_failure_history(&run, &mut budget).unwrap();
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 1);
+    store
+        .connection
+        .execute_batch("DROP TABLE unit_failure_runs;")
+        .unwrap();
+    store.retry_failed(&run).unwrap();
+    store.restore_failure_history(&run, &mut budget).unwrap();
+    assert_eq!(store.summary(&run).unwrap().units_failed, 1);
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+    assert_eq!(
+        budget.status().unwrap().model_attempts,
+        held.model_attempts + 1
+    );
+}
+
+#[test]
+fn r01_legacy_unverifiable_failure_rolls_back_before_next_request() {
+    let (fixture, run, attempts) =
+        saved_recovery_fixture_with_transport(&["timeout", "paused", "pending"], "local_openai");
+    let before = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    store.connection.execute_batch("DROP TABLE unit_failure_runs; DROP TABLE unit_failures;
+        CREATE TRIGGER forbid_new BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT,'new request'); END;").unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE attempts SET request_sha256=?1 WHERE request_id=?2",
+            params![sha256(b"wrong"), attempts[0].request_id],
+        )
+        .unwrap();
+    let stopped = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert_eq!(stopped.error.unwrap().code, "COMPILE_FAILURE_HISTORY");
+    assert_eq!(stopped.budget, before.budget);
+    assert!(!table_exists(&store.connection, "unit_failure_runs").unwrap());
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+}
+
+#[test]
+fn r01_fifth_sent_failure_during_pause_blocks_the_sixth_on_resume() {
+    let (fixture, run, attempts) = saved_recovery_fixture(&[
+        "empty",
+        "timeout",
+        "candidate_failure",
+        "empty",
+        "paused",
+        "success",
+        "empty",
+        "empty",
+        "empty",
+        "empty",
+        "empty",
+        "success",
+    ]);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for error_code in [
+        "COMPILE_PAUSED",
+        "COMPILE_UNIT_FAILURES",
+        "COMPILE_UNIT_FAILURES",
+    ] {
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+        store.resume(&run).unwrap();
+        let error = super::super::execute(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            "",
+            &mut budget,
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), error_code);
+        assert_eq!(store.consecutive_failures(&run).unwrap(), 5);
+        let summary = store.summary(&run).unwrap();
+        assert_eq!(
+            (
+                summary.units_failed,
+                summary.units_confirmed,
+                summary.ir_revision
+            ),
+            (5, 0, 0)
+        );
+        let paid = budget.status().unwrap();
+        assert_eq!(paid.accounted_tokens, 550);
+        assert_eq!(paid.pending_reserved_tokens, 18000);
+        assert_eq!(
+            store.attempts_needing_recovery(&run).unwrap()[0].request_id,
+            attempts[5].request_id
+        );
+        assert_eq!(
+            budget
+                .attempt(&super::super::key(&run, &attempts[5]))
+                .unwrap()
+                .unwrap()
+                .state,
+            BudgetAttemptState::Sent
+        );
+    }
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    assert_eq!(
+        store
+            .query(&run, "issues", 0, 50, "COMPILE_NO_ATOMS")
+            .unwrap()["total"],
+        2
+    );
+    let retry = super::super::control(&fixture.project, &run, "retry").unwrap();
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 0);
+    assert_eq!(
+        (retry.units_failed, retry.units_confirmed, retry.attempts),
+        (0, 0, 12)
+    );
+    assert_eq!(retry.budget.unwrap()["pending_reserved_tokens"], 18000);
+}
+
+#[test]
+fn r01_success_after_four_sent_failures_resets_the_streak() {
+    let (fixture, run, attempts) = saved_recovery_fixture_with_transport(
+        &[
+            "empty",
+            "timeout",
+            "candidate_failure",
+            "paused",
+            "success",
+            "empty",
+            "empty",
+            "empty",
+            "empty",
+            "empty",
+            "success",
+        ],
+        "local_openai",
+    );
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let paused = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert_eq!(paused.units_failed, 4);
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 4);
+    let stopped = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+    assert_eq!(stopped.error.unwrap().code, "COMPILE_UNIT_FAILURES");
+    assert_eq!(
+        (
+            stopped.units_failed,
+            stopped.units_confirmed,
+            stopped.ir_revision
+        ),
+        (9, 1, 1)
+    );
+    assert_eq!(store.consecutive_failures(&run).unwrap(), 5);
+    assert_eq!(
+        store.attempts_needing_recovery(&run).unwrap()[0].request_id,
+        attempts[10].request_id
+    );
+    assert_eq!(stopped.budget.unwrap()["pending_reserved_tokens"], 6000);
+}
+
+#[test]
+fn r01_structured_service_errors_stop_on_200_without_refunding_unknown_usage() {
+    for detail in [
+        json!({"type":"authentication_error"}),
+        json!({"type":"authentication_failure","code":"invalid_token"}),
+        json!({"type":"authentication_failure"}),
+        json!({"code":"INVALID_TOKEN"}),
+        json!({"type":"authorization_failure"}),
+        json!({"code":"insufficient_scope"}),
+        json!({"code":"permission_denied"}),
+        json!({"code":"invalid_api_key"}),
+        json!({"status":"PERMISSION_DENIED"}),
+        json!({"code":403}),
+        json!({"type":"rate_limit_error"}),
+        json!({"code":"quota_exceeded"}),
+        json!({"type":"insufficient_quota","code":"insufficient_quota","param":null}),
+        json!({"type":"invalid_request_error","code":"billing_hard_limit_reached"}),
+        json!({"code":"insufficient_balance"}),
+        json!({"status":"RESOURCE_EXHAUSTED","code":8}),
+        json!({"code":"RateLimitExceeded"}),
+        json!({"type":"too_many_requests"}),
+        json!({"code":"API_KEY_INVALID"}),
+        json!({"code":"API_KEY_MISSING"}),
+        json!({"code":"REVOKED_API_KEY"}),
+        json!({"message":"未知服务拒绝"}),
+        json!({"vendor_status":"new_protocol_error"}),
+        json!({"type":"invalid_token_count","message":"authentication_failure"}),
+        json!({"type":"invalid_request_error","message":"authentication_error"}),
+        json!({"code":"invalid_request","message":"quota_exceeded"}),
+        json!({"code":"quota_exceeded_in_example"}),
+        json!({"code":"rate_limit_remaining"}),
+        json!({"code":"invalid_token_count"}),
+        json!("permission_denied"),
+        json!({"code":"authorization-denied"}),
+        json!({"statusCode":"429"}),
+    ] {
+        let (fixture, run, attempts) =
+            saved_recovery_fixture_with_transport(&["success", "success"], "local_openai");
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let directory = store.root.join(&attempts[0].directory);
+        let bytes = serde_json::to_vec(&json!({"error":detail})).unwrap();
+        let mut receipt: provider::Receipt =
+            serde_json::from_slice(&fs::read(directory.join("receipt.json")).unwrap()).unwrap();
+        receipt.response_sha256 = sha256(&bytes);
+        receipt.response_bytes = bytes.len() as u64;
+        fs::write(directory.join("response.bin"), bytes).unwrap();
+        fs::write(directory.join("receipt.json"), encoded(&receipt).unwrap()).unwrap();
+        for _ in 0..2 {
+            let stopped = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+            assert_eq!(stopped.error.unwrap().code, "COMPILE_SERVICE_STOP");
+            assert_eq!(
+                (
+                    stopped.units_confirmed,
+                    stopped.units_failed,
+                    stopped.attempts
+                ),
+                (0, 1, 2)
+            );
+            assert_eq!(
+                store.attempts_needing_recovery(&run).unwrap()[0].request_id,
+                attempts[1].request_id
+            );
+            let paid = stopped.budget.unwrap();
+            assert_eq!(paid["accounted_tokens"], 100);
+            assert_eq!(paid["pending_reserved_tokens"], 4000);
+        }
+        let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+        assert_eq!(
+            budget
+                .attempt(&super::super::key(&run, &attempts[0]))
+                .unwrap()
+                .unwrap()
+                .state,
+            BudgetAttemptState::Unknown
+        );
+    }
+}
+
+#[test]
+fn r01_auth_words_inside_valid_content_or_malformed_candidates_are_not_service_stops() {
+    assert!(!provider::service_error(
+        b"invalid_token authentication_failure"
+    ));
+    for value in [
+        json!({"choices":[{"message":{"content":"{\"error\":{\"code\":\"API_KEY_MISSING\"}}"}}]}),
+        json!({"choices":[{"message":{"content":"{malformed"}}]}),
+        json!({"choices":[]}),
+        json!({"choices":[{"message":{"content":"quota_exceeded"}}]}),
+        json!({"error":null}),
+        json!({"code":403}),
+        json!({"choices":[{"message":{"error":{"type":"authentication_error"}}}]}),
+    ] {
+        assert!(!provider::service_error(
+            &serde_json::to_vec(&value).unwrap()
+        ));
+    }
+    let fixture = Fixture::new(&[(
+        r#"Model error: {"error":{"type":"authentication_error"}}."#,
+        "text_ready",
+    )]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let (attempt, _) = fixture.sealed(&store, &run, &unit, &[], |_| {});
+    fixture.reserve_sent(&mut budget, &run, &attempt);
+    super::super::finish(
+        &fixture.project,
+        &run,
+        &store,
+        &fixture.config,
+        &mut budget,
+        &unit,
+        &attempt,
+        "",
+    )
+    .unwrap();
+    assert_eq!(store.summary(&run).unwrap().atoms, 1);
+    assert_eq!(budget.status().unwrap().pending_reserved_tokens, 0);
+}
+
+#[test]
+fn r01_http_temporary_failures_with_error_envelopes_continue_to_the_next_receipt() {
+    for status in ["408", "503", "timeout"] {
+        let (fixture, run, attempts) =
+            saved_recovery_fixture_with_transport(&[status, "success"], "local_openai");
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let directory = store.root.join(&attempts[0].directory);
+        let bytes = br#"{"error":{"message":"temporary outage"}}"#;
+        let mut receipt: provider::Receipt =
+            serde_json::from_slice(&fs::read(directory.join("receipt.json")).unwrap()).unwrap();
+        receipt.response_sha256 = sha256(bytes);
+        receipt.response_bytes = bytes.len() as u64;
+        fs::write(directory.join("response.bin"), bytes).unwrap();
+        fs::write(directory.join("receipt.json"), encoded(&receipt).unwrap()).unwrap();
+        let summary = super::super::run(&fixture.project, &run, Default::default()).unwrap();
+        assert!(summary.error.is_none());
+        assert_eq!((summary.units_failed, summary.units_confirmed), (1, 1));
+        assert_eq!(summary.budget.unwrap()["pending_reserved_tokens"], 2000);
+    }
+}
+
+#[test]
+fn r01_service_stop_is_atomic_and_never_consumes_the_next_receipt() {
+    for status in ["400", "401", "403", "429"] {
+        let (fixture, run, attempts) = saved_recovery_fixture(&[status, "success"]);
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let mut budget = BudgetAuthority::open(&fixture.config.usage_ledger).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failure = super::super::execute(
+            &fixture.project,
+            &run,
+            &store,
+            &fixture.config,
+            "",
+            &mut budget,
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(failure.code(), "COMPILE_SERVICE_STOP");
+        let stopped = super::super::run(&fixture.project, &run, cancel).unwrap();
+        assert_eq!(stopped.status, "failed");
+        assert_eq!(stopped.error.unwrap().code, "COMPILE_SERVICE_STOP");
+        assert_eq!(
+            (
+                stopped.units_confirmed,
+                stopped.units_failed,
+                stopped.retryable_units
+            ),
+            (0, 1, 1)
+        );
+        assert_eq!(
+            store.attempts_needing_recovery(&run).unwrap()[0].request_id,
+            attempts[1].request_id
+        );
+        let paid = budget.status().unwrap();
+        assert_eq!(
+            (paid.accounted_tokens, paid.pending_reserved_tokens),
+            (250, 2000)
+        );
+        assert_eq!(stopped.budget.unwrap(), json!(paid));
+    }
+}
+
+#[test]
+fn r01_blank_page_and_budget_snapshot_reexport_are_version_bound() {
+    let fixture = Fixture::new(&[("", "blank"), ("", "needs_ocr")]);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    assert!(fixture.prepare_all(&store, &run).is_empty());
+    super::super::finish_run(&store, &run).unwrap();
+    let summary = store.summary(&run).unwrap();
+    assert_eq!(
+        (
+            summary.blank_pages,
+            summary.pending_ocr_pages,
+            summary.unresolved_pages,
+            summary.units_total
+        ),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(
+        summary.bound_provider.unwrap(),
+        json!({"mode":"local_http_test","service":"http://127.0.0.1:1","model":"noetome-test-store"})
+    );
+    assert_eq!(
+        store.query(&run, "dispositions", 0, 1, "").unwrap()["total"],
+        0
+    );
+    let export_to =
+        |name| super::super::export(&fixture.project, &run, &fixture._temp.path().join(name));
+    let before = export_to("first").unwrap();
+    let other = store
+        .create_run(&fixture.config, std::slice::from_ref(&fixture.scope))
+        .unwrap();
+    let key = crate::production_budget::BudgetAttemptKey {
+        run_id: other,
+        unit_id: Uuid::new_v4().to_string(),
+        attempt_no: 1,
+        request_id: Uuid::new_v4().to_string(),
+    };
+    budget
+        .reserve(&BudgetRequest {
+            key: key.clone(),
+            request_sha256: sha256(b"other run"),
+            reserved_tokens: 3000,
+        })
+        .unwrap();
+    budget.mark_sent(&key).unwrap();
+    budget
+        .settle(
+            &key,
+            &BudgetSettlement {
+                network_attempts: 1,
+                usage: Some(crate::production_budget::BudgetUsage {
+                    input_tokens: 100,
+                    output_tokens: 50,
+                    total_tokens: 150,
+                }),
+                receipt_sha256: sha256(b"receipt"),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        super::super::status(&fixture.project, &run)
+            .unwrap()
+            .budget
+            .unwrap()["accounted_tokens"],
+        250
+    );
+    assert_eq!(before["summary"]["budget"]["accounted_tokens"], 100);
+    store
+        .connection
+        .execute_batch("DROP TABLE export_budget_pins")
+        .unwrap();
+    assert_eq!(before, export_to("second").unwrap());
+    let pages = store.query(&run, "pages", 0, 2, "").unwrap();
+    assert_eq!(pages["items"][0]["page_sha256"], fixture.pages[0].2);
+    assert_eq!(pages["items"][0]["units_total"], 0);
+    for wrong in ["unknown", "needs_ocr"] {
+        store
+            .connection
+            .execute("UPDATE pages SET status=?1 WHERE page_number=1", [wrong])
+            .unwrap();
+        assert!(export_to(wrong).is_err());
+    }
+    store
+        .connection
+        .execute("UPDATE pages SET status='blank' WHERE page_number=1", [])
+        .unwrap();
+    store
+        .connection
+        .execute("DELETE FROM export_budget_pins", [])
+        .unwrap();
+    assert!(export_to("missing-pin").is_err());
+    store.connection.execute("INSERT INTO export_budget_pins SELECT run_id,version,sha256 FROM export_budget_versions", []).unwrap();
+    assert_eq!(before, export_to("intact").unwrap());
+    store
+        .connection
+        .execute("DELETE FROM export_budget_versions", [])
+        .unwrap();
+    assert!(export_to("missing-snapshot").is_err());
+    assert_eq!(
+        store
+            .count_in(
+                &store.connection,
+                "SELECT count(*) FROM export_budget_versions WHERE run_id=?1",
+                &run
+            )
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
