@@ -4,7 +4,7 @@ import type { CompileWorkbench } from "./useCompile";
 import type { CorpusWorkbench } from "./useCorpus";
 import type { ModelStatus } from "./workbenchTypes";
 import { localError } from "./workbenchTypes";
-import { compileNeedsRetry, compileStatusLabel, evidenceIds, isCompileActive, parseCompileRanges, stringList, textField } from "./compileTypes";
+import { compileBlockReason, compileBudgetAllowsWork, compileNeedsRetry, compileStatusLabel, evidenceIds, isCompileActive, parseCompileRanges, stringList, textField } from "./compileTypes";
 import type { CompileScope } from "./compileTypes";
 import { PagePreview } from "./AppCorpus";
 
@@ -35,6 +35,8 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
   }
   const selectedPages = selection?.sources.reduce((sum, source) => sum + source.page_ranges.reduce((count, range) => count + range.end_page - range.start_page + 1, 0), 0) ?? (scopeMode === "all" ? fullPages : 0);
   const budget = run?.budget;
+  const blocked = run ? compileBlockReason(run) : "";
+  const binding = run?.bound_provider;
   const terminal = run?.status === "cancelled";
   const needsRetry = !terminal && compileNeedsRetry(run);
   async function pickParent() {
@@ -50,6 +52,7 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
         <div className="workflow-tabs" role="radiogroup" aria-label="整理范围"><label><input type="radio" name="compile-scope" value="all" checked={scopeMode === "all"} disabled={c.busy !== null} onChange={() => setScopeMode("all")} /> 整本资料</label><label><input type="radio" name="compile-scope" value="ranges" checked={scopeMode === "ranges"} disabled={c.busy !== null} onChange={() => setScopeMode("ranges")} /> 物理页范围</label></div>
         <div className="corpus-library" role="group" aria-label="选择整理资料">{eligible.map((source) => <div key={source.source_id} className="corpus-source"><label><input type="checkbox" checked={sourceIds.includes(source.source_id)} disabled={c.busy !== null} onChange={(event) => setSourceIds((ids) => event.target.checked ? [...ids, source.source_id] : ids.filter((id) => id !== source.source_id))} /> <strong>{source.display_name}</strong></label><span>原书 {source.page_count?.toLocaleString()} 页 · 全书待识别 {source.needs_ocr_pages.toLocaleString()} 页 · 全书失败 {source.failed_pages.toLocaleString()} 页</span>{scopeMode === "ranges" && sourceIds.includes(source.source_id) && <div className="project-path-row"><label htmlFor={`compile-range-${source.source_id}`}>物理页范围（一基，含端点）</label><input id={`compile-range-${source.source_id}`} value={rangeTexts[source.source_id] ?? ""} placeholder="例如：34-56 或 34-40, 45-56" disabled={c.busy !== null} onChange={(event) => setRangeTexts((previous) => ({ ...previous, [source.source_id]: event.target.value }))} /></div>}</div>)}</div>
         {rangeError && <p className="error-message" role="alert">{rangeError}</p>}
+        <p className="workflow-note">新任务模型：{model?.model || "尚未读取"}。切换服务不改变已有任务的绑定。</p>
         <p className="workflow-note">已选择 {sourceIds.length} 份资料，原书共 {fullPages.toLocaleString()} 个物理页。{!rangeError && <>本次整理 {selectedPages.toLocaleString()} 页，范围外 {(fullPages - selectedPages).toLocaleString()} 页。</>}建立任务后，点击“开始整理”才发送模型请求。</p>
         <div className="runtime-actions"><button className="button button-primary" disabled={c.busy !== null || sourceIds.length === 0 || !!rangeError} onClick={() => void c.create(sourceIds, selection)}>{c.busy === "create" ? "正在保存固定范围…" : scopeMode === "all" ? "建立整本任务" : "建立页范围任务"}</button><button className="button button-secondary" onClick={onModel}>模型与累计预算</button></div>
       </section>
@@ -62,16 +65,29 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
         <section className="command-card" aria-labelledby="compile-progress-title">
           <div className="command-heading"><div><h2 id="compile-progress-title">{compileStatusLabel[run.status] ?? run.status}</h2><p>未核验知识 · {["not_run", "not_measured"].includes(run.scientific_quality) ? "科学质量尚未测量" : run.scientific_quality} · 任务 {run.run_id}</p></div><span className="small-badge">{run.out_of_scope_pages > 0 ? "固定物理页范围" : "整本资料"}</span></div>
           <dl className="runtime-details model-details"><div><dt>原书总页数</dt><dd>{run.physical_pages.toLocaleString()} 页</dd></div><div><dt>所选页数</dt><dd>{run.selected_pages.toLocaleString()} 页</dd></div><div><dt>范围外页数</dt><dd>{run.out_of_scope_pages.toLocaleString()} 页</dd></div><div><dt>已尝试准备</dt><dd>{run.prepared_pages.toLocaleString()} 页</dd></div><div><dt>尚未准备</dt><dd>{run.unprepared_pages.toLocaleString()} 页</dd></div><div><dt>范围内失败页</dt><dd>{run.failed_pages.toLocaleString()} 页</dd></div><div><dt>已确认单元</dt><dd>{run.units_confirmed.toLocaleString()} / {run.units_total.toLocaleString()}</dd></div><div><dt>单元失败</dt><dd>{run.units_failed.toLocaleString()}</dd></div><div><dt>待 OCR 页</dt><dd>{run.pending_ocr_pages.toLocaleString()}</dd></div><div><dt>未解决页面</dt><dd>{run.unresolved_pages.toLocaleString()}</dd></div><div><dt>概念 / 原子 / 证据</dt><dd>{run.concepts.toLocaleString()} / {run.atoms.toLocaleString()} / {run.evidence.toLocaleString()}</dd></div><div><dt>本任务尝试次数</dt><dd>{run.attempts.toLocaleString()}</dd></div></dl>
+          <dl className="runtime-details model-details">
+            <div><dt>任务绑定服务</dt><dd>{binding ? `${binding.service} · ${binding.mode}` : "未知"}</dd></div>
+            <div><dt>任务绑定模型</dt><dd>{binding?.model || "未知"}</dd></div>
+            <div><dt>空白页</dt><dd>{run.blank_pages?.toLocaleString() ?? "未知"}</dd></div>
+            <div><dt>可重试单元</dt><dd>{terminal ? 0 : run.retryable_units?.toLocaleString() ?? "未知"}</dd></div>
+          </dl>
+          {!!run.dispositions && <p className="workflow-note">已记录 {run.dispositions} 条候选处置，其中拒绝 {run.rejected_candidates} 条。证据定位不代表语义已核验。</p>}
           <progress aria-label="所选范围单元进度" value={run.units_confirmed} max={Math.max(1, run.units_total)} />
           <p className="workflow-note">已尝试准备包含准备失败页，可与失败页重叠；准备、失败、待 OCR 和未解决页均只统计所选范围。空白页和待识别页不发送空内容；暂停会停止当前请求与后续调度，已实际收到的回执继续保存。</p>
           <ul className="workflow-note">{run.sources.map((source) => <li key={source.source_id}>{source.display_name}：{source.page_ranges?.map((range) => range.start_page === range.end_page ? `${range.start_page}` : `${range.start_page}–${range.end_page}`).join("、") ?? `1–${source.physical_pages}`}（物理页，含端点）</li>)}</ul>
           {budget ? <dl className="runtime-details model-details"><div><dt>累计已核算 Token</dt><dd>{budget.accounted_tokens.toLocaleString()}</dd></div><div><dt>待核算预留 Token</dt><dd>{budget.pending_reserved_tokens.toLocaleString()}</dd></div><div><dt>当前可用 Token</dt><dd>{budget.remaining_tokens.toLocaleString()}</dd></div><div><dt>累计模型尝试</dt><dd>{budget.model_attempts.toLocaleString()}</dd></div></dl> : <p className="workflow-note">累计预算尚不可读取。开始时由生产服务核对权威账本，缺失或未知用量不会当作零用量。</p>}
           {!!budget?.pending_reserved_tokens && <p className="workflow-note">存在尚未核算的请求预留，余额已扣除该部分。请求中断不自动释放未知用量。</p>}
+          {!terminal && budget && (budget.stopped || budget.remaining_tokens <= 0) && run.has_recoverable_attempt && <p className="workflow-note">可用额度已用尽。本任务仍有已预留的请求可恢复，先核对并结算已有回执。新请求须另获足额预留。</p>}
           {run.error && <p className="error-message" role="alert">{run.error.code}：{run.error.message}</p>}
           {needsRetry && <p className="workflow-note">任务仍保留错误，尚不能继续整理。请先检查上方失败原因，再选择“重试失败片段”，然后开始整理。</p>}
           {(needsRetry || run.units_failed > 0) && !terminal && <p className="workflow-note">每个失败片段最多发送第二次尝试；达到上限的片段继续保留失败记录。已确认知识不重发，旧请求的未知用量预留不释放。</p>}
-          <div className="runtime-actions">{!terminal && <button className="button button-primary" disabled={active || needsRetry || c.busy !== null || !model?.ready || !!budget?.stopped} onClick={() => void c.start(run.run_id)}>{active ? "正在自动分批整理…" : run.units_confirmed > 0 || run.status === "paused" ? "恢复整理" : "开始整理"}</button>}{!terminal && (needsRetry || run.units_failed > 0) && <button className="button button-secondary" disabled={active || c.busy !== null} onClick={() => void c.control("retry")}>{c.busy === "retry" ? "正在重新排队失败片段…" : "重试失败片段"}</button>}<button className="button button-secondary" disabled={!active || c.busy !== null} onClick={() => void c.control("pause")}>{c.busy === "pause" ? "正在保存暂停要求…" : "暂停整理"}</button><button className="button button-secondary" disabled={terminal || c.busy !== null} onClick={() => void c.control("cancel")}>取消任务</button></div>
-          {!model?.ready && !terminal && <p className="workflow-note">请在“模型与累计预算”中检查凭据与预算状态，然后开始整理。</p>}
+          {!active && <p className="workflow-note">{blocked || `仅使用任务绑定的服务与模型。继续前核对原账本与单次预留${binding?.mode === "live" ? "，云端需原凭据可用" : "，本地服务需可用"}。`}</p>}
+          <div className="runtime-actions">
+            {!terminal && <button className="button button-primary" disabled={active || !!blocked || c.busy !== null} onClick={() => void c.start(run.run_id)}>{active ? "正在自动分批整理…" : run.attempts > 0 || run.status === "paused" ? "恢复整理" : "开始整理"}</button>}
+            {!terminal && (needsRetry || !!run.retryable_units) && <button className="button button-secondary" disabled={active || c.busy !== null || !compileBudgetAllowsWork(run)} onClick={() => void c.control("retry")}>{c.busy === "retry" ? "正在重新排队失败片段…" : "重试失败片段"}</button>}
+            <button className="button button-secondary" disabled={!active || c.busy !== null} onClick={() => void c.control("pause")}>{c.busy === "pause" ? "正在保存暂停要求…" : "暂停整理"}</button>
+            <button className="button button-secondary" disabled={terminal || c.busy !== null} onClick={() => void c.control("cancel")}>取消任务</button>
+          </div>
           <details className="workflow-record"><summary>固定资料版本与任务记录</summary><pre tabIndex={0}>{JSON.stringify({ sources: run.sources, status: run.status, stage: run.stage, knowledge_status: run.knowledge_status, scientific_quality: run.scientific_quality, ir_revision: run.ir_revision, created_at: run.created_at }, null, 2)}</pre></details>
         </section>
         <section className="command-card" aria-labelledby="compile-knowledge-title" aria-busy={c.queryBusy}>

@@ -343,10 +343,11 @@ impl WorkbenchState {
         &self,
         project: &Path,
         run_id: &str,
+        pause_revision: u32,
     ) -> Result<noetome_cli::production_compile::RunSummary, String> {
         #[cfg(not(windows))]
         {
-            let _ = (project, run_id);
+            let _ = (project, run_id, pause_revision);
             Err("DESKTOP_MODEL_UNAVAILABLE：生产模型调用需要Windows CurrentUser DPAPI。".into())
         }
         #[cfg(windows)]
@@ -362,7 +363,7 @@ impl WorkbenchState {
                 // Local loopback has no DPAPI credential, so the credential bridge
                 // (which requires the file to exist) is bypassed and the CLI takes
                 // its two positional arguments directly.
-                run_bounded(
+                run_bounded_with_revision(
                     &cli_binary()?,
                     &[
                         "compile".into(),
@@ -373,6 +374,7 @@ impl WorkbenchState {
                     &Arc::new(AtomicBool::new(false)),
                     None,
                     0,
+                    Some(pause_revision),
                 )?
             } else {
                 let (credential, _) = profile_paths_in(&root, LIVE_LEDGER_NAME);
@@ -396,12 +398,13 @@ impl WorkbenchState {
                     "-CredentialFile".into(),
                     credential.into_os_string(),
                 ];
-                run_bounded(
+                run_bounded_with_revision(
                     &powershell()?,
                     &args,
                     &Arc::new(AtomicBool::new(false)),
                     None,
                     0,
+                    Some(pause_revision),
                 )?
             };
             if let Some(failure) = output.failure {
@@ -1050,10 +1053,26 @@ fn run_bounded(
     signal: Option<&Path>,
     timeout_ms: u64,
 ) -> Result<ChildOutput, String> {
+    run_bounded_with_revision(program, args, cancel, signal, timeout_ms, None)
+}
+fn run_bounded_with_revision(
+    program: &Path,
+    args: &[OsString],
+    cancel: &Arc<AtomicBool>,
+    signal: Option<&Path>,
+    timeout_ms: u64,
+    pause_revision: Option<u32>,
+) -> Result<ChildOutput, String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("DESKTOP_CANCELLED：已取消，未启动子进程。".into());
     }
     let mut wrap = CommandWrap::with_new(program, |command| {
+        if let Some(revision) = pause_revision {
+            command.env(
+                noetome_cli::production_compile::PAUSE_REVISION_ENV,
+                revision.to_string(),
+            );
+        }
         command
             .args(args)
             .stdin(Stdio::null())

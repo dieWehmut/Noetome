@@ -19,6 +19,9 @@ export interface CompileSource { source_id: string; source_sha256: string; displ
 export interface CompileBudget { accounted_tokens: number; pending_reserved_tokens: number; remaining_tokens: number; model_attempts: number; stopped?: boolean }
 export interface CompileRun {
   schema_version: number; run_id: string; status: string; stage: string; sources: CompileSource[];
+  bound_provider?: { mode: string; service: string; model: string } | null;
+  pause_revision?: number; has_recoverable_attempt?: boolean;
+  blank_pages?: number; retryable_units?: number; dispositions?: number; rejected_candidates?: number;
   physical_pages: number; selected_pages: number; out_of_scope_pages: number; request_strategy_version: number;
   prepared_pages: number; unprepared_pages: number; failed_pages: number; units_total: number; units_confirmed: number; units_failed: number;
   pending_ocr_pages: number; unresolved_pages: number; concepts: number; atoms: number; evidence: number;
@@ -38,6 +41,21 @@ export const compileStatusLabel: Record<string, string> = {
 };
 export function isCompileActive(run: CompileRun | null) { return !!run && ["running", "preparing"].includes(run.status); }
 export function compileNeedsRetry(run: CompileRun | null) { return run?.error != null; }
+export function compileBudgetAllowsWork(run: CompileRun) {
+  return !!run.budget && (run.has_recoverable_attempt === true || (!run.budget.stopped && run.budget.remaining_tokens > 0));
+}
+export function compileBlockReason(run: CompileRun) {
+  if (run.status === "cancelled") return "任务已取消，不能恢复。";
+  if (!run.bound_provider || !["live", "local_openai"].includes(run.bound_provider.mode)) return "无法确认桌面可用的原服务绑定。";
+  if (!run.budget) return "原服务的权威余额尚不可读。";
+  if (!compileBudgetAllowsWork(run)) return "原服务额度已用尽，本任务没有可恢复的预留请求。";
+  if (compileNeedsRetry(run)) return "需先处理错误并显式重试。";
+  if (run.has_recoverable_attempt) return "";
+  if (["finished", "completed"].includes(run.stage) && run.unprepared_pages === 0 && run.units_total === run.units_confirmed + run.units_failed) {
+    return run.retryable_units ? "未处理单元已清空，失败单元需要显式重试。" : "已无可调度单元。";
+  }
+  return "";
+}
 export function textField(row: Record<string, unknown>, name: string) { return typeof row[name] === "string" ? row[name] as string : ""; }
 export function stringList(row: Record<string, unknown>, name: string) { return Array.isArray(row[name]) ? (row[name] as unknown[]).filter((value): value is string => typeof value === "string") : []; }
 export function evidenceIds(row: Record<string, unknown>) {

@@ -137,10 +137,17 @@ async fn compile_create(
 async fn compile_run(
     project: String,
     run_id: String,
+    pause_revision: Option<u32>,
     state: tauri::State<'_, workbench::WorkbenchState>,
 ) -> Result<noetome_cli::production_compile::RunSummary, String> {
+    let revision = noetome_cli::production_compile::launch_pause_revision(
+        Path::new(&project),
+        &run_id,
+        pause_revision,
+    )
+    .map_err(|error| error.to_string())?;
     let state = state.inner().clone();
-    workbench_blocking(move || state.compile_run(Path::new(&project), &run_id)).await
+    workbench_blocking(move || state.compile_run(Path::new(&project), &run_id, revision)).await
 }
 #[tauri::command]
 async fn compile_list(

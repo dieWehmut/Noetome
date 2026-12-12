@@ -43,6 +43,10 @@ export default function useCompile(project: ProjectSummary | null) {
   selectedRef.current = dataGeneration === generation ? selectedId : null;
   const selected = dataGeneration === generation ? runs.find((run) => run.run_id === selectedId) ?? null : null;
 
+  const syncRunningIds = useCallback(() => {
+    if (scopeRef.current !== scope) return;
+    setRunningIds([...workers.current.entries()].filter(([key]) => key.startsWith(`${scope}\0`)).map(([, id]) => id));
+  }, [scope]);
   function acceptRun(run: CompileRun) {
     listRequest.current += 1;
     setRuns((previous) => previous.some((item) => item.run_id === run.run_id) ? previous.map((item) => item.run_id === run.run_id ? run : item) : [run, ...previous]);
@@ -57,27 +61,36 @@ export default function useCompile(project: ProjectSummary | null) {
       const target = selectedRef.current ?? result[0]?.run_id;
       if (target && result.some((run) => run.run_id === target)) {
         // List rows contain cheap persisted counts. Status supplies the current shared budget.
-        const status = await invoke<CompileRun>("compile_status", { project: projectPath, runId: target });
-        if (status.run_id !== target) throw new Error("DESKTOP_COMPILE_BINDING：状态返回了其他任务。");
-        result = result.map((run) => run.run_id === target ? status : run);
+        try {
+          const status = await invoke<CompileRun>("compile_status", { project: projectPath, runId: target });
+          if (status.run_id !== target) throw new Error("DESKTOP_COMPILE_BINDING：状态返回了其他任务。");
+          result = result.map((run) => run.run_id === target ? status : run);
+        } catch (cause) {
+          if (generationRef.current === generation && listRequest.current === request) setError(localError(cause));
+        }
       }
       if (generationRef.current !== generation || listRequest.current !== request) return;
-      setRuns((previous) => result.map((run) => ({ ...run, budget: run.budget ?? previous.find((item) => item.run_id === run.run_id)?.budget ?? null })));
+      setRuns(result);
       setSelectedId((id) => result.some((run) => run.run_id === id) ? id : result[0]?.run_id ?? null);
-    } catch (cause) { if (generationRef.current === generation) setError(localError(cause)); }
+    } catch (cause) {
+      if (generationRef.current === generation && listRequest.current === request) {
+        setRuns((previous) => previous.map((run) => ({ ...run, budget: null })));
+        setError(localError(cause));
+      }
+    }
     finally { if (listLock.current === generation) listLock.current = null; }
   }, [projectPath, generation]);
   useEffect(() => {
     setDataGeneration(generation); setRuns([]); setSelectedId(null); setKind("concepts"); setOffset(0); setSearch("");
     setQuery(null); setEvidence(null); setError(""); setQueryError(""); setEvidenceError(""); setNotice("");
     setBusy(null); setQueryBusy(false); setEvidenceBusy(false); setExportResult(null);
-    setRunningIds([...workers.current.entries()].filter(([key]) => key.startsWith(`${scope}\0`)).map(([, id]) => id));
+    syncRunningIds();
     operationLock.current = null;
     void refresh();
     if (!projectPath) return;
     const timer = window.setInterval(() => void refresh(), 2000);
     return () => window.clearInterval(timer);
-  }, [projectPath, generation, scope, refresh]);
+  }, [projectPath, generation, syncRunningIds, refresh]);
 
   const runId = selected?.run_id ?? null;
   const revision = selected?.ir_revision ?? 0;
@@ -111,17 +124,23 @@ export default function useCompile(project: ProjectSummary | null) {
   }
   async function start(id: string) {
     const key = `${scope}\0${id}`;
-    if (!projectPath || workers.current.has(key)) return;
-    if (compileNeedsRetry(runs.find((run) => run.run_id === id) ?? null)) {
+    if (!current() || !projectPath || workers.current.has(key)) return;
+    const run = runs.find((item) => item.run_id === id);
+    if (!run) return;
+    if (compileNeedsRetry(run)) {
       setError("请先检查失败原因并选择“重试失败片段”，再开始整理。");
       return;
     }
-    workers.current.set(key, id); setRunningIds((previous) => [...previous.filter((item) => item !== id), id]); setError("");
+    workers.current.set(key, id); syncRunningIds(); setError("");
     try {
-      const result = await invoke<CompileRun>("compile_run", { project: projectPath, runId: id });
+      const result = await invoke<CompileRun>("compile_run", { project: projectPath, runId: id, pauseRevision: run.pause_revision ?? 0 });
       if (current()) { if (result.run_id !== id) throw new Error("DESKTOP_COMPILE_BINDING：worker返回了其他任务。"); acceptRun(result); }
     } catch (cause) { if (current()) setError(localError(cause)); }
-    finally { workers.current.delete(key); if (current()) { setRunningIds((previous) => previous.filter((item) => item !== id)); void refresh(); } }
+    finally {
+      workers.current.delete(key);
+      syncRunningIds();
+      if (current()) void refresh();
+    }
   }
   function control(action: CompileControl) {
     const id = selected?.run_id;
