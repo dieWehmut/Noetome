@@ -6048,7 +6048,7 @@
       "id": "B20-R01",
       "title": "生产链路逐候选对账与失败恢复",
       "batch": "B20",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B20-T01"
       ],
@@ -6068,6 +6068,34 @@
           "note": "逐候选对账与来源保真、连续失败控制、空白页、固定预算快照及桌面实际绑定。仅合成HTTP与真实旧响应离线回放，不调用收费模型。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-12T16:04:11Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "五页逐候选对账、页面一致性、失败连计及旧库衔接、恢复绑定与固定预算导出已验收。科学质量和安装版阅读另计。",
+          "validation": [
+            "同版 8e6a6e5a 双独立 GO。WSL Rust 353、生产链 10、HTTP 20/20、T01 48/48、五页46=41+5、原件399不变。Windows Rust1690过3忽略、Python1584过44跳过、Node56及前端构建通过。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R01.md",
+              "sha256": "a8071c0b66009c03e7bd30056a490ee975d9a6719bbf61e19d01e5fd46695b08"
+            },
+            {
+              "path": "scripts/b20/replay_r01.py",
+              "sha256": "ecf4e62ef96f5f2c35f1be4cf6ab6f5ac5ad9ca9b33aad638cbceae0693ea552"
+            },
+            {
+              "path": "crates/noetome-cli/src/production_compile/r01_replay.rs",
+              "sha256": "4c3b3c889145558574f6048cc67d8dd2f8d56030f4f9b89a700840964e922784"
+            },
+            {
+              "path": "doc/technical/PRODUCTION_COMPILE_CONTRACT.md",
+              "sha256": "ecf3f074617ce53bce432b8d46c92f580105ab587cb5c44fb80a56ea4951b9a6"
+            }
+          ]
         }
       ]
     },
