@@ -7,6 +7,13 @@ mod ocr;
 #[cfg(windows)]
 mod process_host;
 mod store;
+
+pub(crate) fn valid_page_status(status: &str) -> bool {
+    matches!(
+        status,
+        "text_ready" | "needs_ocr" | "needs_review" | "ocr_ready" | "failed" | "blank"
+    )
+}
 #[cfg(test)]
 mod tests;
 mod worker;

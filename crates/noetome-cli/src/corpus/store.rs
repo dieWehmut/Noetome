@@ -2,6 +2,25 @@ use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{fs::File, path::PathBuf, time::Duration};
 
+fn valid_blank(page: &Value) -> bool {
+    page["status"] != "blank"
+        || (page["text"]
+            .as_str()
+            .is_some_and(|text| text.trim().is_empty())
+            && page["regions"].as_array().is_some_and(|regions| {
+                regions.iter().all(|region| {
+                    region["kind"] == "text"
+                        && region["text"]
+                            .as_str()
+                            .is_some_and(|text| text.trim().is_empty())
+                })
+            }))
+}
+
+fn status_conflict() -> ProjectError {
+    error("CORPUS_PAGE_CHANGED", "保存页状态与确认正文或摘要不符。")
+}
+
 const SCHEMA: &str = "
 CREATE TABLE metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1), project_id TEXT NOT NULL, schema_version INTEGER NOT NULL CHECK(schema_version=1));
 CREATE TABLE sources(source_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,selected_path TEXT NOT NULL,content_sha256 TEXT UNIQUE,byte_length INTEGER NOT NULL,status TEXT NOT NULL,page_count INTEGER,created_at TEXT NOT NULL,pause_requested INTEGER NOT NULL DEFAULT 0,error_code TEXT,error_message TEXT,preflight_json TEXT);
@@ -228,12 +247,23 @@ impl Repository {
                 "needs_review" => summary.review_pages += count,
                 "failed" => summary.failed_pages += count,
                 "blank" => summary.blank_pages += count,
-                _ => {}
+                "pending" => {}
+                _ => return Err(status_conflict()),
             }
         }
         // Text availability, OCR provenance, and review status are independent
         // dimensions: a recognized table can contain text and still need review.
-        let available:(u32,u32)=self.connection.query_row("SELECT coalesce(sum(CASE WHEN status!='failed' AND length(trim(json_extract(page_json,'$.text')))>0 THEN 1 ELSE 0 END),0),coalesce(sum(CASE WHEN status!='failed' AND json_extract(page_json,'$.parser.engine') IN ('mineru','paddleocr') THEN 1 ELSE 0 END),0) FROM pages WHERE source_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(ProjectError::database)?;
+        let available: (u32, u32, u32) = self.connection.query_row(
+            "SELECT count(*) FILTER (WHERE status!='failed' AND length(trim(json_extract(page_json,'$.text')))>0),
+                    count(*) FILTER (WHERE status!='failed' AND json_extract(page_json,'$.parser.engine') IN ('mineru','paddleocr')),
+                    count(*) FILTER (WHERE CASE WHEN status='pending' THEN page_json IS NOT NULL OR page_sha256 IS NOT NULL
+                        ELSE page_sha256 IS NULL OR json_extract(page_json,'$.status') IS NOT status END)
+             FROM pages WHERE source_id=?1",
+            [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).map_err(ProjectError::database)?;
+        if available.2 != 0 {
+            return Err(status_conflict());
+        }
         summary.text_pages = available.0;
         summary.ocr_pages = available.1;
         if summary.status == "acquiring" && !self.acquisition_active(id)? {
@@ -274,16 +304,15 @@ impl Repository {
         let mut pages = vec![];
         for row in rows {
             let (number, status, raw, hash) = row.map_err(ProjectError::database)?;
-            let page = if let Some(raw) = raw {
-                if Some(crate::text::sha256(raw.as_bytes())) != hash {
-                    return Err(error("CORPUS_PAGE_CHANGED", "保存页的字节摘要不匹配。"));
+            let page = match (raw, hash) {
+                (Some(raw), Some(hash)) => {
+                    self.checked_page(id, number, &raw, &hash, Some(&status))?
                 }
-                serde_json::from_str(&raw)
-                    .map_err(|e| error("CORPUS_PAGE_INVALID", e.to_string()))?
-            } else {
-                json!({"page_number":number,"status":status,"text":"","regions":[],"issues":[]})
+                (None, None) if status == "pending" => {
+                    json!({"page_number":number,"status":status,"text":"","regions":[],"issues":[]})
+                }
+                _ => return Err(status_conflict()),
             };
-            self.assets(id, &page)?;
             pages.push(page);
         }
         Ok(pages)
@@ -312,6 +341,7 @@ impl Repository {
         number: u32,
         raw: &str,
         sha: &str,
+        current_status: Option<&str>,
     ) -> Result<Value, ProjectError> {
         if raw.len() as u64 > MAX_PAGE_BYTES {
             return Err(error(
@@ -337,10 +367,10 @@ impl Repository {
             ));
         }
         let state = page["status"].as_str().unwrap_or_default();
-        if !matches!(
-            state,
-            "text_ready" | "needs_ocr" | "needs_review" | "ocr_ready" | "failed" | "blank"
-        ) {
+        if current_status.is_some_and(|status| status != state) {
+            return Err(status_conflict());
+        }
+        if !super::valid_page_status(state) || !valid_blank(&page) {
             return Err(error(
                 "CORPUS_PAGE_INVALID",
                 "固定页必须是已确认的页面状态。",
@@ -388,22 +418,22 @@ impl Repository {
 
     pub fn page_snapshot(&self, id: &str, number: u32) -> Result<Value, ProjectError> {
         self.check_page_number(id, number)?;
-        let record: Option<(Option<String>, Option<String>)> = self
+        let record: Option<(String, Option<String>, Option<String>)> = self
             .connection
             .query_row(
-                "SELECT page_json,page_sha256 FROM pages WHERE source_id=?1 AND page_number=?2",
+                "SELECT status,page_json,page_sha256 FROM pages WHERE source_id=?1 AND page_number=?2",
                 params![id, number],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(ProjectError::database)?;
-        let (Some(raw), Some(sha)) = record.unwrap_or((None, None)) else {
+        let Some((status, Some(raw), Some(sha))) = record else {
             return Err(error(
                 "CORPUS_PAGE_NOT_CONFIRMED",
                 "本页尚无已确认的正文与摘要。",
             ));
         };
-        let page = self.checked_page(id, number, &raw, &sha)?;
+        let page = self.checked_page(id, number, &raw, &sha, Some(&status))?;
         Ok(json!({"page_number":number,"page_sha256":sha,"page":page}))
     }
 
@@ -419,17 +449,22 @@ impl Repository {
         // A current page can also appear in history. Validate every matching
         // record so a corrupt duplicate cannot be hidden by a valid one.
         let mut query = self.connection.prepare(
-            "SELECT page_json FROM pages WHERE source_id=?1 AND page_number=?2 AND page_sha256=?3 UNION ALL SELECT page_json FROM page_revisions WHERE source_id=?1 AND page_number=?2 AND page_sha256=?3",
+            "SELECT page_json,status FROM pages WHERE source_id=?1 AND page_number=?2 AND page_sha256=?3
+             UNION ALL SELECT page_json,NULL FROM page_revisions WHERE source_id=?1 AND page_number=?2 AND page_sha256=?3",
         ).map_err(ProjectError::database)?;
         let rows = query
-            .query_map(params![id, number, sha], |r| r.get::<_, Option<String>>(0))
+            .query_map(params![id, number, sha], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            })
             .map_err(ProjectError::database)?;
         let mut result = None;
         for row in rows {
-            let raw = row
-                .map_err(ProjectError::database)?
-                .ok_or_else(|| error("CORPUS_PAGE_CHANGED", "固定页摘要缺少保存正文。"))?;
-            let page = self.checked_page(id, number, &raw, sha)?;
+            let (raw, status) = row.map_err(ProjectError::database)?;
+            let raw = raw.ok_or_else(status_conflict)?;
+            let page = self.checked_page(id, number, &raw, sha, status.as_deref())?;
             result = Some(page);
         }
         result.ok_or_else(|| {
@@ -571,17 +606,7 @@ impl Repository {
             .filter(|n| *n > 0 && *n <= u32::MAX as u64)
             .ok_or_else(|| error("CORPUS_PAGE_INVALID", "物理页号无效。"))?;
         let state = page["status"].as_str().unwrap_or_default().to_owned();
-        if ![
-            "text_ready",
-            "ocr_ready",
-            "needs_ocr",
-            "needs_review",
-            "failed",
-            "blank",
-        ]
-        .contains(&state.as_str())
-            || page["schema_version"] != 1
-        {
+        if !super::valid_page_status(&state) || !valid_blank(page) || page["schema_version"] != 1 {
             return Err(error(
                 "CORPUS_PAGE_INVALID",
                 "解析器返回了不支持的页状态或协议。",
