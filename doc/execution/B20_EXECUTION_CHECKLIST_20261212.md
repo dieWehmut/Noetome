@@ -1,5 +1,17 @@
 # B20 执行清单（主代理）
 
+## 路线 B 接续 · 2026-12-12
+
+工作树 Noetome-mainline，基线 14ff7697（远端 19c816ab），AGENTS.md 有两层本地改动，禁止代为暂存或提交。Windows 主代理维护工作树及验收。Windows 配置文件显示 low，实际会话强度未证实。依本轮用户指令在 WSL 指定 gpt-6.3-astra / max，项目锁内一次一项，禁止二次派发。
+
+1. T01 已在进行。冻结 25 失败和 23 成功对照，按 R1–R8 复核 102 原子、102 概念、138 证据，13 超时须进入失败处理，化学式误拒须隔离提交成功。保留整段违约失败，纠正历史统计和提交定位，不改旧库及原件，不调用产品模型。
+2. R01 对账候选，验证 46→41+5，空白页、连续失败、预算快照、实际服务绑定和恢复，定位与语义分开。
+3. R02 只读原库，版本化投影，主张核对、去重、主题和唯一主解释、可追溯草稿，在全新隔离库验读。仅 Berg 第1章 34–56 页，先离线。核对/协调/编排新增合计最多48次且最多500000 Token，沿用原累计额度、预留、结算和 diesw DeepSeek-Flash，单次输出≤8192、超时≤60秒，失败计次，未知占额，禁止自动换源或扩大；与历史抽取复测分列。
+4. 每项同一最终代码由两个新只读会话串行独立对抗审查。主代理复核差异、真实测试和证据，按路径提交，满足相关门槛再合并推送并核对。任一失败先修复复验，未实测不得推定通过。
+5. 原 T02/T03 推迟至 B20Q，待审草稿与签署后的正式章节口径分开。269 项签署保持 pending。用户生产 Vault 不参与。
+
+## 原执行记录（后续顺序以接续为准）
+
 日期：2026-12-12。状态：B20 已开卡，当前只启动 B20-T01；T02/T03 在前一卡真实验收后顺序启动，同一时间只有一个 `in_progress`。
 本文件是执行清单，不是验收通过或质量声明。唯一事实源仍是 `dev-log/tasks.json`。
 
@@ -14,9 +26,9 @@
 - 旧 run 的 25 个失败已从 `issues` 表逐条复核，失败码分布为：`EXTRACT_TIMEOUT` 13、`EXTRACT_API_INCOMPLETE` 9、`COMPILE_NO_ATOMS` 1、`COMPILE_EVIDENCE` 1、`EXTRACT_KNOWLEDGE` 1。不是 25 个独立质量单元，也不能与 85/98/103 相加。
 - 13 个超时 attempt 的 `response.bin` 为 0 字节，receipt `complete=false`、`failure_code=EXTRACT_TIMEOUT`；9 个 `finish_reason=length` 且 `completion_tokens=8192`，正文是推理散文而不是 JSON（`reasoning_tokens=8192` 实测仅 5/9：1 条 8116、3 条 usage 缺该明细）；1 个返回 `{"atoms":[]}`。
 - T01-D 用保存的 request/response 真实重放后的校验器结论（2026-12-12 复核）：
-  1. `crates/noetome-cli/src/production_compile/indexed_anchors.rs` 的 `span()` 拒绝任何“多锚点覆盖整个片段”的证据；2 锚点短片段天然覆盖全体，疑似误拒 `COMPILE_EVIDENCE`。
+  1. `crates/noetome-cli/src/production_compile/indexed_anchors.rs` 的 `span()` 拒绝任何“多锚点覆盖整个片段”的证据；2 锚点短片段天然覆盖全体，本例为模型全选违约，保留 `COMPILE_EVIDENCE`。
   2. `crates/noetome-cli/src/domain.rs` 的 `plain_text()` 把 `](`/`][`/`]:` 一律当 Markdown 链接；化学式 `[H+][OH−]/[H2O]` 命中 `][`，**已用真实重放确认是误拒**并已最小修复；整片段证据那条是模型违反现行“多编号不能全选”契约，规则保留，未改 `indexed_anchors::span()`。
-- 以上两点只是静态定位，必须用保存的 request/response 走真实 `prepare/decode` 路径复现，不得据代码阅读宣称已修复。
+- 解码与提交分别验证。原请求与重建请求分列，提示词漂移不能绕过生产提交校验。
 
 ## 1. 本批范围与结束条件
 
@@ -33,11 +45,11 @@ T01 不调用收费模型；T02 的真实模型对照必须绑定 T01 冻结的�
 | T01-A 冻结清单 | 原书SHA、23页页指纹、v6 run、173参考+errata、413候选、四份评审、125 attempts/25 failed 的哈希与路径；仓库外证据只记摘要 | `doc/validation/assets/B20-T01/freeze-manifest.json`、`freeze-report.md` | 所有条目可复算；缺失项明列；不复制教材原文 |
 | T01-B 人工审阅工作簿 | 173 atoms+40 visuals+36 formulas+20 unknowns 逐条工作簿、分类/映射/排除理由/签署表；human_review=pending | `doc/validation/assets/B20-T01/review-workbook.*`、`signoff-status.json` | 173/40/36/20 完整；每条有ID、页、主张、当前AI状态、签署栏；不含伪造签名 |
 | T01-C 失败归因 | 125 attempts→unit→5类失败码→责任层→失败断言；按 unit_id 去重 | `doc/validation/assets/B20-T01/failure-attribution.json`、`failure-attribution.md` | 100+25 可复算；13/9/1/1/1 与 issues 表一致；明确模型/网络/校验器责任层 |
-| T01-D 离线重放 | 从保存的 request-body/response/receipt + unit/page 重建 `Prepared`，走真实 `provider::prepare_with_source_page`/`decode`；先 RED 后最小修复两个校验器误拒；不改旧 run/旧 DB | `crates/noetome-cli/src/production_compile/replay_tests.rs`（新）、`indexed_anchors.rs`、`domain.rs`、`mod.rs` 注册；仓库外 fixture | 13 超时/9 截断/1 空响应断言稳定；2 个误拒 RED→GREEN；`cargo test` 聚焦通过 |
+| T01-D 离线重放 | 从保存的 request-body/response/receipt + unit/page 重建 `Prepared`，走真实 `provider::prepare_with_source_page`/`decode`；保留 S4 违约失败，仅修复 S5 误拒；不改旧 run/旧 DB | `crates/noetome-cli/src/production_compile/replay_tests.rs`（新）、`indexed_anchors.rs`、`domain.rs`、`mod.rs` 注册；仓库外 fixture | 13 超时/9 截断/1 空响应断言稳定；S4 保持失败、S5 隔离提交 RED→GREEN，23 个成功对照重放；`cargo test` 聚焦通过 |
 | T01-E 小样冻结 | 复测页/unit、分层、样本数、排除理由、盲审材料、通过阈值；不自动扩范围 | `doc/validation/assets/B20-T01/retest-freeze.json`、`retest-freeze.md` | 在真实结果前冻结；含预算上限与人工盲审表；T01 不调用模型 |
 | T01-F 审查与账本 | 2 个以上独立子代理对抗审查（代码/证据各一），修复后复审；devlog complete；提交/推送/远端核对 | 审查报告在 assets；账本/提交 | 审查实际返回 GO；未闭合项单列 |
 
-T01 验收口径：可复算的冻结清单 + 完整审阅工作簿（待签）+ 25 失败归因 + 真实 RED 与两个最小修复 GREEN + 冻结小样；不宣称人工 gold 已签或章节质量通过。
+T01 验收口径：可复算的冻结清单 + 完整审阅工作簿（待签）+ 25 失败归因 + 真实 S5 误拒 RED→GREEN 与 S4 契约保持 + 冻结小样；不宣称人工 gold 已签或章节质量通过。
 
 ## 3. B20-T02 执行包（T01 通过后启动）
 
