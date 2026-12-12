@@ -532,4 +532,36 @@ mod local_tests {
         c.model = "other".into();
         assert!(validate_config(&c).is_err());
     }
+
+    #[test]
+    fn cloud_live_rejects_non_env_mode_and_wrong_env() {
+        let mut c = CompileConfig {
+            schema_version: 1,
+            endpoint: "https://ai-ext.diesw.tech/v1/chat/completions".into(),
+            model: "DeepSeek-Flash".into(),
+            credential_env: "NOETOME_DIESW_API_KEY".into(),
+            credential_mode: Some("env".into()),
+            reasoning_effort: None,
+            transport_mode: "live".into(),
+            usage_ledger: "tangmao-deepseek.usage.json".into(),
+            max_chunk_bytes: 2048,
+            max_output_tokens: 8192,
+            request_timeout_ms: 60000,
+            request_strategy_version: None,
+        };
+        validate_config(&c).unwrap();
+        c.credential_mode = Some("none".into());
+        assert_eq!(
+            validate_config(&c).unwrap_err().code(),
+            "COMPILE_CREDENTIAL_MODE"
+        );
+        c.credential_mode = None;
+        c.credential_env = "NOETOME_OTHER_KEY".into();
+        assert_eq!(validate_config(&c).unwrap_err().code(), "COMPILE_CONFIG");
+        c.credential_env.clear();
+        assert_eq!(validate_config(&c).unwrap_err().code(), "COMPILE_CONFIG");
+        c.credential_env = "NOETOME_DIESW_API_KEY".into();
+        c.endpoint = "http://ai-ext.diesw.tech/v1/chat/completions".into();
+        assert_eq!(validate_config(&c).unwrap_err().code(), "COMPILE_CONFIG");
+    }
 }
