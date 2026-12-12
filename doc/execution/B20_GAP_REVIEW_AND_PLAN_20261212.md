@@ -147,6 +147,59 @@ B20 尚未写入账本或启动。以下三卡按顺序执行；每张卡开始�
 验收：OCR文字、表格、图注、坐标及23页逐页/区域对账单列验收；39项必需视觉和36公式分别记录语义通过、合规回退、阻断，回退/阻断不计入语义通过数，原图存在或LaTeX可渲染不等于理解。未知不伪作解决；全部attempt与IR/笔记对账，必要/关键/准确/证据/定位/严重错误/人工门全部真实通过才能称本章合格。仍有必需知识未解决时只能保持needs_review/部分完成。
 出口：本章未过则继续修质量，不进入整书；本章通过后才建B21整书卡，并先跑710页扫描书整书来源/OCR门，再跑知识编译。
 
+## 5A. 本地 OCR / SVG 双模型补充（2026-12-12 真实探测后）
+
+### 5A.1 实测状态与决策
+
+用户要求验证本机 Unlimited-OCR-2 与 Unlimited-SVG，并把可选本地 OCR、图表重绘、用户服务地址/API key 和回退纳入本批。已用 DSH 已保存的本地凭据安全完成 API 鉴权；密钥、Authorization 头和凭据正文未进入项目或报告。
+
+| 能力 | 实际结果 | 本批定位 |
+| --- | --- | --- |
+| Unlimited-OCR-2 | LM Studio `/v1/models` 与 `/api/v0/models` 鉴权 200；真实图像请求 HTTP 400，日志 `unknown model architecture: 'unlimited-ocr2'`，没有 OCR 输出。转换仓库要求专用 llama.cpp 路径，普通 LM Studio llama.cpp 当前不兼容。 | 保留候选；先补隔离、固定版本的兼容运行时并真实握手。运行时阻断不妨碍 SVG/离线契约并行，但不能发整书或宣称 OCR 可用。 |
+| Unlimited-SVG | 实际加载 `deepseek2-ocr`；简单 PNG 和真实教材 JPEG 均通过 `/v1/chat/completions` 返回 SVG。简单样例约1.36秒；教材两次分别约4.51/4.19秒，XML有效且隔离浏览器可渲染。 | 可以做隔离候选适配和参数矩阵；不得直接替换原图或自动创建知识事实。 |
+
+教材图是 B16-T02 冻结样本的 `page_0_chart_11.jpg`，SHA256 `b3d5fb79998f0fafc42cd0540d3e31b6588b18ec780a42f134569f9d3e933098`。第一次输出重复 LUCA、漏 `(LUCA)`、把 `Archaea` 写成 `Archea`，标签/图标重叠且根部关系偏移；第二次改善 LUCA/Archaea，但漏 Bacteria 标签且仍有重叠/几何差异。原图没有作者签署的科学参考 SVG，因此只作有限真实输入探针，不称真实教材重绘质量通过。
+
+参数事实：两次教材调用使用 `prompt=<image> SVG:`、`temperature=0`、`max_tokens=8192`；输出 SHA 不同，低温不等于确定性或语义通过。没有修改 LM Studio 默认 `temperature=0.6`；当前 SVG 实例并发4，默认32,768上下文，单槽/32,768/全GPU资源估算4.97 GiB。OCR在相同上下文/单槽/全GPU估算7.62 GiB只是估算，不是加载成功。后续参数实验须先评估单槽、空闲卸载、视觉投影位置和Flash Attention实际支持，不把CLI不存在的选项写入生产配置。
+
+### 5A.2 不破坏现有保护的产品契约
+
+- 新建**按用途隔离**的本地多模态 profile：`purpose=ocr|svg`、完整服务地址、模型名、认证方式、加密凭据引用、超时/字节/页数/重试限额、协议和适配器指纹。用户通过原生遮蔽/DPAPI入口配置 key；Noetome不读取或复制DSH凭据仓库，不把key存进项目、任务卡、截图、日志或诊断。
+- `credential_mode=none|bearer` 仅用于新的多模态 profile；`bearer` 必须引用本profile用户输入且经本机DPAPI加密的凭据，不得隐式回退云端env或复用云端凭据；`none` 不发Authorization且仅允许字面loopback。远程仅在用户明确授权该主机/外发范围后允许HTTPS，禁止redirect、DNS重绑定及URL内凭据。UI和后端使用同一校验入口，地址/模型可填但model非空，endpoint/path/限额必须校验。不得为了 key 全局取消 `local_openai` 的无密钥保护。现有 `crates/noetome-cli/src/production_compile/provider.rs:38-46,82-91` 与桌面固定握手继续不变。地址、模型、用途、profile或probe改变均使旧probe失效。
+- 不复用严格知识抽取JSON schema。OCR接受页图，返回候选文字、原始响应SHA、区域/坐标状态、未知项和质量状态；SVG接受原图及经授权的局部上下文，返回原始SVG、静态消毒结果、原图映射、未知项和审查状态。二者都不能直接改写知识原子、作者语义或已发布笔记。
+- 状态分开：`configured`（已保存）、`probe_passed`（协议可用）、`candidate_unreviewed`、`source_accepted`、`human/scientific_reviewed`。`/v1/models`存在、HTTP200、XML可解析、图片可渲染、mock通过均不等于科学通过。响应先按字节/时间限额流式读取再解析，原始响应默认不保存，必要摘要限长脱敏。SVG先消毒再隔离渲染，默认不下载任何URL。
+- OCR 失败/不兼容：明确标记 `blocked/unsupported` 和原因，在允许时以同一来源质量门调用 MinerU；MinerU也不合格则保持 `needs_ocr/failed/needs_review`，不以空白或回退冒充成功。没有可靠bbox时保存`bbox=null/coordinates_status=unknown`，不补零或以全页冒充精确坐标。专用OCR运行时、固定MinerU profile和parser `.venv`分离，不自动安装；新运行配置需有进程树强杀、邻居页/旧revision/已确认产物不变的测试。旧专用MinerU缺模块故障单独归因，不连带SVG/文本parser。
+- SVG 失败/缺标签/错误关系/原图revision变化：优先 `original_image + needs_review`。静态SVG消毒、XML、渲染和原图并排核对分别留证；脚本、事件、外部资源和未授权网络引用拒绝。原图回退是合法部分结果，不计入新模型语义通过，也不得写`scientific_quality=passed`。缺/未知bbox、非法坐标或图注/表格/公式语义拒绝时，OCR不能晋级；SVG科学审查前只能显示为`unreviewed`候选，不能标“重绘成功”。
+
+### 5A.3 装入三张卡的并行工作包
+
+**旧系统先行回归闸（属于T01入口，不增加第四卡）**：当前HEAD先重放现有local_openai的none/loopback/固定路径、云端指定env和错误配置拒绝；同步建立新多模态的none无Authorization、bearer仅预期Authorization、401/403脱敏及错误端点/模型/profile变更失效负例。保存程序、配置、输入、结果和审查版本后才允许改新profile认证。旧知识编译的credential_mode、env分支和桌面握手不得放宽。最终再于T03或本批主出口复跑完整兼容回归。
+
+并行只发生在**同一卡内**；三卡仍顺序执行且只有一个 `in_progress`。每条实现分工使用互斥文件/工作树，主执行者串行合并、复核最终diff、运行适用检查并派独立对抗审查。运行时探针/教材对照、离线契约、界面和科学参考准备可以并行；OCR-2不兼容不是其他线的共同锁，但阻塞它自己的真实批量验收。
+
+| 卡 | 可并行的实现/证据工作包（互斥写入） | 共享集成点/出口 |
+| --- | --- | --- |
+| **T01 人工参考与离线契约** | A 人工gold、attempt→unit归因、冻结样本/参考清单；B 公共 transport、端点/密钥脱敏、错误码；C OCR请求与候选归一化；D SVG请求、静态消毒/预览契约；E 双用途桌面设置与原生凭据入口；F OCR专用运行时版本/补丁/资源可复现预检。 | 主执行者独占最终DTO/profile和合并。先交付离线契约与反例；OCR/SVG各自真实probe只决定其协议状态。OCR不兼容保持blocked，SVG保留候选，不宣称模型质量。 |
+| **T02 文本质量与OCR来源适配** | A 文本主张/证据/笔记原缺陷最小修复；B OCR页候选与MinerU回退、事务/重试；C OCR对照与来源对账工具；D 桌面双模型状态、回退/问题只读投影；E 独立故障、认证、取消、恶意输入和敏感日志测试。 | 主执行者独占生产IR、revision与主链集成。OCR候选先成为来源候选，只有通过来源质量门才进入精确证据编译；不能让OCR直接生成知识事实。原本章质量门不降低，未通过不扩大整书。 |
+| **T03 视觉/公式、OCR与当前章放行** | A SVG隔离预览和原图映射；B OCR文字/表格/图注/坐标人工对账；C SVG参数矩阵（温度、提示、max tokens、上下文、单槽/Flash/视觉位置）；D 独立科学评估；E 恶意SVG、原图回退、发布字节/阅读验证。 | 主执行者独占发布控制与最终科学报告。40视觉/36公式/20未知及OCR参考具名签署在前；真实图逐项检查标签、关系、图例、单位、坐标和未知。回退不算语义通过，本章未过不进整书。 |
+
+共享 `workbench.rs`、持久store、公共DTO和`image_fidelity.rs`不可多人同时改。每个实现分支或工作树先跑本地聚焦测试，主执行者再串行集成；子代理不能各自启动T02/T03、收费模型、整书或生产Vault。多个独立只读审查需真实完成，运行中不算GO。开工前为A–F分配具体新模块和独立测试路径，主执行者独占上述共享文件；共享schema只能由指定一人修改，重叠工作排队，不以不同分支掩盖写冲突。
+
+### 5A.4 三条流水线与详细闸门
+
+**晋级顺序**：T01交付统一候选/parser和离线fixture，未审候选默认`unreviewed/pending/not_run/published=false`；T02的既有文本修复不消费未审OCR revision；来源/科学人工门在消费之前完成。若T03才完成该签署，新OCR revision只能作为后续新一轮T02或明确重开的卡的输入，不能让当前T02依赖未来T03的结果。旧32页保留4页先验+28页后验工程观察，不整体倒签独立gold；新23页、40视觉、36公式、20未知在新run前由具名人工冻结分母、交集/并集、排除理由和签名。
+
+1. **OCR**：选定页和原件SHA → 隔离渲染/坐标变换 → 端点/凭据/能力握手 → 专用运行时探测 → 有界单页调用 → 保存原始输出与问题 → 文字/表格/图注/坐标来源门 → 可选MinerU同页对照 → 新revision → 精确证据编译。任何不兼容、输出缺页、坐标不可靠均停在其状态，不以`ocr_ready`跳过人工。
+2. **SVG**：选定原图/作者声明 → 原图SHA/上下文授权 → 图像probe → 生成原始候选 → XML/静态消毒/隔离渲染 → 原图元素/关系/标签/单位逐项核对 → 人工确认或原图回退 → 双版Obsidian阅读。SVG可编辑与科学正确分别签署。
+3. **参数/回退**：先固定输入、程序/模型指纹和请求参数 → 保存响应与质量矩阵 → 仅对本轮profile或隔离测试配置做最小变更 → 重新探测和比较 → 质量失败退回先前验证配置或MinerU/原图。禁止无回执覆盖全局默认、并行加载多个重型视觉实例、为追求美观删除难题或跳过原文核对。
+
+### 5A.5 验收证据与实测文件
+
+- 原始探针证据只放隔离的 `D:/NoetomeBuilds/b20-local-model-probes-20261212`，仓库仅保存不含密钥的摘要、指纹和边界；教材原件/响应不复制到公开仓库。
+- 独立API复核：[B20-lmstudio-api-probe-20261212.md](../validation/assets/B20-lmstudio-api-probe-20261212.md)。其OCR PNG请求失败、SVG data URL拒绝分别保留；主代理随后使用PNG/JPEG data URL成功调用SVG，不能把SVG-data URL错误外推为SVG架构不支持。
+- 独立适配设计：[B20-local-model-adapter-design-20261212.md](../validation/assets/B20-local-model-adapter-design-20261212.md)。它是未调用模型的设计建议；真实服务事实由主代理实测补充，不能将文档的未探测前提误读为SVG仍不可用。
+- 本轮综合回执：[B20-lmstudio-local-model-probes-20261212.md](../validation/assets/B20-lmstudio-local-model-probes-20261212.md)。真实教材只有两次有限SVG探针；OCR-2没有可用文字/坐标结果，正式OCR对照仍待兼容运行时。
+
 ## 6. 后续阶段门与依赖
 
 1. **B21候选：0.3真实单书整链**：基于已通过的同章策略，冻结单书分母；全书OCR/文字页、持久IR、动态批处理、恢复/重试、预算、GUI、严格导出、新Vault双版阅读和同源安装生命周期。任何困难页保留问题，不以输入登记或文件导出代替知识完成。
