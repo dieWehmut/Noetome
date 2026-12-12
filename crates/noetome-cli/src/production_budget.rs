@@ -623,16 +623,55 @@ impl BudgetAuthority {
         Ok(())
     }
 
-    pub fn status(&mut self) -> Result<BudgetStatus, ProjectError> {
+    fn read_projection(&mut self) -> Result<Projection, ProjectError> {
         self.guard()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(database)?;
-        let status = projected(&transaction, &self.owner, &self.owner_json)?.status;
+        let view = projected(&transaction, &self.owner, &self.owner_json)?;
         transaction.commit().map_err(database)?;
         self.guard()?;
-        Ok(status)
+        Ok(view)
+    }
+
+    pub fn status(&mut self) -> Result<BudgetStatus, ProjectError> {
+        Ok(self.read_projection()?.status)
+    }
+
+    pub(crate) fn verify_no_requests(
+        &mut self,
+        claims: &[(BudgetAttemptKey, String, Option<String>)],
+    ) -> Result<(), ProjectError> {
+        let view = self.read_projection()?;
+        for (attempt, request_sha, receipt_sha) in claims {
+            let valid = match view.attempts.get(&key(attempt)?) {
+                Some(record) => {
+                    record.state == BudgetAttemptState::NotSent
+                        && record.request.request_sha256 == *request_sha
+                        && record.settlement.as_ref().is_some_and(|receipt| {
+                            receipt.network_attempts == 0
+                                && receipt_sha
+                                    .as_ref()
+                                    .is_none_or(|saved| saved == &receipt.receipt_sha256)
+                        })
+                }
+                None => {
+                    receipt_sha.is_none()
+                        && !view.attempts.values().any(|record| {
+                            let other = &record.request.key;
+                            other.request_id == attempt.request_id
+                                || (other.run_id == attempt.run_id
+                                    && other.unit_id == attempt.unit_id
+                                    && other.attempt_no == attempt.attempt_no)
+                        })
+                }
+            };
+            if !valid {
+                return Err(invalid("零发送声明与权威请求身份或结算不一致。"));
+            }
+        }
+        Ok(())
     }
 
     /// Idempotent reservation never restores a settled reservation. Different
@@ -657,14 +696,24 @@ impl BudgetAuthority {
             }
             previous.clone()
         } else {
+            let mut used = 0;
             for previous in view.attempts.values() {
                 let k = &previous.request.key;
+                let same_unit = k.run_id == request.key.run_id && k.unit_id == request.key.unit_id;
                 if k.request_id == request.key.request_id
-                    || (k.run_id == request.key.run_id
-                        && k.unit_id == request.key.unit_id
-                        && k.attempt_no == request.key.attempt_no)
+                    || (same_unit && k.attempt_no == request.key.attempt_no)
                 {
                     return Err(invalid("请求UUID或逻辑attempt已经被另一请求占用。"));
+                }
+                if same_unit && previous.state != BudgetAttemptState::NotSent {
+                    used += 1;
+                    if used >= 2 {
+                        return Err(ProjectError::new(
+                            "COMPILE_ATTEMPT_LIMIT",
+                            3,
+                            "本单元已有两次非零或未决预留。",
+                        ));
+                    }
                 }
             }
             if view.status.stopped || request.reserved_tokens > view.status.remaining_tokens {
@@ -695,6 +744,15 @@ impl BudgetAuthority {
     /// A successful return grants send permission once. A repeat call cannot
     /// grant it again, even after restart or with an otherwise identical body.
     pub fn mark_sent(&mut self, attempt: &BudgetAttemptKey) -> Result<(), ProjectError> {
+        self.mark_sent_if(attempt, || Ok(()))?;
+        self.guard()
+    }
+
+    pub(crate) fn mark_sent_if(
+        &mut self,
+        attempt: &BudgetAttemptKey,
+        before_commit: impl FnOnce() -> Result<(), ProjectError>,
+    ) -> Result<(), ProjectError> {
         let encoded_key = key(attempt)?;
         self.guard()?;
         let transaction = self
@@ -727,9 +785,8 @@ impl BudgetAuthority {
                 key: attempt.clone(),
             },
         )?;
-        transaction.commit().map_err(database)?;
-        self.guard()?;
-        Ok(())
+        before_commit()?;
+        transaction.commit().map_err(database)
     }
 
     /// The caller must persist and validate the bound transport receipt first.
@@ -786,18 +843,7 @@ impl BudgetAuthority {
         attempt: &BudgetAttemptKey,
     ) -> Result<Option<BudgetAttempt>, ProjectError> {
         let encoded_key = key(attempt)?;
-        self.guard()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(database)?;
-        let value = projected(&transaction, &self.owner, &self.owner_json)?
-            .attempts
-            .get(&encoded_key)
-            .cloned();
-        transaction.commit().map_err(database)?;
-        self.guard()?;
-        Ok(value)
+        Ok(self.read_projection()?.attempts.remove(&encoded_key))
     }
 }
 

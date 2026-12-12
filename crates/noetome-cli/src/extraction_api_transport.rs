@@ -1,7 +1,6 @@
 //! One bounded native HTTP request; receipts survive cancellation and errors.
 use crate::project::ProjectError;
 use std::future::Future;
-use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -28,8 +27,37 @@ pub(crate) fn send(
     max_response_bytes: usize,
     check: &dyn Fn() -> Result<(), ProjectError>,
 ) -> Result<TransportResult, ProjectError> {
-    check()?;
+    send_with_start(
+        endpoint,
+        bearer,
+        body,
+        timeout,
+        max_response_bytes,
+        &|_| check(),
+        |_| Ok(()),
+    )
+}
+pub(crate) fn send_with_start(
+    endpoint: &str,
+    bearer: &str,
+    body: &[u8],
+    timeout: Duration,
+    max_response_bytes: usize,
+    check: &dyn Fn(bool) -> Result<(), ProjectError>,
+    on_start: impl FnOnce(&dyn Fn() -> Result<(), ProjectError>) -> Result<(), ProjectError>,
+) -> Result<TransportResult, ProjectError> {
+    check(false)?;
     let start = Instant::now();
+    let check_deadline = || {
+        if start.elapsed() >= timeout {
+            return Err(failure("EXTRACT_TIMEOUT"));
+        }
+        Ok(())
+    };
+    let recheck = |started| {
+        check(started)?;
+        check_deadline()
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -54,7 +82,7 @@ pub(crate) fn send(
         .body(body.to_vec())
         .build()
         .map_err(|_| failure("EXTRACT_API_TRANSPORT"))?;
-    check()?;
+    check(false)?;
     let mut result = TransportResult {
         status: None,
         request_id: None,
@@ -64,7 +92,7 @@ pub(crate) fn send(
         failure: None,
     };
     let outcome = runtime.block_on(async {
-        check()?;
+        check(false)?;
         let network = async {
             result.attempts = 1;
             let mut response = client
@@ -104,21 +132,18 @@ pub(crate) fn send(
         };
         let mut network = std::pin::pin!(network);
         let mut tick = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
+        let mut start_request = Some(on_start);
         futures_util::future::poll_fn(|cx| {
-            if start.elapsed() >= timeout {
-                return Poll::Ready(Err(failure("EXTRACT_TIMEOUT")));
-            }
+            check_deadline()?;
             if tick.as_mut().poll(cx).is_ready() {
-                if let Err(error) = check() {
-                    return Poll::Ready(Err(error));
-                }
-                if start.elapsed() >= timeout {
-                    return Poll::Ready(Err(failure("EXTRACT_TIMEOUT")));
-                }
+                recheck(start_request.is_none())?;
                 tick.as_mut()
                     .reset(tokio::time::Instant::now() + Duration::from_millis(5));
                 // Register the timer waker even if the network stays pending forever.
                 let _ = tick.as_mut().poll(cx);
+            }
+            if let Some(begin) = start_request.take() {
+                begin(&|| recheck(false))?;
             }
             network.as_mut().poll(cx)
         })
