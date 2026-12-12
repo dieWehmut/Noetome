@@ -5948,7 +5948,7 @@
       "id": "B20-T01",
       "title": "人工参考冻结、失败归因与离线回归",
       "batch": "B20",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [],
       "requirements": [],
       "acceptance": [
@@ -5968,6 +5968,42 @@
           "note": "本轮范围：冻结参考与失败归因；保存请求/响应离线重放先RED再最小修复两个校验器误拒；冻结复测小样与人工签署材料；T01不调用收费模型。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-12T11:29:12Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "冻结48例离线回归完成，S4保持失败，S5隔离提交，历史化学式误拒独立复现；AI参考及269条人工签署保持待审。两个最终独立只读审查GO。",
+          "validation": [
+            "WSL：python3 -B scripts/b20/extract_t01_fixtures.py 48/48，R2 102/102/138，R8所有11表一致；另复核381份文件SHA不变。python3 -B -m unittest discover -s tests -p test_b20*.py 7通过。cargo fmt --all --check、cargo check --workspace --offline --locked 通过；显式指定NOETOME_TEST_PYTHON后生产编译及领域等聚焦267通过/1忽略，重放单独通过。Windows最终CLI库1030通过2忽略，工作区与Python全套另列；基线编译黑盒和打包断言未过，非本卡验收通过项。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/assets/B20-T01/offline-replay.md",
+              "sha256": "08a4ec6355fde23c89c64db3824645307d7c3d0a1678f809d10997b2481bb7e7"
+            },
+            {
+              "path": "doc/validation/assets/B20-T01/closure.md",
+              "sha256": "7f75c8f918b297fdce4f2510d5f8ff99ecbdb628677de2d263497c5b017c7dbb"
+            },
+            {
+              "path": "doc/validation/assets/B20-T01/independent-reviews.md",
+              "sha256": "92984aac8969241fcd4aa0c2198cbae0e58eb14274f189583bda79cd7a634645"
+            },
+            {
+              "path": "crates/noetome-cli/src/production_compile/replay_tests.rs",
+              "sha256": "42ed379ce596bd315c70d3e0b7abed3cb3e01903f51ae57a6a3d911587f79479"
+            },
+            {
+              "path": "scripts/b20/extract_t01_fixtures.py",
+              "sha256": "43521b6eb50e317bac54b3cdb9a05affda99d7e9df9bbc19f1f001b9c2cc6ed0"
+            },
+            {
+              "path": "tests/test_b20_replay.py",
+              "sha256": "b79ef51b78bfde2099d19be73f331a031b29b00a33452f54bf40110ae728e0d3"
+            }
+          ]
         }
       ]
     },

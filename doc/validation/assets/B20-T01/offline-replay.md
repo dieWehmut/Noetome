@@ -1,67 +1,88 @@
-# B20-T01 保存请求/响应的离线重放与最小修复
+# B20-T01 保存请求、响应与回执离线回放
 
-日期：2026-12-12。性质：离线工程回归报告。未调用任何模型、未修改旧 run/旧数据库、不是科学质量或人工 gold 声明。
+2026-12-12，WSL，按 [冻结判据](retest-freeze.md) §7.1 实测 **L1 48/48 通过**。23 个成功对照与 1 个修复单元在新库确认，另外 24 个单元按预期失败。旧 run 仍为 `needs_review / finished / IR 100`。本轮实际模型调用、消耗 token、网络请求均为 0。L1 为事后登记的工程回归，不是 L2、人工签署、整章质量或科学正确率验收。
 
-## 1. 输入与方法
+## 复现入口
 
-- 旧 run：`210dde0b-2f51-4012-8ed5-d2ed64325b9b`（v6，物理页 34–56，125 attempts = 100 accepted + 25 failed）。
-- 原始 request/response 在仓库外：`/mnt/d/Noetome/.artifacts/b19-t02-chapter-20261120/project/.noetome-compile/runs/<run>/attempts/<request_id>/`。
-- 重放夹具由 `scripts/b20/extract_t01_fixtures.py` 只读抽取到仓库外 `/mnt/d/NoetomeBuilds/b20-t01-20261212/fixtures`，每个失败 unit 含 `case.json`、`unit.json`、`page.json`、`request-body.json`、`response.bin`、`receipt.json`；教材正文与模型响应不进入 Git。抽取器拒绝写入仓库内目录，要求精确页 revision，并比对 request/response 与 receipt 的 SHA-256。
-- `crates/noetome-cli/src/production_compile/replay_tests.rs` 用真实的 `provider::prepare_with_source_page` 重建请求，并断言：
-  - `messages[0]`（系统指令）允许漂移但打印 `B20_T01_PROMPT_DRIFT`；
-  - `messages[1]` 的 `request_id` 与 `source_lines` 必须逐字节相等（科学载荷/锚点不变）；
-  - 其余请求信封字段相等，且保存的 `model` 只能是当前固定模型的 ASCII 大小写别名；不接受任意模型名；
-  - 保存的 `request-body.json` 字节 SHA-256 必须等于 case/receipt 的 `request_sha256`；
-  - 空响应必须同时满足 `receipt.complete=false`、`failure_code=EXTRACT_TIMEOUT`、`response_bytes=0`、`response_sha256=空串哈希`，才记为 `TRANSPORT_EMPTY`；
-  - 非空响应走真实 `provider::decode`；解码通过记为 `DECODE_ACCEPTED`（只代表解码层通过，不代表 `store.commit_batch` 生产提交通过）。
-- 运行命令：`B20_T01_FIXTURES=/mnt/d/NoetomeBuilds/b20-t01-20261212/fixtures cargo test -p noetome-cli --lib b20_t01_replay -- --ignored --nocapture`。
+从仓库根运行，需已缓存 Rust 工具链和依赖、Python 3 及获准读取的原项目。只运行 Rust 测试不含 Python 的持久 ID 对照与原库复核，不能单独判定 L1。
 
-## 2. 真实 RED（修复前）
+```bash
+python3 -B scripts/b20/extract_t01_fixtures.py
+python3 -B -m unittest discover -s tests -p 'test_b20*.py' -v
+RUSTUP_NO_UPDATE_CHECK=1 cargo test --offline --locked -j1 -p noetome-cli --lib -- --test-threads=1 domain::tests:: fixture_plan::tests::all_display_fields_reject_raw_markdown_links_images_and_definitions production_compile::indexed_tests::indexed_ production_compile::store::tests::indexed_saved_response_recovers_the_selected_repeat_without_new_request production_compile::store::tests::malformed_late_atom_and_edited_originals_do_not_leave_partial_ir
+```
 
-在 `5e1f333`（本报告的测试提交）上，25 个保存响应重放得到：
+- 第一条在 `/tmp` 新建仅当前用户可访问的空目录，按冻结 SHA 抽取资料副本及 48 套原件，调用 `cargo test --offline --locked -j1 -p noetome-cli --lib production_compile::replay_tests::b20_t01_replay_frozen_samples -- --ignored --exact --test-threads=1 --nocapture`。每条打印层、unit、request、实际结果；回读隔离库比对后清理临时目录。旧版 `--out` 接口已取消。
+- 本次针对性修复后执行：`cargo test --offline --locked -p noetome-cli --lib domain::tests` 5 项通过；第一条脚本的 Rust 回放 1 项通过，逐条 48/48，耗时 10.6 秒，清理前临时文件 67,196,590 字节（非峰值）。Rust 1.98.1 `rustfmt --edition 2024 --check` 检查 `domain.rs`、`replay_tests.rs` 通过，限定范围 `git diff --check` 通过。此前 Python 7 项、Rust 聚焦 32 项通过，本次未重跑这两组、全量工作区、Windows、桌面或模型基线。
+- 调试记录：首次编译 `u64` 无 `ToSql`，改为受检 `i64` 转换。首轮 S4 外层错误文案断言失败，定位到 `expand_indexed` 合并错误，改验原始编号、底层 `span` 原因和外层码。随后 Rust 通过，但隔离库有已提交 WAL，按不可变快照读被拒；改为仅对隔离库用正常 `mode=ro` 读取 WAL。修正后完整复跑通过。
 
-| 实际结果 | 数量 | 与旧 run failure_code 对账 |
+## 样本与来源绑定
+
+原项目 `/mnt/d/Noetome/.artifacts/b19-t02-chapter-20261120/project/`；项目 ID `01ea1009-537f-4dfa-8235-50e72c8a3a51`，run `210dde0b-2f51-4012-8ed5-d2ed64325b9b`，策略 v6，物理页 34–56。对三库先验文件 SHA、项目 ID、运行身份、范围摘要、来源 PDF、23 个 `source_id + page_number + page_sha256` 历史版本及单元原始 JSON 摘要逐项核对。缺页不回退。以 125 个唯一 unit 的 attempt 和 issue 复算 25 个失败全量及每页 `ordinal` 最小的 23 个 accepted，对齐冻结 unit/request/层、页序、状态、失败码及原件指纹。其余单元仅用于核对页切分，不回放。
+
+| 固定输入 | SHA-256 |
+| --- | --- |
+| `freeze-manifest.json` | `c8d6b70bd8be4bbe2d8b64a2edff4ec8a909a01fe4a6a035c36019f73d357c04` |
+| `retest-freeze.json` | `5dd61a92bd9a375834d66a77e45bd70b7808bacec12572c4cc27cc35890187f4` |
+| 临时索引（Rust 独立固定） | `8fdcb7c6bb7920c94ad8bded963037ec9d88a8315efd0790f7dc1297641c6364` |
+
+## 请求策略与明文规则分开验证
+
+| 项 | 保存请求 / 历史策略 | 现行策略 |
+| --- | --- | --- |
+| 模型字段 | `deepseek-flash` | `DeepSeek-Flash`；仅 ASCII 大小写不同，48/48 |
+| 系统指令 UTF-8 SHA-256 | `f71c4ec02a6278814658ccddec3d098b2c1401ef89e598e36d16fc1c2c80f0d8` | `b334de4d24ed34f56757ba140e499b1f8506a3de38092de2babb4b0c0a0a769b`；逐份比较实测 `prompt_drift=48`（48/48），仅作观测，零漂移也不影响 R1 判定 |
+| S5 保存请求走 `finish` | 隔离库中重建旧策略，修复后提交成功 | 实测 `COMPILE_REQUEST_CHANGED`；不允许原地恢复时改写旧请求 |
+
+`provider::prepare_with_source_page` 先按当前配置生成请求；`#[cfg(test)]` 的线程局部历史策略只在本测试的指定请求中复原已钉住的旧系统指令与模型大小写。实际写入隔离库的是保存的 `request-body.json`、`response.bin`、`receipt.json` 字节。新建项目、run 和合成预算只供 `finish` 离线结算历史回执，未调用发送入口。生产 `finish`、`Store::commit_batch`、请求字节校验、编号范围约束均未放宽。
+
+旧明文规则按 `ffed031` 的行为复现：仅测试线程关闭所有相邻方括号例外，真实 `provider::decode` 对同一 S5 响应返回 `EXTRACT_KNOWLEDGE`。这是当前测试二进制执行旧谓词，不声称在旧提交树运行不存在的测试。历史 `ea0ad14` 全放行、`84f2145` 只看左组、`240901a` 双侧形状启发式均不作为本次通过依据。
+
+明文例外只接受紧邻、非嵌套的两组平面化学式，每组至多 32 个 UTF-8 字节、1–8 个大小写准确的元素符号，每个符号可带 1–99 的 ASCII 或下标数字。至少一组以 `+`、`-`、`−`、`⁺` 或 `⁻` 表示电荷，符号前可有一位正整数上标；中性组至少含两个元素符号，避免把 `[B2]` 等标签当作化学式。允许 `[K+][Cl-]`、`[Ca2+][Cl−]`、`[Mg²⁺][SO₄²⁻]` 及 `[H+][H2O]` 等。拒绝 `[A1][B2]`、`[H+][x]`、伪元素、空/隔空标签、追加引用、图片、链接与定义。只校验语法，不判断化学有效性，也无法区分与有效浓度式逐字相同的 Markdown 引用。
+
+## R1–R8 实测
+
+| 判据 | 结果 | 核验 |
 | --- | ---: | --- |
-| `TRANSPORT_EMPTY`（response.bin 0 字节） | 13 | `EXTRACT_TIMEOUT` 13，一致 |
-| `EXTRACT_API_INCOMPLETE`（finish_reason=length） | 9 | 一致；9 个响应均 `completion_tokens=8192`，`reasoning_tokens=8192` 仅 5/9（1 条 8116、3 条 usage 缺该明细）；8 条 content 为推理散文，1 条为 175 字节截断 JSON |
-| `COMPILE_NO_ATOMS`（合法空 atoms） | 1 | 一致 |
-| `COMPILE_EVIDENCE` | 1 | 一致（模型引用覆盖整个 2 锚点片段，违反现行“多编号不能全选”规则） |
-| `EXTRACT_KNOWLEDGE` | 1 | 一致；候选内容 `[H+][OH−]/[H2O]` 被 `domain::plain_text` 的 `][` 链接保护误判 |
+| R1 | 48/48 | 验证请求、响应和回执摘要。现行重建的用户消息整体逐字节相同，含 `request_id`、`source_lines`；仅复原表中两字段即与保存请求整包字节相同，包含角色、消息顺序和其余信封。 |
+| R2 | 23/23 | 真实解码、提交并回读。按 `(request_id, local_id)` 分类型将新库 UUID 一一映射到旧库 ID，再比单元候选内容、概念引用、证据链接和量值；102 原子、102 概念、138 证据全部一致。 |
+| R3 | 13/13 | 原回执 `status=null, complete=false`，响应实存且 0 字节；走 `finish` 传输失败分支，外层 `COMPILE_REQUEST_FAILED`，逐单元 issue `EXTRACT_TIMEOUT`，均无批次。未模拟真实等待。 |
+| R4 | 9/9 | 旧规则解码、修复后入库路径均为 `EXTRACT_API_INCOMPLETE`。9 条 `length` 且 `completion_tokens=8192`；推理明细 8192 有 5 条、8116 有 1 条、缺明细 3 条。8 条 content 与推理内容相同，p45 另 1 条是截断 JSON 前缀，**175 字符、217 UTF-8 字节**；完整 JSON 0 条。 |
+| R5 | 1/1 | 合法非空响应解出空 `atoms`；`finish` 返回 Ok 但单元失败，issue `COMPILE_NO_ATOMS`，无提交。 |
+| R6 | 1/1 | `4e759fff-b893-4f42-8541-b522f30d6144` 全选两个编号，底层 `span` 拒绝整段，旧规则解码和修复后 issue 均为 `COMPILE_EVIDENCE`。保存指令禁止多行整段单引，现行指令更明确地禁止多编号全选；本项保留失败。 |
+| R7 | 1/1 | `41e292fd-b44b-46ed-8513-05cddb756222`，请求 `0227c091-da10-40a9-b8e0-985225a5a1fe`。旧规则 RED；新规则经 `finish → commit_batch`，attempt=`accepted`，unit=`confirmed`，1 批，4 条原子中 1 条保留目标浓度公式。唯一转绿项。 |
+| R8 | 0 漂移 | 旧库 `mode=ro&immutable=1`，拒绝未合并 WAL/journal。前后文件身份、长度、mtime、SHA 和 11 张 run 表逐表摘要一致。旧 attempts/units/issues/atoms 为 125/125/124/413，旧 confirmed 100、failed 25；新库 48 attempts、24 批、IR 24。 |
 
-专门断言 `41e292fd-b44b-46ed-8513-05cddb756222` 应被接受的重放测试在修复前失败，错误码 `EXTRACT_KNOWLEDGE`；这是本卡记录的真实 RED。
+原库前后相同的 SHA-256：
 
-另发现一项版本事实：25 个保存请求的系统指令与当前构建的系统指令全部不同（`B20_T01_PROMPT_DRIFT` 25/25），但 `source_lines` 锚点逐字节相等。因此本重放证明“解码路径可复现”，不能证明“旧提示词下旧失败的成因已全部消除”。
+```text
+compile.sqlite 369671a02c8ba264ed3b36b6c785f1b907742f9e1b6108349b3f7474575cf442
+corpus.sqlite  fd2bd980eac83e1561064a2b279ea43a14f52f39582c3d3788a9720a856dbaf2
+project.sqlite 96171ccacafe4e0adeaa2e4688ef9c76226229c55dd02f2b2a0f510e3ccde46a
+```
 
-## 3. 最小修复（三轮，前两轮被对抗审查否决）
+旧 run 逐表 SHA-256（按 `rowid` 排序的全列行数组，紧凑 UTF-8 JSON）：
 
-1. `ea0ad14`：直接允许 `][`，只保留 `](`/`]:` 拒绝。解码层 RED→GREEN，但破坏既有 `fixture_plan` 规则 `[幽灵][target]` 必须拒绝；该提交单独不可接受。
-2. `84f2145`：只校验 `][` 左侧括号组，要求 ASCII 大写开头、长度≤12、含数字或 +/−。仍可绕过：`[A1][B]`、`[H+][x]`、`[H+][target]`、`[C6H12O6][x]` 均被放行，而它们是 CommonMark full reference link 语法；独立代码审查判 P0。
-3. `240901a`：同时校验左右两组。只有两侧都满足“字母/数字 + 电荷符号、首字符大写、含数字或 +/−、长度≤12”的 `][` 才放行。当前允许 `[H+][OH−]`、`[H+][H2O]`；拒绝 `[幽灵][target]`、`[label][target]`、`[A][B]`、`[A1][B]`、`[H+][x]`、`[H+][target]`、`[H+][OH−][x]`、`[C6H12O6][x]`、`[H+][]`；`](`、`]:`、`![`、`[[` 仍拒绝。
-   - 保守限制：`[ATP][ADP]`、`[pH][x]` 这类不含数字/电荷的相邻方括号仍会被拒；本卡不把该启发式宣称为完整 Markdown 解析器。
+```text
+runs          3b10f14c6712fd8221d23b6dcd962c8b35f05ff03c864e38f5d1216345b05900
+sources       d2ad8cea945f2cb474263a7068439778dd20b7921f8f2629a1dbea954c0ebabb
+pages         ca1879bb9d751e78281f408018597c0756c657d6659f02f3f073615439ba0c46
+units         41c58b3fbf7f22a31a0b35941d052c92c452da1037763458ab61e2cdc6c33b92
+attempts      f2aeb84b5f643816068d0b63219fe5bdc1683c084be3eae52d39a1c21a483923
+batches       c0350a08559af807c2c2abb2be40c13b885f19ba8400f95851064609cd3da4f6
+concepts      89a3106aa93ee9ba77b4381ba5b922bb923dea92fea82b8c899a3e3a374764fe
+atoms         b3e296b5f0daab3fb6fd58c2b902d7ea662406a2c661b4bc6dc8707072c77688
+atom_concepts fd3a630ec15063034e5fc5a9a86b2b8940cf7b839f4150c14ce9c7b037406b6a
+evidence      acdc7f20b2d5e8c6982bd2c5f51164e930a794bb1b225788988b7c505f122976
+issues        114366849faff2f01b36c512071edd3f932e9ecc28e49841992257a3393eefc0
+```
 
-没有修改 `indexed_anchors::span()` 的“整片段证据”限制：现行请求指令已明示“本次请求有多个编号时，不能选取全部编号”，该失败是模型输出违反契约，不是校验器误拒。对应重放测试 `b20_t01_replay_whole_unit_model_violation_stays_red` 明确要求它继续返回 `COMPILE_EVIDENCE`。
+本次回放及相关测试文件 SHA-256（`test_b20_replay.py` 为此前测试，本次未重跑）：
 
-## 4. 修复后 GREEN（`240901a` 及之后）
-
-- `b20_t01_replay_saved_failure_taxonomy`：逐 case 断言 expected 与 actual 的映射；13 `TRANSPORT_EMPTY`（对应 `EXTRACT_TIMEOUT`）、9 `EXTRACT_API_INCOMPLETE`、1 `COMPILE_NO_ATOMS`、1 `COMPILE_EVIDENCE`、1 `DECODE_ACCEPTED`，总 25。
-- `b20_t01_replay_plain_text_false_reject_is_green`：`41e292fd...` 从 `EXTRACT_KNOWLEDGE` 变为 `DECODE_ACCEPTED`。
-- `b20_t01_replay_whole_unit_model_violation_stays_red`：`4e759fff...` 仍为 `COMPILE_EVIDENCE`。
-- `domain::tests::plain_text_allows_adjacent_concentration_brackets`：通过，含上述正反例。
-- `fixture_plan::tests::all_display_fields_reject_raw_markdown_links_images_and_definitions`：通过。
-- 3 个 replay 集成测试全部通过（`test result: ok. 3 passed`）。
-
-## 5. 旧 local_openai / 云端 env / 错误配置基线（T01 入口）
-
-在实施新的 local_multimodal profile 前，先重放既有保护；全部离线，无模型调用：
-
-- `cargo test -p noetome-desktop workbench::local_probe_tests -- --nocapture`：4 passed。覆盖 loopback 未监听拒绝、错误模型/HTTP 错误/超大 metadata 拒绝、真实 loopback metadata 握手、凭据与授权闸。
-- `cargo test -p noetome-cli --lib local_tests -- --nocapture`：3 passed。覆盖 local_openai 严格 JSON schema、账本缺失、非 loopback/HTTPS/路径/query 拒绝、超时与输出上限、credential_mode 必须为 none；云端 live 拒绝非 env 模式、错误 env 名、空 env、http endpoint、错误 model/超时/输出上限。
-- 结论：现有 `local_openai` 的 none/loopback/固定路径保护和云端 env 拒绝基线在改动前为绿；新 profile 不得放宽这些保护。该基线不证明新 profile 已实现，也不证明任何模型科学质量。
-
-## 6. 适用边界与环境记录
-
-- 只覆盖 25 个历史失败 unit，不是 413 候选全量，也不是本章或整书质量通过。
-- 13 个超时与 9 个推理截断属于网络/模型服务行为；本卡不重发付费请求，因此不能证明重试或新提示词已消除它们。
-- 本卡不改旧 run；旧 run 的 `needs_review`、25 failed、IR revision 100 保持原样。冻结清单记录的 compile DB `369671a0...`、corpus DB `fd2bd980...` 与 mtime（2026-11-26/2026-11-20）在重放后未变。
-- 重放只到 `provider::decode`，不执行 `store.commit_batch`；25/25 prompt drift 会使保存请求在生产提交时先触发 `COMPILE_REQUEST_CHANGED`，因此不能把 `DECODE_ACCEPTED` 写成“生产提交通过”。
-- 全量 WSL lib 测试未绿：`NOETOME_TEST_PYTHON=python3 cargo test -p noetome-cli --lib` 为 897 passed / 106 failed / 4 ignored。已抽查的失败依赖测试夹具期望的 `target/debug/noetome.exe` 或 sidecar 进程夹具；`domain`、`fixture_plan`、`production_compile` 当前无失败。没有把 106 项逐个证明为环境原因，故只记录为“未通过”，不当作绿。T01 的验收只使用本卡聚焦测试与重放测试。
+```text
+43521b6eb50e317bac54b3cdb9a05affda99d7e9df9bbc19f1f001b9c2cc6ed0  scripts/b20/extract_t01_fixtures.py
+b79ef51b78bfde2099d19be73f331a031b29b00a33452f54bf40110ae728e0d3  tests/test_b20_replay.py
+df516b1cd35ff4e9043c28d4b6a7992bebefc7c3ca1b842043e7848378de1765  crates/noetome-cli/src/domain.rs
+28b1f8a4e151ce3af01d8095ac3b863c30bcc233e1d85bfdf811727d181ea222  crates/noetome-cli/src/production_compile/provider.rs
+42ed379ce596bd315c70d3e0b7abed3cb3e01903f51ae57a6a3d911587f79479  crates/noetome-cli/src/production_compile/replay_tests.rs
+```
