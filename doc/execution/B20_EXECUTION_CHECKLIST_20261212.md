@@ -12,10 +12,10 @@
 - 173 AI 参考与 errata：`.artifacts/B19-T01/reference/frozen-reference.json`（173 atoms、40 visuals、36 formulas、20 unknowns）与 `reference-errata/errata-v1.json`；annotator=ai、human_review=pending。
 - 四份 AI 评审合并报告：`.artifacts/B19-T02/review/indexed-v6-chapter/evaluation-validated/report.json`；413 candidates；参考召回 88/173、关键 75/146、必要 13/27、准确 315/413、证据 310/413、定位 411/413、笔记 407/413；均为 AI 口径、人工待审，不是人工 gold。
 - 旧 run 的 25 个失败已从 `issues` 表逐条复核，失败码分布为：`EXTRACT_TIMEOUT` 13、`EXTRACT_API_INCOMPLETE` 9、`COMPILE_NO_ATOMS` 1、`COMPILE_EVIDENCE` 1、`EXTRACT_KNOWLEDGE` 1。不是 25 个独立质量单元，也不能与 85/98/103 相加。
-- 13 个超时 attempt 的 `response.bin` 为 0 字节，receipt `complete=false`、`failure_code=EXTRACT_TIMEOUT`；9 个 `finish_reason=length` 且 `reasoning_tokens=8192`，正文是推理散文而不是 JSON；1 个返回 `{"atoms":[]}`。
-- 两个待验证的真实校验器疑点（T01 必须先得到 RED 再修）：
+- 13 个超时 attempt 的 `response.bin` 为 0 字节，receipt `complete=false`、`failure_code=EXTRACT_TIMEOUT`；9 个 `finish_reason=length` 且 `completion_tokens=8192`，正文是推理散文而不是 JSON（`reasoning_tokens=8192` 实测仅 5/9：1 条 8116、3 条 usage 缺该明细）；1 个返回 `{"atoms":[]}`。
+- T01-D 用保存的 request/response 真实重放后的校验器结论（2026-12-12 复核）：
   1. `crates/noetome-cli/src/production_compile/indexed_anchors.rs` 的 `span()` 拒绝任何“多锚点覆盖整个片段”的证据；2 锚点短片段天然覆盖全体，疑似误拒 `COMPILE_EVIDENCE`。
-  2. `crates/noetome-cli/src/domain.rs` 的 `plain_text()` 把 `](`/`][`/`]:` 一律当 Markdown 链接；化学式 `[H+][OH−]/[H2O]` 命中 `][`，疑似误拒 `EXTRACT_KNOWLEDGE`。
+  2. `crates/noetome-cli/src/domain.rs` 的 `plain_text()` 把 `](`/`][`/`]:` 一律当 Markdown 链接；化学式 `[H+][OH−]/[H2O]` 命中 `][`，**已用真实重放确认是误拒**并已最小修复；整片段证据那条是模型违反现行“多编号不能全选”契约，规则保留，未改 `indexed_anchors::span()`。
 - 以上两点只是静态定位，必须用保存的 request/response 走真实 `prepare/decode` 路径复现，不得据代码阅读宣称已修复。
 
 ## 1. 本批范围与结束条件
