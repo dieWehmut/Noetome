@@ -74,8 +74,20 @@ fn replay(dir: &Path) -> Replayed {
     // scientific payload. The only accepted difference is the model alias
     // case: the frozen run recorded deepseek-flash, current live validation
     // pins DeepSeek-Flash.
-    let saved: Value = read_json(&dir.join("request-body.json"));
+    let request_bytes = fs::read(dir.join("request-body.json")).unwrap();
+    assert_eq!(
+        crate::text::sha256(&request_bytes),
+        case["request_sha256"].as_str().unwrap(),
+        "{unit_id}: saved request hash"
+    );
+    let saved: Value = serde_json::from_slice(&request_bytes).unwrap();
     let rebuilt: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert!(
+        saved["model"]
+            .as_str()
+            .is_some_and(|model| model.eq_ignore_ascii_case(&config().model)),
+        "{unit_id}: saved model is not an alias-case variant of the pinned model"
+    );
     let saved_inner: Value =
         serde_json::from_str(saved["messages"][1]["content"].as_str().unwrap()).unwrap();
     let rebuilt_inner: Value =
@@ -103,11 +115,32 @@ fn replay(dir: &Path) -> Replayed {
 
     let response = fs::read(dir.join("response.bin")).unwrap_or_default();
     let actual = if response.is_empty() {
+        let receipt = read_json(&dir.join("receipt.json"));
+        assert_eq!(
+            receipt["complete"],
+            json!(false),
+            "{unit_id}: empty response receipt"
+        );
+        assert_eq!(
+            receipt["failure_code"],
+            json!("EXTRACT_TIMEOUT"),
+            "{unit_id}: empty response receipt code"
+        );
+        assert_eq!(
+            receipt["response_bytes"],
+            json!(0),
+            "{unit_id}: empty response bytes"
+        );
+        assert_eq!(
+            crate::text::sha256(&response),
+            receipt["response_sha256"].as_str().unwrap(),
+            "{unit_id}: empty response hash"
+        );
         "TRANSPORT_EMPTY".to_string()
     } else {
         match provider::decode(&response, &prepared, &request_id) {
             Ok(candidates) if candidates.atoms.is_empty() => "COMPILE_NO_ATOMS".into(),
-            Ok(_) => "ACCEPTED".into(),
+            Ok(_) => "DECODE_ACCEPTED".into(),
             Err(error) => error.code().to_string(),
         }
     };
@@ -135,11 +168,33 @@ fn b20_t01_replay_saved_failure_taxonomy() {
     assert_eq!(counts.get("TRANSPORT_EMPTY").copied(), Some(13));
     assert_eq!(counts.get("EXTRACT_API_INCOMPLETE").copied(), Some(9));
     assert_eq!(counts.get("COMPILE_NO_ATOMS").copied(), Some(1));
+    assert_eq!(counts.get("COMPILE_EVIDENCE").copied(), Some(1));
+    assert_eq!(counts.get("DECODE_ACCEPTED").copied(), Some(1));
     assert_eq!(
         counts.values().sum::<usize>(),
         25,
         "unexpected replay outcome distribution: {counts:?}"
     );
+    for dir in cases(&root) {
+        let result = replay(&dir);
+        match result.expected.as_str() {
+            "EXTRACT_TIMEOUT" => assert_eq!(
+                result.actual, "TRANSPORT_EMPTY",
+                "{}: saved timeout",
+                result.unit_id
+            ),
+            "EXTRACT_KNOWLEDGE" => assert_eq!(
+                result.actual, "DECODE_ACCEPTED",
+                "{}: fixed false reject",
+                result.unit_id
+            ),
+            expected => assert_eq!(
+                result.actual, expected,
+                "{}: saved taxonomy",
+                result.unit_id
+            ),
+        }
+    }
 }
 
 #[test]
@@ -148,7 +203,7 @@ fn b20_t01_replay_plain_text_false_reject_is_green() {
     let root = fixture_root();
     let result = replay(&root.join("41e292fd-b44b-46ed-8513-05cddb756222"));
     assert_eq!(
-        result.actual, "ACCEPTED",
+        result.actual, "DECODE_ACCEPTED",
         "{}: {}",
         result.unit_id, result.actual
     );

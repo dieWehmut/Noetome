@@ -28,7 +28,10 @@ def main():
     args = ap.parse_args()
     project = Path(args.project)
     run = args.run
-    out = Path(args.out)
+    out = Path(args.out).resolve()
+    repo = Path(__file__).resolve().parents[2]
+    if out == repo or repo in out.parents:
+        raise SystemExit("--out must be outside the Git repository: fixtures contain textbook text")
     out.mkdir(parents=True, exist_ok=True)
     compile_db = sqlite3.connect(project / ".noetome-compile" / "compile.sqlite")
     compile_db.row_factory = sqlite3.Row
@@ -62,22 +65,25 @@ def main():
             (row["source_id"], row["page_number"], unit["page_sha256"]),
         ).fetchone()
         if page is None:
-            page = corpus_db.execute(
-                "select page_json,page_sha256 from page_revisions where source_id=? and page_number=?",
-                (row["source_id"], row["page_number"]),
-            ).fetchone()
-        if page is None:
-            raise SystemExit(f"missing page revision for unit {unit_id}")
+            raise SystemExit(f"missing exact page revision for unit {unit_id}")
+        if page["page_sha256"] != unit["page_sha256"]:
+            raise SystemExit(f"page revision hash differs from unit page for unit {unit_id}")
         case_dir = out / unit_id
         case_dir.mkdir(exist_ok=True)
         (case_dir / "unit.json").write_text(json.dumps(unit, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         (case_dir / "page.json").write_text(json.dumps(json.loads(page["page_json"]), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         request_body = req_dir / "request-body.json"
-        if request_body.exists():
-            (case_dir / "request-body.json").write_bytes(request_body.read_bytes())
         response = req_dir / "response.bin"
-        if response.exists():
-            (case_dir / "response.bin").write_bytes(response.read_bytes())
+        if not request_body.is_file() or not response.is_file():
+            raise SystemExit(f"incomplete attempt files for unit {unit_id}")
+        request_bytes = request_body.read_bytes()
+        response_bytes = response.read_bytes()
+        if sha(request_body) != receipt.get("request_sha256"):
+            raise SystemExit(f"request hash differs from receipt for unit {unit_id}")
+        if sha(response) != receipt.get("response_sha256"):
+            raise SystemExit(f"response hash differs from receipt for unit {unit_id}")
+        (case_dir / "request-body.json").write_bytes(request_bytes)
+        (case_dir / "response.bin").write_bytes(response_bytes)
         (case_dir / "receipt.json").write_bytes((req_dir / "receipt.json").read_bytes())
         issue = issues.get(unit_id, {})
         case = {
