@@ -11,6 +11,25 @@ pub(super) const COMPACT_REQUEST_STRATEGY: u32 = 4;
 pub(super) const SENTENCE_REQUEST_STRATEGY: u32 = 5;
 pub(super) const INDEXED_REQUEST_STRATEGY: u32 = 6;
 pub(super) const FRAGMENT_BOUNDARY_CODE: &str = "COMPILE_FRAGMENT_BOUNDARY";
+pub(super) const PARTIAL_REJECTION: &str = "COMPILE_PARTIAL_REJECTION";
+
+pub(super) fn partial_rejection_matches(issue: &Value, first: &Value, rejected: &[u32]) -> bool {
+    let detail = &issue["detail"];
+    issue["code"] == PARTIAL_REJECTION
+        && first["request_id"]
+            .as_str()
+            .is_some_and(|request| issue["scope"] == format!("request:{request}"))
+        && [
+            "request_id",
+            "unit_id",
+            "source_id",
+            "page_number",
+            "page_sha256",
+        ]
+        .iter()
+        .all(|field| detail[*field] == first[*field])
+        && detail["rejected_ordinals"] == serde_json::json!(rejected)
+}
 
 pub(super) fn uses_compact_wire(version: u32) -> bool {
     matches!(
@@ -179,11 +198,25 @@ pub struct RunSummary {
     pub run_id: String,
     pub status: String,
     pub stage: String,
+    #[serde(default)]
+    pub pause_revision: u32,
+    #[serde(default)]
+    pub has_recoverable_attempt: bool,
     pub sources: Vec<SourceScope>,
     pub physical_pages: u64,
     pub selected_pages: u64,
     pub out_of_scope_pages: u64,
     pub request_strategy_version: u32,
+    #[serde(default)]
+    pub bound_provider: Option<Value>,
+    #[serde(default)]
+    pub blank_pages: u64,
+    #[serde(default)]
+    pub retryable_units: u64,
+    #[serde(default)]
+    pub dispositions: u64,
+    #[serde(default)]
+    pub rejected_candidates: u64,
     /// 已登记的范围内页，保留旧口径，包含准备失败页。
     pub prepared_pages: u64,
     pub unprepared_pages: u64,
@@ -201,6 +234,8 @@ pub struct RunSummary {
     pub ir_revision: u64,
     pub knowledge_status: String,
     pub scientific_quality: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_version: Option<String>,
     pub budget: Option<Value>,
     pub error: Option<Failure>,
     pub created_at: String,

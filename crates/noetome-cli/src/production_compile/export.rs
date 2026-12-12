@@ -135,6 +135,31 @@ fn write_precise_details(
     }
     Ok(())
 }
+fn is_partial_rejection(issue: &Value) -> bool {
+    issue["code"] == model::PARTIAL_REJECTION
+        && issue["scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("request:"))
+}
+
+fn partial_rejections_match(row: &Value, expected: &[Value]) -> bool {
+    match row.get("partial_rejections") {
+        Some(Value::Array(actual)) => actual == expected,
+        None => expected.is_empty(),
+        _ => false,
+    }
+}
+
+fn partial_rejection_line(issue: &Value) -> Result<String, ProjectError> {
+    let detail = &issue["detail"];
+    Ok(format!(
+        "- {}（请求 {}）：{}",
+        precise_literal(model::PARTIAL_REJECTION),
+        precise_literal(field_nonempty_str(detail, "request_id")?),
+        precise_literal(field_nonempty_str(detail, "message")?)
+    ))
+}
+
 fn write_visible_issues(
     file: &mut File,
     path: &Path,
@@ -191,12 +216,17 @@ fn write_visible_issues(
             let compile_issues = page["compile_issues"]
                 .as_array()
                 .map_or(&[][..], Vec::as_slice);
-            if !unresolved_status
-                && issues.is_empty()
-                && compile_issues.is_empty()
-                && failed == 0
-                && pending == 0
-            {
+            let partial = page["partial_rejections"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            if !needs_location(
+                unresolved_status,
+                failed,
+                pending,
+                issues,
+                compile_issues,
+                partial,
+            ) {
                 continue;
             }
             writeln!(file, "\n### 物理页 {number}\n\n来源：{}；原件 SHA-256：{}；页 SHA-256：{}；页状态：{}。失败片段 {failed} 个，尚待处理 {pending} 个。\n", precise_literal(source), page["source_sha256"].as_str().unwrap_or("未知"), pin, precise_literal(page["status"].as_str().unwrap_or("未知"))).map_err(|e| ProjectError::io(path, e))?;
@@ -243,6 +273,10 @@ fn write_visible_issues(
                 )
                 .map_err(|e| ProjectError::io(path, e))?;
             }
+            for issue in partial {
+                writeln!(file, "{}", partial_rejection_line(issue)?)
+                    .map_err(|err| ProjectError::io(path, err))?;
+            }
             let retained_regions = visible_page_regions(&retained, pin)?;
             writeln!(
                 file,
@@ -281,6 +315,9 @@ fn write_visible_issues(
             });
             if !compile_issues.is_empty() {
                 location["compile_issues"] = json!(compile_issues);
+            }
+            if !partial.is_empty() {
+                location["partial_rejections"] = json!(partial);
             }
             locations.push(location);
         }
@@ -727,30 +764,13 @@ fn fingerprint_guard(path: &Path, mut input: File) -> Result<Value, ProjectError
 pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, ProjectError> {
     let store = required(project)?;
     let _lease = store.lease(run_id)?;
-    let snapshot = store.read_snapshot()?;
-    let mut summary = snapshot.summary_with_lease(run_id)?;
-    let truth = load_export_truth(&snapshot, run_id)?;
-    let config = snapshot.config(run_id)?;
+    let config = store.config(run_id)?;
     if !config.usage_ledger.is_absolute() {
         return Err(error(
             "COMPILE_EXPORT_PATH",
             "usage_ledger 必须是绝对路径；导出拒绝依赖当前工作目录。",
         ));
     }
-    let mut budget = BudgetAuthority::open(&config.usage_ledger)?;
-    summary.budget = Some(
-        serde_json::to_value(budget.status()?)
-            .map_err(|_| error("COMPILE_ENCODING", "预算状态编码失败。"))?,
-    );
-    let precise = matches!(
-        summary.request_strategy_version,
-        model::PRECISE_REQUEST_STRATEGY
-            | model::ANCHOR_REQUEST_STRATEGY
-            | model::COMPACT_REQUEST_STRATEGY
-            | model::SENTENCE_REQUEST_STRATEGY
-            | model::INDEXED_REQUEST_STRATEGY
-    );
-    let text_literal = if precise { precise_literal } else { literal };
     let destination = project::check_components(output)?;
     crate::extraction_preview::ensure_outside_vault(&destination)?;
     if destination.exists() || within(&destination, project)? {
@@ -773,6 +793,18 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
     let parent_identity = directory_identity(&parent)?;
     let parent_guard = store::guarded(&parent, false, true)?;
     let parent_handle = directory_handle(&parent, parent_guard)?;
+    store.pin_export_budget(run_id, &mut BudgetAuthority::open(&config.usage_ledger)?)?;
+    let snapshot = store.read_snapshot()?;
+    let mut summary = snapshot.summary_with_lease(run_id)?;
+    if snapshot.config(run_id)?.usage_ledger != config.usage_ledger {
+        return Err(integrity("固定导出预算后运行版本或账本改变。"));
+    }
+    let truth = load_export_truth(&snapshot, run_id)?;
+    summary.budget_version = Some(truth.budget.version.clone());
+    summary.budget = Some(truth.budget.saved.clone());
+    summary.has_recoverable_attempt = truth.budget.recoverable;
+    let precise = precise_request(&summary);
+    let text_literal = if precise { precise_literal } else { literal };
     for source in &summary.sources {
         corpus::verify_source(project, &source.source_id)?;
     }
@@ -889,7 +921,10 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
                 json!({"path":relative_path(&path,&output)?,"fingerprint":finish_file(&path,file)?}),
             );
         }
-        for kind in ["concepts", "atoms", "evidence", "issues", "pages", "units"] {
+        for kind in ["concepts", "atoms", "evidence", "issues", "pages", "units"]
+            .into_iter()
+            .chain((summary.dispositions > 0).then_some("dispositions"))
+        {
             let path = index.join(format!("{kind}.ndjson"));
             let mut file = new_file(&path)?;
             let mut offset = 0;
@@ -977,14 +1012,9 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
             ));
         }
     };
-    if let Err(failure) = finalize_export_with_truth(
-        project,
-        &output,
-        run_id,
-        &summary,
-        &manifest,
-        &truth.unit_by_id,
-    ) {
+    if let Err(failure) =
+        finalize_export_with_truth(project, &output, run_id, &summary, &manifest, &truth)
+    {
         return Err(record_failed_staging(
             &output,
             run_id,
@@ -1100,7 +1130,7 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
         run_id,
         &summary,
         &manifest,
-        Some(&truth.unit_by_id),
+        Some(&truth),
     ) {
         return Err(record_failed_destination(&destination, run_id, failure));
     }
@@ -1144,7 +1174,7 @@ fn scope_note_header(summary: &RunSummary) -> String {
         .saturating_sub(summary.units_confirmed)
         .saturating_sub(summary.units_failed);
     format!(
-        "# 处理范围\n\n原书共 {} 个物理页；本次选择 {} 页，范围外 {} 页。范围内已尝试准备 {} 页，尚未准备 {} 页，失败 {} 页（失败页可同时计入已尝试准备）。确认 {} 个片段，失败 {} 个片段，尚待处理 {} 个片段，待OCR {} 页。\n\n已保存候选原子 {} 个，均未独立核验。累计预算及所有未处理范围以处理范围.json和独立索引为准。原始PDF未随笔记打包。\n",
+        "# 处理范围\n\n原书共 {} 个物理页；本次选择 {} 页，范围外 {} 页。范围内已尝试准备 {} 页，尚未准备 {} 页，失败 {} 页（失败页可同时计入已尝试准备）。确认 {} 个片段，失败 {} 个片段，尚待处理 {} 个片段，待OCR {} 页，空白 {} 页。\n\n已保存候选原子 {} 个，均未独立核验。证据定位不代表语义支持，语义未核验。逐条处置 {} 条，其中拒绝 {} 条；旧批次无处置记录时不推断零遗漏。预算为本任务此 IR 修订的固定累计快照，实时余额以权威账本为准。原始PDF未随笔记打包。\n",
         summary.physical_pages,
         summary.selected_pages,
         summary.out_of_scope_pages,
@@ -1155,7 +1185,10 @@ fn scope_note_header(summary: &RunSummary) -> String {
         summary.units_failed,
         pending,
         summary.pending_ocr_pages,
-        summary.atoms
+        summary.blank_pages,
+        summary.atoms,
+        summary.dispositions,
+        summary.rejected_candidates
     )
 }
 
@@ -1199,12 +1232,7 @@ fn canonical_scope_note(
             "needs_review" | "needs_ocr" | "failed"
         );
         let pending = page_pending_units(page);
-        if !unresolved_status
-            && page.source_issues.is_empty()
-            && page.compile_issues.is_empty()
-            && page.units_failed == 0
-            && pending == 0
-        {
+        if !page_needs_location(page) {
             continue;
         }
         let location = locations
@@ -1256,6 +1284,10 @@ fn canonical_scope_note(
                 )
             )
             .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
+        }
+        for issue in &page.partial_rejections {
+            writeln!(text, "{}", partial_rejection_line(issue)?)
+                .map_err(|_| error("COMPILE_ENCODING", "处理范围正文编码失败。"))?;
         }
         writeln!(
             text,
@@ -1339,6 +1371,7 @@ struct PageRow {
     units_failed: u64,
     compile_issues: Vec<Value>,
     source_issues: Vec<Value>,
+    partial_rejections: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -1357,13 +1390,33 @@ fn page_pending_units(row: &PageRow) -> u64 {
         .saturating_sub(row.units_failed)
 }
 
+fn needs_location(
+    unresolved_status: bool,
+    failed: u64,
+    pending: u64,
+    source: &[Value],
+    compile: &[Value],
+    partial: &[Value],
+) -> bool {
+    unresolved_status
+        || failed > 0
+        || pending > 0
+        || !source.is_empty()
+        || !compile.is_empty()
+        || !partial.is_empty()
+}
+
 fn page_needs_location(row: &PageRow) -> bool {
     row.in_scope
-        && (matches!(row.status.as_str(), "needs_review" | "needs_ocr" | "failed")
-            || row.units_failed > 0
-            || page_pending_units(row) > 0
-            || !row.compile_issues.is_empty()
-            || !row.source_issues.is_empty())
+        && row.page_sha256.is_some()
+        && needs_location(
+            matches!(row.status.as_str(), "needs_review" | "needs_ocr" | "failed"),
+            row.units_failed,
+            page_pending_units(row),
+            &row.source_issues,
+            &row.compile_issues,
+            &row.partial_rejections,
+        )
 }
 
 fn visible_page_regions(page: &Value, pin: &str) -> Result<Vec<Value>, ProjectError> {
@@ -1496,7 +1549,9 @@ impl<'a> PageTruthCache<'a> {
 }
 
 #[derive(Default)]
-struct ExportTruth {
+pub(super) struct ExportTruth {
+    budget: store::ExportBudget,
+    dispositions: Vec<Value>,
     concepts: Vec<Value>,
     atoms: Vec<Value>,
     evidence_by_id: BTreeMap<String, Value>,
@@ -1535,6 +1590,7 @@ fn load_export_truth(
     snapshot: &store::ReadSnapshot<'_>,
     run_id: &str,
 ) -> Result<ExportTruth, ProjectError> {
+    snapshot.verify_dispositions(run_id)?;
     let concepts = query_all(snapshot, run_id, "concepts")?;
     let atoms = query_all(snapshot, run_id, "atoms")?;
     let evidence = query_all(snapshot, run_id, "evidence")?;
@@ -1563,6 +1619,8 @@ fn load_export_truth(
         }
     }
     Ok(ExportTruth {
+        budget: snapshot.export_budget(run_id)?,
+        dispositions: query_all(snapshot, run_id, "dispositions")?,
         concepts,
         atoms,
         evidence_by_id,
@@ -1576,10 +1634,10 @@ fn load_export_truth_from_store(project: &Path, run_id: &str) -> Result<ExportTr
     load_export_truth(&snapshot, run_id)
 }
 
-type UnitTruth = BTreeMap<String, Value>;
+type UnitTruth = ExportTruth;
 
 fn load_unit_truth_from_store(project: &Path, run_id: &str) -> Result<UnitTruth, ProjectError> {
-    Ok(load_export_truth_from_store(project, run_id)?.unit_by_id)
+    load_export_truth_from_store(project, run_id)
 }
 
 fn load_atom_concept_truth(
@@ -1699,6 +1757,7 @@ fn render_notes(
         let path = format!("知识/{id}.md");
         let mut body = String::new();
         let _ = writeln!(body, "# {}\n", text_literal(title));
+        let _ = writeln!(body, "候选草稿，语义未核验。证据位置不代表主张得到支持。\n");
         let aliases = concept["aliases"]
             .as_array()
             .into_iter()
@@ -2007,6 +2066,20 @@ fn validate_export_bundle_phase(
     if summary.run_id != run_id {
         return Err(integrity("导出摘要与运行身份不一致。"));
     }
+    let stored = match project {
+        Some(project) if unit_truth.is_none() && summary.dispositions > 0 => {
+            Some(load_export_truth_from_store(project, run_id)?)
+        }
+        _ => None,
+    };
+    let unit_truth = unit_truth.or(stored.as_ref());
+    if unit_truth.is_some_and(|saved| {
+        summary.budget_version.as_ref() != Some(&saved.budget.version)
+            || summary.budget.as_ref() != Some(&saved.budget.saved)
+            || summary.has_recoverable_attempt != saved.budget.recoverable
+    }) {
+        return Err(integrity("导出摘要与同一进度的冻结预算不一致。"));
+    }
     let declared = declared_files(manifest)?;
     validate_bundle_controls(output, run_id, phase)?;
     verify_declared_files(output, &declared)?;
@@ -2205,6 +2278,118 @@ fn valid_marker_atom_id(value: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
 }
 
+fn validate_dispositions(
+    run_id: &str,
+    decisions: &[Value],
+    units: &[Value],
+    atoms: &[Value],
+    evidence: &BTreeMap<&str, &Value>,
+    issues: &[Value],
+) -> Result<(), ProjectError> {
+    let units: BTreeMap<_, _> = units
+        .iter()
+        .map(|unit| (unit["unit_id"].as_str(), unit))
+        .collect();
+    let mut atoms: BTreeMap<_, _> = atoms
+        .iter()
+        .enumerate()
+        .map(|(position, atom)| (atom["atom_id"].as_str(), (position, atom)))
+        .collect();
+    let mut partial = BTreeMap::new();
+    for rows in decisions.chunk_by(|left, right| left["request_id"] == right["request_id"]) {
+        let first = &rows[0];
+        let request = field_nonempty_str(first, "request_id")?;
+        let unit = units
+            .get(&Some(field_nonempty_str(first, "unit_id")?))
+            .ok_or_else(|| integrity("候选处置引用的单元不存在。"))?;
+        let mut accepted = 0;
+        let mut previous_atom = None;
+        let mut rejected = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if !canonical_uuid(request)
+                || row["schema_version"] != 1
+                || row["run_id"] != run_id
+                || row["original_count"] != rows.len()
+                || row["original_ordinal"] != index + 1
+                || row["semantic_status"] != "unverified"
+                || [
+                    "unit_id",
+                    "source_id",
+                    "source_sha256",
+                    "page_number",
+                    "page_sha256",
+                ]
+                .iter()
+                .any(|key| row[*key] != unit[*key])
+                || ["request_sha256", "response_sha256"].iter().any(|key| {
+                    row[*key] != first[*key] || !row[*key].as_str().is_some_and(is_sha256)
+                })
+            {
+                return Err(integrity("候选处置的请求、来源、原始序号或分母不一致。"));
+            }
+            match row["disposition"].as_str() {
+                Some("accepted")
+                    if row["rejection"].is_null()
+                        && row["evidence_location"] == "located"
+                        && row["local_id"] == format!("compact-atom-{}", accepted + 1) =>
+                {
+                    let (position, atom) = atoms
+                        .remove(&Some(field_nonempty_str(row, "atom_id")?))
+                        .ok_or_else(|| integrity("接受处置未唯一绑定导出原子。"))?;
+                    if unit["status"] != "confirmed"
+                        || previous_atom.is_some_and(|previous| previous >= position)
+                        || field_array(atom, "evidence_links")?.iter().any(|link| {
+                            link["evidence_id"]
+                                .as_str()
+                                .and_then(|id| evidence.get(id))
+                                .is_none_or(|saved| {
+                                    saved["request_id"] != request
+                                        || saved["unit_id"] != row["unit_id"]
+                                })
+                        })
+                    {
+                        return Err(integrity("接受处置与原子顺序、请求或单元不一致。"));
+                    }
+                    previous_atom = Some(position);
+                    accepted += 1;
+                }
+                Some("rejected")
+                    if row["atom_id"].is_null()
+                        && row["local_id"].is_null()
+                        && matches!(
+                            row["evidence_location"].as_str(),
+                            Some("invalid" | "not_confirmed")
+                        ) =>
+                {
+                    field_nonempty_str(&row["rejection"], "code")?;
+                    field_nonempty_str(&row["rejection"], "reason")?;
+                    rejected.push(field_u32(row, "original_ordinal")?);
+                }
+                _ => return Err(integrity("候选接受映射或拒绝原因无效。")),
+            }
+        }
+        if accepted > 0
+            && accepted < rows.len()
+            && partial.insert(request, (first, rejected)).is_some()
+        {
+            return Err(integrity("部分拒绝重复引用同一请求。"));
+        }
+    }
+    for issue in issues.iter().filter(|issue| is_partial_rejection(issue)) {
+        let request = field_nonempty_str(&issue["detail"], "request_id")?;
+        let (first, rejected) = partial
+            .remove(request)
+            .ok_or_else(|| integrity("部分拒绝缺少唯一请求。"))?;
+        if !model::partial_rejection_matches(issue, first, &rejected) {
+            return Err(integrity("部分拒绝的来源页或拒绝序号与处置不一致。"));
+        }
+    }
+    if !partial.is_empty() {
+        return Err(integrity("部分拒绝的候选与待核对事项不一致。"));
+    }
+    Ok(())
+}
+
 fn validate_export_indexes(
     project: Option<&Path>,
     output: &Path,
@@ -2344,14 +2529,15 @@ fn validate_export_indexes(
             return Err(integrity(format!("原子概念关联与编译库不一致：{id}。")));
         }
     }
-    let mut evidence_ids = BTreeSet::new();
+    let mut evidence_by_id = BTreeMap::new();
     for row in &evidence {
         let id = field_nonempty_str(row, "evidence_id")?;
-        if !evidence_ids.insert(id.to_string()) {
+        if evidence_by_id.insert(id, row).is_some() {
             return Err(integrity(format!("证据索引重复：{id}。")));
         }
     }
     let mut issue_ids = BTreeSet::new();
+    let mut partial_pages = BTreeMap::<(String, u32), Vec<Value>>::new();
     for row in &issues {
         let id = field_nonempty_str(row, "issue_id")?;
         if !issue_ids.insert(id.to_string()) {
@@ -2359,6 +2545,14 @@ fn validate_export_indexes(
         }
         field_nonempty_str(row, "scope")?;
         field_nonempty_str(row, "code")?;
+        if is_partial_rejection(row) {
+            let detail = &row["detail"];
+            let key = (
+                field_nonempty_str(detail, "source_id")?.to_owned(),
+                field_u32(detail, "page_number")?,
+            );
+            partial_pages.entry(key).or_default().push(row.clone());
+        }
         row.get("detail")
             .filter(|detail| detail.is_object())
             .ok_or_else(|| integrity(format!("待核对事项缺少对象详情：{id}。")))?;
@@ -2387,17 +2581,9 @@ fn validate_export_indexes(
             Some(_) => return Err(integrity(format!("页面摘要格式无效：{source_id}。"))),
         };
         let status = field_nonempty_str(row, "status")?.to_string();
-        if !matches!(
-            status.as_str(),
-            "out_of_scope"
-                | "unprepared"
-                | "pending"
-                | "text_ready"
-                | "ocr_ready"
-                | "needs_ocr"
-                | "needs_review"
-                | "failed"
-        ) {
+        if !matches!(status.as_str(), "out_of_scope" | "unprepared")
+            && !corpus::valid_page_status(&status)
+        {
             return Err(integrity(format!("页面状态无效：{source_id}。")));
         }
         let in_scope = row
@@ -2407,7 +2593,9 @@ fn validate_export_indexes(
         let total = field_u64(row, "units_total")?;
         let confirmed = field_u64(row, "units_confirmed")?;
         let failed = field_u64(row, "units_failed")?;
-        if confirmed.checked_add(failed).is_none_or(|n| n > total) {
+        if confirmed.checked_add(failed).is_none_or(|n| n > total)
+            || (status == "blank" && total != 0)
+        {
             return Err(integrity(format!("页面单元计数矛盾：{source_id}。")));
         }
         let compile_issues = match row.get("compile_issues") {
@@ -2448,6 +2636,9 @@ fn validate_export_indexes(
         if let Some(truth) = truth.as_mut() {
             if let Some(sha) = page_sha.as_deref() {
                 let saved = truth.page(source_id, page_number, sha)?;
+                if saved["status"] != status {
+                    return Err(integrity("页面状态与固定原页不符。"));
+                }
                 let expected = saved["issues"]
                     .as_array()
                     .ok_or_else(|| integrity("保存页问题清单不可读。"))?;
@@ -2488,6 +2679,14 @@ fn validate_export_indexes(
             _ => {}
         }
         let page_key = (source_id.to_string(), page_number);
+        let mut partial_rejections = partial_pages.remove(&page_key).unwrap_or_default();
+        partial_rejections
+            .sort_by(|left, right| left["scope"].as_str().cmp(&right["scope"].as_str()));
+        if !partial_rejections.is_empty() && (!in_scope || page_sha.is_none())
+            || !partial_rejections_match(row, &partial_rejections)
+        {
+            return Err(integrity("页面部分拒绝与问题索引不一致。"));
+        }
         if page_rows
             .insert(
                 page_key.clone(),
@@ -2501,6 +2700,7 @@ fn validate_export_indexes(
                     units_failed: failed,
                     compile_issues,
                     source_issues,
+                    partial_rejections,
                 },
             )
             .is_some()
@@ -2523,19 +2723,12 @@ fn validate_export_indexes(
         .values()
         .filter(|row| row.in_scope && row.status == "needs_ocr")
         .count() as u64;
+    if !partial_pages.is_empty() {
+        return Err(integrity("部分拒绝缺少对应物理页。"));
+    }
     let unresolved_prepared_pages = page_rows
         .values()
-        .filter(|row| {
-            row.in_scope
-                && row.page_sha256.is_some()
-                && (matches!(
-                    row.status.as_str(),
-                    "pending" | "needs_ocr" | "needs_review" | "failed"
-                ) || row.units_failed > 0
-                    || page_pending_units(row) > 0
-                    || !row.compile_issues.is_empty()
-                    || !row.source_issues.is_empty())
-        })
+        .filter(|row| page_needs_location(row))
         .count() as u64;
     if selected_pages != summary.selected_pages
         || out_of_scope_pages != summary.out_of_scope_pages
@@ -2544,6 +2737,11 @@ fn validate_export_indexes(
         || selected_pages - prepared_pages != summary.unprepared_pages
         || failed_pages != summary.failed_pages
         || pending_ocr_pages != summary.pending_ocr_pages
+        || page_rows
+            .values()
+            .filter(|row| row.status == "blank")
+            .count() as u64
+            != summary.blank_pages
         || selected_pages - prepared_pages + unresolved_prepared_pages != summary.unresolved_pages
     {
         return Err(integrity("页面状态汇总与运行摘要不一致。"));
@@ -2628,6 +2826,7 @@ fn validate_export_indexes(
         let status = field_nonempty_str(row, "status")?;
         if let Some(truth) = unit_truth {
             let saved = truth
+                .unit_by_id
                 .get(unit_id)
                 .ok_or_else(|| integrity(format!("单元身份不在编译库中：{unit_id}。")))?;
             for field in [
@@ -2684,8 +2883,11 @@ fn validate_export_indexes(
         }
     }
     if let Some(truth) = unit_truth {
-        if truth.len() != unit_rows.len()
-            || truth.keys().any(|unit_id| !unit_rows.contains_key(unit_id))
+        if truth.unit_by_id.len() != unit_rows.len()
+            || truth
+                .unit_by_id
+                .keys()
+                .any(|unit_id| !unit_rows.contains_key(unit_id))
         {
             return Err(integrity("单元索引集合与编译库不一致。"));
         }
@@ -2736,7 +2938,7 @@ fn validate_export_indexes(
                 .get("evidence_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| integrity(format!("原子证据链接缺少身份：{atom_id}。")))?;
-            if !evidence_ids.contains(evidence_id) {
+            if !evidence_by_id.contains_key(evidence_id) {
                 return Err(integrity(format!(
                     "原子引用未知证据：{atom_id} 引用 {evidence_id}。"
                 )));
@@ -2897,7 +3099,28 @@ fn validate_export_indexes(
     validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
     validate_source_index(output, run_id, summary)?;
     validate_overview_links(output, declared, &note_paths)?;
-    let expected_paths = canonical_expected_paths(&concept_ids, precise_request(summary));
+    let mut expected_paths = canonical_expected_paths(&concept_ids, precise_request(summary));
+    if summary.dispositions > 0
+        || page_rows
+            .values()
+            .any(|page| !page.partial_rejections.is_empty())
+        || unit_truth.is_some_and(|saved| !saved.dispositions.is_empty())
+    {
+        expected_paths.insert(".noetome-index/dispositions.ndjson".into());
+        let decisions = index_rows(&index.join("dispositions.ndjson"))?;
+        if decisions.len() as u64 != summary.dispositions
+            || decisions
+                .iter()
+                .filter(|item| item["disposition"] == "rejected")
+                .count() as u64
+                != summary.rejected_candidates
+            || unit_truth
+                .is_some_and(|saved| saved.dispositions != decisions || saved.atoms != atoms)
+        {
+            return Err(integrity("候选处置清单或原子与运行快照不一致。"));
+        }
+        validate_dispositions(run_id, &decisions, &units, &atoms, &evidence_by_id, &issues)?;
+    }
     let actual_paths = declared.keys().cloned().collect::<BTreeSet<_>>();
     if actual_paths != expected_paths {
         let missing = expected_paths
@@ -3403,6 +3626,9 @@ fn validate_source_locations(
         };
         if location_compile != page.compile_issues {
             return Err(integrity("来源定位索引编译问题与页面索引不一致。"));
+        }
+        if !partial_rejections_match(&row, &page.partial_rejections) {
+            return Err(integrity("来源定位索引部分拒绝与页面索引不一致。"));
         }
         let location_source_issues = field_array(&row, "source_issues")?;
         if location_source_issues != &page.source_issues {

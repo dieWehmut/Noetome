@@ -1,7 +1,7 @@
 use super::*;
 use std::{ffi::OsString, path::PathBuf};
 
-pub const HELP: &str = "Noetome 真实来源持久编译\n\ncompile create <项目> <来源ID数组.json> <编译配置.json> [--scope <物理页范围.json>]\ncompile run <项目> <run-id>\ncompile list <项目>\ncompile status <项目> <run-id>\ncompile control <项目> <run-id> <pause|cancel|retry>\ncompile query <项目> <run-id> <concepts|atoms|evidence|issues|pages|units> [offset] [limit] [search]\ncompile evidence <项目> <run-id> <evidence-id>\ncompile export <项目> <run-id> <不存在的新Vault>\ncompile budget <migrate|status> <原累计账本.json>\n\n省略--scope时选择全部物理页；范围文件schema_version=1，按source_id指定page_ranges的start_page/end_page（一基含端点）。范围创建后固定，单请求有界；确认知识为未核验草稿。pages与units范围分页不接受正文搜索。恢复不重置累计预算，来源包和知识笔记分别导出。\n";
+pub const HELP: &str = "Noetome 真实来源持久编译\n\ncompile create <项目> <来源ID数组.json> <编译配置.json> [--scope <物理页范围.json>]\ncompile run <项目> <run-id>\ncompile list <项目>\ncompile status <项目> <run-id>\ncompile control <项目> <run-id> <pause|cancel|retry>\ncompile query <项目> <run-id> <concepts|atoms|evidence|issues|dispositions|pages|units> [offset] [limit] [search]\ncompile evidence <项目> <run-id> <evidence-id>\ncompile export <项目> <run-id> <不存在的新Vault>\ncompile budget <migrate|status> <原累计账本.json>\n\n省略--scope时选择全部物理页；范围文件schema_version=1，按source_id指定page_ranges的start_page/end_page（一基含端点）。范围创建后固定，单请求有界；确认知识为未核验草稿。pages与units范围分页不接受正文搜索。恢复不重置累计预算，来源包和知识笔记分别导出。\n";
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -88,7 +88,20 @@ pub fn execute(command: Command) -> Result<String, ProjectError> {
             serde_json::to_value(create_scoped(&project, &sources, config, scope)?)
         }
         Command::Run(project, id) => {
-            serde_json::to_value(run(&project, &id, Arc::new(AtomicBool::new(false)))?)
+            let expected = std::env::var_os(PAUSE_REVISION_ENV)
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|text| text.parse::<u32>().ok())
+                        .ok_or_else(|| error("COMPILE_CONTROL", "启动时暂停版本无效。"))
+                })
+                .transpose()?;
+            serde_json::to_value(run_at_pause_revision(
+                &project,
+                &id,
+                Arc::new(AtomicBool::new(false)),
+                expected,
+            )?)
         }
         Command::List(project) => serde_json::to_value(list(&project)?),
         Command::Status(project, id) => serde_json::to_value(status(&project, &id)?),

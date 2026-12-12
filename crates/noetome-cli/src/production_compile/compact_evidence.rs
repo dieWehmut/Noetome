@@ -169,19 +169,34 @@ pub(super) fn expand_indexed(
     units: &[RequestUnit],
     request_id: &str,
     anchors: &[indexed_anchors::Anchor],
+    decisions: &mut Vec<Option<Value>>,
 ) -> Result<ApiCandidates, ProjectError> {
     let mut compact: CompactResponse<IndexedEvidence> = parse(value)?;
-    // A single over-long or out-of-range span must not discard the whole unit:
-    // drop only the atoms whose evidence cannot be pinned to contiguous source
-    // anchors, and keep the strict 4-anchor/384-byte contract for the rest. The
-    // unit still fails when nothing can be pinned.
-    let had_atoms = !compact.atoms.is_empty();
-    compact.atoms.retain(|atom| {
-        atom.evidence
+    if compact.request_id != request_id {
+        return Err(error("COMPILE_BINDING", "紧凑候选未绑定本次请求。"));
+    }
+    if compact.atoms.len() > MAX_ENTITIES
+        || compact
+            .atoms
             .iter()
-            .all(|evidence| indexed_anchors::span(anchors, evidence.first, evidence.last).is_ok())
+            .map(|atom| atom.evidence.len())
+            .sum::<usize>()
+            > MAX_ENTITIES
+    {
+        return Err(error("EXTRACT_CANDIDATE_LIMIT", "每类候选实体最多1024项。"));
+    }
+    compact.atoms.retain(|atom| {
+        let rejection = atom.evidence.iter().enumerate().find_map(|(index, evidence)| {
+            indexed_anchors::span(anchors, evidence.first, evidence.last).err().map(|failure| json!({
+                "code":failure.code(),"reason":failure.to_string(),"evidence_ordinal":index+1,
+                "first":evidence.first,"last":evidence.last,"anchor_count":anchors.len()
+            }))
+        });
+        let located = rejection.is_none();
+        decisions.push(rejection);
+        located
     });
-    if had_atoms && compact.atoms.is_empty() {
+    if !decisions.is_empty() && compact.atoms.is_empty() {
         return Err(error(
             "COMPILE_EVIDENCE",
             "索引证据编号或连续原文跨度无效。",

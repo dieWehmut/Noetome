@@ -115,8 +115,17 @@ pub(super) fn span(
         .ok()
         .and_then(|value| value.checked_sub(1))
         .ok_or_else(invalid)?;
-    if first > last || last - first >= MAX_SPAN_ANCHORS {
-        return Err(invalid());
+    if first > last || last >= anchors.len() {
+        return Err(super::error(
+            "COMPILE_EVIDENCE",
+            "索引证据编号反序或超出固定锚点范围。",
+        ));
+    }
+    if last - first >= MAX_SPAN_ANCHORS {
+        return Err(super::error(
+            "COMPILE_EVIDENCE",
+            "索引证据超过四个连续锚点。",
+        ));
     }
     let selected = anchors.get(first..=last).ok_or_else(invalid)?;
     if selected.len() > 1 && selected.len() == anchors.len() {
@@ -139,7 +148,7 @@ pub(super) fn span(
         }
         bytes = bytes.checked_add(anchor.text.len()).ok_or_else(invalid)?;
         if bytes > MAX_SPAN_BYTES {
-            return Err(invalid());
+            return Err(super::error("COMPILE_EVIDENCE", "索引证据超过 384 字节。"));
         }
         end = anchor.end_byte;
         has_text |= !anchor.text.trim().is_empty();

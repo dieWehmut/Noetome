@@ -310,11 +310,22 @@ fn prepare_request(
     })
 }
 
+#[cfg(test)]
 pub(super) fn decode(
     response: &[u8],
     prepared: &Prepared,
     request_id: &str,
 ) -> Result<ApiCandidates, ProjectError> {
+    decode_with_decisions(response, prepared, request_id, &mut Vec::new())
+}
+
+pub(super) fn decode_with_decisions(
+    response: &[u8],
+    prepared: &Prepared,
+    request_id: &str,
+    decisions: &mut Vec<Option<serde_json::Value>>,
+) -> Result<ApiCandidates, ProjectError> {
+    decisions.clear();
     let mut candidates = if prepared.strategy_version == INDEXED_REQUEST_STRATEGY {
         compact_evidence::expand_indexed(
             extraction_api_wire::chat_candidate_value(response)?,
@@ -325,6 +336,7 @@ pub(super) fn decode(
                 .anchors
                 .as_deref()
                 .ok_or_else(|| error("COMPILE_EVIDENCE", "请求缺少固定原文编号。"))?,
+            decisions,
         )?
     } else if uses_compact_wire(prepared.strategy_version) {
         compact_evidence::expand(
@@ -414,6 +426,25 @@ fn preserve_measurement_qualifiers(candidates: &mut ApiCandidates) {
                 }
             }
         }
+    }
+}
+
+pub(super) fn service_error(response: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(response)
+        .is_ok_and(|envelope| envelope.get("error").is_some_and(|value| !value.is_null()))
+}
+
+pub(super) fn service_stop(receipt: &Receipt, response: &[u8]) -> bool {
+    if matches!(
+        receipt.failure_code.as_deref(),
+        Some("EXTRACT_API_HTTP_AUTH" | "EXTRACT_API_HTTP_RATE_LIMIT")
+    ) {
+        return true;
+    }
+    match receipt.status {
+        Some(408 | 500..=599) => false,
+        Some(200) | None => receipt.complete && service_error(response),
+        Some(_) => true,
     }
 }
 

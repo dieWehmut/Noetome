@@ -3,6 +3,7 @@ use super::{error, model::*};
 use crate::{
     compile_identity::{Identity, identity, sqlite_identity},
     corpus, domain,
+    production_budget::{BudgetAttemptState, BudgetAuthority, BudgetStatus},
     project::{self, ProjectError},
     text::sha256,
 };
@@ -11,7 +12,9 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -22,13 +25,18 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 const APP: i64 = 0x4e504952;
+const ATTEMPTS: &str = "CREATE TABLE attempts(request_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,unit_id TEXT NOT NULL,attempt_no INTEGER NOT NULL CHECK(attempt_no BETWEEN 1 AND 4294967295),state TEXT NOT NULL,directory TEXT NOT NULL,request_sha256 TEXT NOT NULL,response_sha256 TEXT,receipt_sha256 TEXT,directory_identity TEXT NOT NULL,FOREIGN KEY(run_id,unit_id) REFERENCES units(run_id,unit_id),UNIQUE(run_id,unit_id,attempt_no));";
+const DISPOSITION_PINS: &str = "ALTER TABLE attempts ADD COLUMN disposition_count INTEGER;
+    ALTER TABLE attempts ADD COLUMN disposition_rejected INTEGER;
+    ALTER TABLE attempts ADD COLUMN disposition_sha256 TEXT;";
+const RETRYABLE: &str = "units.run_id=?1 AND units.status='failed' AND
+    (SELECT count(*) FROM attempts a WHERE a.run_id=units.run_id AND a.unit_id=units.unit_id AND a.state!='no_request')<2";
 const SCHEMA: &str = "
 CREATE TABLE metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version=1),project_id TEXT NOT NULL);
 CREATE TABLE runs(run_id TEXT PRIMARY KEY,config_json TEXT NOT NULL,config_sha256 TEXT NOT NULL,status TEXT NOT NULL,stage TEXT NOT NULL,created_at TEXT NOT NULL,ir_revision INTEGER NOT NULL DEFAULT 0,pause_requested INTEGER NOT NULL DEFAULT 0,cancel_requested INTEGER NOT NULL DEFAULT 0,error_code TEXT,error_message TEXT,directory_identity TEXT NOT NULL);
 CREATE TABLE sources(run_id TEXT NOT NULL REFERENCES runs(run_id),source_id TEXT NOT NULL,ordinal INTEGER NOT NULL,scope_json TEXT NOT NULL,scope_sha256 TEXT NOT NULL,prepared_pages INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run_id,source_id),UNIQUE(run_id,ordinal));
 CREATE TABLE pages(run_id TEXT NOT NULL,source_id TEXT NOT NULL,page_number INTEGER NOT NULL,page_sha256 TEXT NOT NULL,status TEXT NOT NULL,units_json TEXT NOT NULL,issues_json TEXT NOT NULL,PRIMARY KEY(run_id,source_id,page_number),FOREIGN KEY(run_id,source_id) REFERENCES sources(run_id,source_id));
 CREATE TABLE units(run_id TEXT NOT NULL,unit_id TEXT NOT NULL,source_id TEXT NOT NULL,page_number INTEGER NOT NULL,ordinal INTEGER NOT NULL,unit_json TEXT NOT NULL,unit_sha256 TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',PRIMARY KEY(run_id,unit_id),FOREIGN KEY(run_id,source_id,page_number) REFERENCES pages(run_id,source_id,page_number),UNIQUE(run_id,source_id,page_number,ordinal));
-CREATE TABLE attempts(request_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,unit_id TEXT NOT NULL,attempt_no INTEGER NOT NULL CHECK(attempt_no BETWEEN 1 AND 2),state TEXT NOT NULL,directory TEXT NOT NULL,request_sha256 TEXT NOT NULL,response_sha256 TEXT,receipt_sha256 TEXT,directory_identity TEXT NOT NULL,FOREIGN KEY(run_id,unit_id) REFERENCES units(run_id,unit_id),UNIQUE(run_id,unit_id,attempt_no));
 CREATE TABLE batches(request_id TEXT PRIMARY KEY REFERENCES attempts(request_id),run_id TEXT NOT NULL,unit_id TEXT NOT NULL,batch_sha256 TEXT NOT NULL,ir_revision INTEGER NOT NULL);
 CREATE TABLE concepts(run_id TEXT NOT NULL,concept_id TEXT NOT NULL,request_id TEXT NOT NULL REFERENCES attempts(request_id),local_id TEXT NOT NULL,name TEXT NOT NULL,json TEXT NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(run_id,concept_id),UNIQUE(request_id,local_id));
 CREATE TABLE atoms(run_id TEXT NOT NULL,atom_id TEXT NOT NULL,request_id TEXT NOT NULL REFERENCES attempts(request_id),local_id TEXT NOT NULL,json TEXT NOT NULL,sha256 TEXT NOT NULL,measurement_json TEXT NOT NULL,measurement_sha256 TEXT NOT NULL,PRIMARY KEY(run_id,atom_id),UNIQUE(request_id,local_id));
@@ -61,8 +69,224 @@ pub(super) struct Store {
     _directory_guards: Vec<File>,
 }
 
+pub(super) enum FailureEvidence<'a> {
+    Dispositions(&'a Attempt, &'a [Option<Value>]),
+    UnknownUsage(&'a Attempt, Option<&'a str>),
+}
+
 fn db(e: rusqlite::Error) -> ProjectError {
     error("COMPILE_DATABASE", e.to_string())
+}
+fn table_exists(connection: &Connection, name: &str) -> Result<bool, ProjectError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(db)
+}
+fn has_disposition_pins(connection: &Connection) -> Result<bool, ProjectError> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attempts') WHERE name='disposition_count')",
+        [], |row| row.get(0),
+    ).map_err(db)
+}
+fn widen_legacy_attempt_numbers(tx: &Transaction<'_>) -> Result<(), ProjectError> {
+    let legacy: bool = tx.query_row(
+        "SELECT instr(sql,'CHECK(attempt_no BETWEEN 1 AND 2)')>0 FROM sqlite_schema WHERE type='table' AND name='attempts'",
+        [], |row| row.get(0),
+    ).map_err(db)?;
+    if !legacy {
+        return Ok(());
+    }
+    let custom: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE tbl_name='attempts' AND type IN ('trigger','index') AND sql IS NOT NULL AND name!='attempts_recovery')",
+        [], |row| row.get(0),
+    ).map_err(db)?;
+    if custom {
+        return Err(invalid("旧请求表含未知触发器或索引，不自动迁移。"));
+    }
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON;")
+        .map_err(db)?;
+    tx.execute_batch(&ATTEMPTS.replace("TABLE attempts", "TABLE widened_attempts"))
+        .map_err(db)?;
+    if has_disposition_pins(tx)? {
+        tx.execute_batch(&DISPOSITION_PINS.replace("TABLE attempts", "TABLE widened_attempts"))
+            .map_err(db)?;
+    }
+    tx.execute_batch(
+        "INSERT INTO widened_attempts SELECT * FROM attempts;
+         DROP TABLE attempts;
+         ALTER TABLE widened_attempts RENAME TO attempts;
+         CREATE INDEX attempts_recovery ON attempts(run_id,state);",
+    )
+    .map_err(db)?;
+    if tx
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(db)?
+        .exists([])
+        .map_err(db)?
+    {
+        return Err(invalid("旧请求表迁移后的外键检查失败。"));
+    }
+    tx.execute_batch("PRAGMA defer_foreign_keys=OFF;")
+        .map_err(db)
+}
+fn pause_revision(connection: &Connection, run_id: &str) -> Result<u32, ProjectError> {
+    if !table_exists(connection, "pause_revisions")? {
+        return Ok(0);
+    }
+    connection
+        .query_row(
+            "SELECT coalesce((SELECT revision FROM pause_revisions WHERE run_id=?1),0)",
+            [run_id],
+            |row| row.get(0),
+        )
+        .map_err(db)
+}
+fn budget_version(
+    connection: &Connection,
+    run_id: &str,
+    authority: &mut BudgetAuthority,
+) -> Result<(String, bool), ProjectError> {
+    let progress: (i64,i64,i64) = connection.query_row(
+        "SELECT ir_revision, (SELECT count(*) FROM pages WHERE run_id=?1),
+         (SELECT count(*) FROM units WHERE run_id=?1 AND status='failed') FROM runs WHERE run_id=?1",
+        [run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).map_err(db)?;
+    let mut hash = Sha256::new();
+    let mut recoverable = false;
+    hash.update(encoded(&(2, run_id, progress))?);
+    let mut query = connection.prepare(
+        "SELECT request_id,unit_id,attempt_no,state,directory,request_sha256,response_sha256,receipt_sha256
+         FROM attempts WHERE run_id=?1 ORDER BY request_id",
+    ).map_err(db)?;
+    for row in query.query_map([run_id], read_attempt).map_err(db)? {
+        let attempt = row.map_err(db)?;
+        let (pending, matches) = super::recovery_record(run_id, &attempt, authority)?;
+        recoverable |= matches;
+        hash.update(encoded(&(
+            attempt.request_id,
+            attempt.unit_id,
+            attempt.attempt_no,
+            attempt.state,
+            attempt.request_sha256,
+            attempt.response_sha256,
+            attempt.receipt_sha256,
+            pending,
+        ))?);
+    }
+    Ok((format!("{:x}", hash.finalize()), recoverable))
+}
+
+#[derive(Default)]
+pub(super) struct ExportBudget {
+    pub version: String,
+    pub saved: Value,
+    pub recoverable: bool,
+}
+
+fn frozen_budget(
+    connection: &Connection,
+    run_id: &str,
+    version: &str,
+    current: &BudgetStatus,
+) -> Result<Value, ProjectError> {
+    let (raw, digest): (String, String) = connection
+        .query_row(
+            "SELECT json,sha256 FROM export_budget_versions JOIN export_budget_pins USING(run_id,version,sha256)
+             WHERE run_id=?1 AND version=?2",
+            params![run_id, version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db)?
+        .ok_or_else(|| invalid("导出预算版本或固定摘要缺失、不一致。"))?;
+    let saved: Value = pinned(&raw, &digest)?;
+    let budget: BudgetStatus = serde_json::from_value(saved["budget"].clone())
+        .map_err(|_| invalid("导出预算快照格式错误。"))?;
+    if saved["schema_version"] != 2
+        || saved["run_id"] != run_id
+        || saved["version"] != version
+        || budget.authority_id != current.authority_id
+        || budget.baseline_sha256 != current.baseline_sha256
+        || budget.approved_total_tokens != current.approved_total_tokens
+    {
+        return Err(invalid("导出预算快照与运行、进度或权威账本不符。"));
+    }
+    Ok(saved["budget"].clone())
+}
+
+fn initialize_failure_run(tx: &Transaction<'_>, run_id: &str) -> Result<bool, ProjectError> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS unit_failure_runs(run_id TEXT PRIMARY KEY REFERENCES runs(run_id))")
+        .map_err(db)?;
+    tx.execute(
+        "INSERT INTO unit_failure_runs(run_id) VALUES(?1) ON CONFLICT(run_id) DO NOTHING",
+        [run_id],
+    )
+    .map(|inserted| inserted == 1)
+    .map_err(db)
+}
+fn uncertain_history() -> ProjectError {
+    error(
+        "COMPILE_FAILURE_HISTORY",
+        "无法核实旧运行的连续失败记录，已停止新请求；检查后显式重试。",
+    )
+}
+fn zero_send_pins(attempt: &Attempt) -> bool {
+    attempt.receipt_sha256.is_some() == attempt.response_sha256.is_some()
+        && attempt
+            .response_sha256
+            .as_ref()
+            .is_none_or(|digest| digest == &sha256(b""))
+}
+fn legacy_failure_sent(
+    budget: &mut BudgetAuthority,
+    run_id: &str,
+    attempt: &Attempt,
+) -> Result<bool, ProjectError> {
+    let record = budget
+        .attempt(&super::key(run_id, attempt))?
+        .filter(|entry| entry.request.request_sha256 == attempt.request_sha256)
+        .ok_or_else(uncertain_history)?;
+    let pin = attempt.receipt_sha256.as_ref();
+    match (record.state, record.settlement) {
+        (BudgetAttemptState::Sent, None) if pin.is_none() && attempt.response_sha256.is_none() => {
+            Ok(true)
+        }
+        (BudgetAttemptState::Known | BudgetAttemptState::Unknown, Some(receipt))
+            if receipt.network_attempts == 1
+                && pin == Some(&receipt.receipt_sha256)
+                && attempt.response_sha256.is_some() =>
+        {
+            Ok(true)
+        }
+        (BudgetAttemptState::NotSent, Some(receipt))
+            if receipt.network_attempts == 0
+                && zero_send_pins(attempt)
+                && pin.is_none_or(|saved| saved == &receipt.receipt_sha256) =>
+        {
+            Ok(false)
+        }
+        _ => Err(uncertain_history()),
+    }
+}
+fn record_failure(tx: &Transaction<'_>, run_id: &str, unit_id: &str) -> Result<(), ProjectError> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS unit_failures(run_id TEXT NOT NULL,unit_id TEXT NOT NULL,PRIMARY KEY(run_id,unit_id),FOREIGN KEY(run_id,unit_id) REFERENCES units(run_id,unit_id))").map_err(db)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO unit_failures VALUES(?1,?2)",
+        params![run_id, unit_id],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+fn clear_failures(tx: &Transaction<'_>, run_id: &str) -> Result<(), ProjectError> {
+    if table_exists(tx, "unit_failures")? {
+        tx.execute("DELETE FROM unit_failures WHERE run_id=?1", [run_id])
+            .map_err(db)?;
+    }
+    Ok(())
 }
 fn invalid(message: impl Into<String>) -> ProjectError {
     error("COMPILE_INTEGRITY", message)
@@ -139,6 +363,9 @@ pub(super) fn guarded(path: &Path, create: bool, directory: bool) -> Result<File
 pub(super) struct ReadSnapshot<'a> {
     store: &'a Store,
     transaction: Option<Transaction<'a>>,
+    verified_pages: RefCell<BTreeSet<String>>,
+    verified_dispositions: RefCell<BTreeSet<String>>,
+    verified_originals: RefCell<BTreeSet<String>>,
 }
 impl ReadSnapshot<'_> {
     fn connection(&self) -> &Connection {
@@ -148,14 +375,215 @@ impl ReadSnapshot<'_> {
             .expect("read snapshot transaction remains open")
     }
     pub(super) fn summary(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
-        self.store.summary_in(self.connection(), run_id, false)
+        self.store.summary_in(self, run_id, false)
     }
     /// Summary for a caller that already owns the run lease. A persisted
     /// `running` status is stale in that case: the lease proves no live
     /// compiler owns the worker lock, so report it as interrupted instead of
     /// probing the same lock again (which the lease itself would block).
     pub(super) fn summary_with_lease(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
-        self.store.summary_in(self.connection(), run_id, true)
+        self.store.summary_in(self, run_id, true)
+    }
+    pub(super) fn export_budget(&self, run_id: &str) -> Result<ExportBudget, ProjectError> {
+        let mut authority = BudgetAuthority::open(&self.config(run_id)?.usage_ledger)?;
+        let (version, recoverable) = budget_version(self.connection(), run_id, &mut authority)?;
+        let saved = frozen_budget(self.connection(), run_id, &version, &authority.status()?)?;
+        Ok(ExportBudget {
+            version,
+            saved,
+            recoverable,
+        })
+    }
+    fn verify_page_states(&self, run_id: &str) -> Result<(), ProjectError> {
+        if !self.verified_pages.borrow().contains(run_id) {
+            self.store.verify_page_states(self.connection(), run_id)?;
+            self.verified_pages.borrow_mut().insert(run_id.to_owned());
+        }
+        Ok(())
+    }
+    pub(super) fn verify_dispositions(&self, run_id: &str) -> Result<(), ProjectError> {
+        if self.verified_originals.borrow().contains(run_id) {
+            return Ok(());
+        }
+        self.verify_disposition_records(run_id)?;
+        let connection = self.connection();
+        if has_disposition_pins(connection)? {
+            let mut query = connection.prepare(
+                "SELECT request_id,unit_id,attempt_no,state,directory,request_sha256,response_sha256,receipt_sha256
+                 FROM attempts WHERE run_id=?1 AND disposition_count IS NOT NULL",
+            ).map_err(db)?;
+            for row in query.query_map([run_id], read_attempt).map_err(db)? {
+                let attempt = row.map_err(db)?;
+                let directory = self.store.attempt_directory(run_id, &attempt)?;
+                let receipt = super::read_attempt_artifacts(&directory, &attempt)?.receipt;
+                if attempt.response_sha256.is_none()
+                    || attempt.receipt_sha256.is_none()
+                    || receipt.network_attempts != 1
+                    || receipt.status != Some(200)
+                    || !receipt.complete
+                    || receipt.failure_code.is_some()
+                {
+                    return Err(invalid("候选处置缺少封存的成功传输回执。"));
+                }
+            }
+        }
+        self.verified_originals
+            .borrow_mut()
+            .insert(run_id.to_owned());
+        Ok(())
+    }
+    fn verify_disposition_records(&self, run_id: &str) -> Result<(), ProjectError> {
+        if self.verified_dispositions.borrow().contains(run_id) {
+            return Ok(());
+        }
+        let connection = self.connection();
+        let (expected, _) = self.store.disposition_counts(connection, run_id)?;
+        let mut partial = self.store.count_in(
+            connection,
+            "SELECT count(*) FROM issues WHERE run_id=?1 AND scope GLOB 'request:*' AND code='COMPILE_PARTIAL_REJECTION'",
+            run_id,
+        )?;
+        if expected == 0 {
+            if partial != 0 {
+                return Err(invalid("部分拒绝缺少对应的候选处置。"));
+            }
+            self.verified_dispositions
+                .borrow_mut()
+                .insert(run_id.to_owned());
+            return Ok(());
+        }
+        let mut groups = connection
+            .prepare(
+                "SELECT a.request_id,a.unit_id,a.attempt_no,a.request_sha256,a.response_sha256,a.state,
+                    a.disposition_count,a.disposition_rejected,a.disposition_sha256,
+                    u.source_id,u.page_number,p.page_sha256,i.issue_id,i.json,i.sha256,
+                    b.request_id IS NOT NULL AND u.status='confirmed'
+             FROM attempts a JOIN units u ON u.run_id=a.run_id AND u.unit_id=a.unit_id
+             JOIN pages p ON p.run_id=u.run_id AND p.source_id=u.source_id AND p.page_number=u.page_number
+             LEFT JOIN batches b ON b.request_id=a.request_id AND b.run_id=a.run_id AND b.unit_id=a.unit_id
+             LEFT JOIN issues i ON i.run_id=a.run_id AND i.scope='request:'||a.request_id AND i.code='COMPILE_PARTIAL_REJECTION'
+             WHERE a.run_id=?1 AND a.disposition_count IS NOT NULL ORDER BY a.request_id",
+            )
+            .map_err(db)?;
+        let mut items = connection
+            .prepare(
+                "SELECT d.ordinal,d.atom_id,d.json,d.sha256,d.request_id,
+                        ir.local_id,ir.json,ir.sha256,ir.measurement_json,ir.measurement_sha256
+                 FROM dispositions d LEFT JOIN atoms ir
+                   ON ir.run_id=d.run_id AND ir.atom_id=d.atom_id AND ir.request_id=d.request_id
+                 WHERE d.run_id=?1 ORDER BY d.request_id,d.ordinal",
+            )
+            .map_err(db)?;
+        let mut groups = groups.query([run_id]).map_err(db)?;
+        let mut rows = items.query([run_id]).map_err(db)?;
+        while let Some(group) = groups.next().map_err(db)? {
+            let request: String = group.get(0).map_err(db)?;
+            let count: u32 = group.get(6).map_err(db)?;
+            let rejected: u32 = group.get(7).map_err(db)?;
+            if rejected < count && !group.get::<_, bool>(15).map_err(db)? {
+                return Err(invalid("接受处置未绑定本次请求和已确认单元的批次。"));
+            }
+            let mut digests = String::new();
+            let mut first = Value::Null;
+            let mut accepted = 0u32;
+            let mut rejected_ordinals = Vec::new();
+            for ordinal in 1..=count {
+                let row = rows
+                    .next()
+                    .map_err(db)?
+                    .ok_or_else(|| invalid("候选处置组缺行。"))?;
+                let atom: Option<String> = row.get(1).map_err(db)?;
+                let digest: String = row.get(3).map_err(db)?;
+                let item: Value = pinned(&row.get::<_, String>(2).map_err(db)?, &digest)?;
+                if row.get::<_, u32>(0).map_err(db)? != ordinal
+                    || row.get::<_, String>(4).map_err(db)? != request
+                    || item["run_id"] != run_id
+                    || item["request_id"] != request
+                    || item["unit_id"] != group.get::<_, String>(1).map_err(db)?
+                    || item["attempt_no"] != group.get::<_, u32>(2).map_err(db)?
+                    || item["request_sha256"] != group.get::<_, String>(3).map_err(db)?
+                    || item["response_sha256"] != group.get::<_, String>(4).map_err(db)?
+                    || item["source_id"] != group.get::<_, String>(9).map_err(db)?
+                    || item["page_number"] != group.get::<_, u32>(10).map_err(db)?
+                    || item["page_sha256"] != group.get::<_, String>(11).map_err(db)?
+                    || item["disposition"]
+                        != if atom.is_some() {
+                            "accepted"
+                        } else {
+                            "rejected"
+                        }
+                    || item["atom_id"] != json!(atom)
+                    || item["original_ordinal"] != ordinal
+                    || item["original_count"] != count
+                {
+                    return Err(invalid("候选处置与请求封存记录不一致。"));
+                }
+                if let Some(atom_id) = atom {
+                    accepted += 1;
+                    let local_id = format!("compact-atom-{accepted}");
+                    if item["local_id"] != local_id
+                        || row.get::<_, Option<String>>(5).map_err(db)? != Some(local_id)
+                    {
+                        return Err(invalid("接受处置与实际原子的请求或本地身份不一致。"));
+                    }
+                    let saved: Value = pinned(
+                        &row.get::<_, String>(6).map_err(db)?,
+                        &row.get::<_, String>(7).map_err(db)?,
+                    )?;
+                    if saved["atom_id"] != atom_id {
+                        return Err(invalid("接受处置与保存的原子身份不一致。"));
+                    }
+                    pinned::<Value>(
+                        &row.get::<_, String>(8).map_err(db)?,
+                        &row.get::<_, String>(9).map_err(db)?,
+                    )?;
+                } else {
+                    if !item["local_id"].is_null() {
+                        return Err(invalid("拒绝处置不能携带接受身份。"));
+                    }
+                    rejected_ordinals.push(ordinal);
+                }
+                if ordinal == 1 {
+                    first = item;
+                }
+                digests.push_str(&digest);
+            }
+            if count == 0
+                || rejected_ordinals.len() != rejected as usize
+                || group.get::<_, String>(5).map_err(db)?
+                    != if rejected == count {
+                        "failed"
+                    } else {
+                        "accepted"
+                    }
+                || sha256(digests.as_bytes()) != group.get::<_, String>(8).map_err(db)?
+            {
+                return Err(invalid("候选处置组分母、拒绝数或摘要与封存请求不一致。"));
+            }
+            if rejected > 0 && rejected < count {
+                let id: Option<String> = group.get(12).map_err(db)?;
+                let id = id.ok_or_else(|| invalid("部分拒绝缺少请求问题记录。"))?;
+                let issue: Value = pinned(
+                    &group.get::<_, String>(13).map_err(db)?,
+                    &group.get::<_, String>(14).map_err(db)?,
+                )?;
+                if issue["issue_id"] != id
+                    || !partial_rejection_matches(&issue, &first, &rejected_ordinals)
+                {
+                    return Err(invalid("部分拒绝问题与封存处置不一致。"));
+                }
+                partial = partial
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid("部分拒绝问题缺失。"))?;
+            }
+        }
+        if partial != 0 || rows.next().map_err(db)?.is_some() {
+            return Err(invalid("部分拒绝问题或候选处置未绑定封存请求。"));
+        }
+        self.verified_dispositions
+            .borrow_mut()
+            .insert(run_id.to_owned());
+        Ok(())
     }
     pub(super) fn config(&self, run_id: &str) -> Result<CompileConfig, ProjectError> {
         self.store.config_in(self.connection(), run_id)
@@ -172,7 +600,7 @@ impl ReadSnapshot<'_> {
         search: &str,
     ) -> Result<Value, ProjectError> {
         self.store
-            .query_in(self.connection(), run_id, kind, offset, limit, search)
+            .query_in(self, run_id, kind, offset, limit, search)
     }
     /// Concept links are stored separately from the atom JSON. The exporter
     /// must prove the two agree rather than trusting either copy alone.
@@ -322,6 +750,7 @@ impl Store {
             .map_err(db)?;
         if created {
             let tx = connection.unchecked_transaction().map_err(db)?;
+            tx.execute_batch(ATTEMPTS).map_err(db)?;
             tx.execute_batch(SCHEMA).map_err(db)?;
             tx.execute("INSERT INTO metadata VALUES(1,1,?1)", [&info.project_id])
                 .map_err(db)?;
@@ -394,7 +823,53 @@ impl Store {
         Ok(ReadSnapshot {
             store: self,
             transaction: Some(transaction),
+            verified_pages: RefCell::default(),
+            verified_dispositions: RefCell::default(),
+            verified_originals: RefCell::default(),
         })
+    }
+    pub(super) fn pin_export_budget(
+        &self,
+        run_id: &str,
+        authority: &mut BudgetAuthority,
+    ) -> Result<(), ProjectError> {
+        let tx = self.transaction()?;
+        let (version, _) = budget_version(&tx, run_id, authority)?;
+        let current = authority.status()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS export_budget_versions(run_id TEXT NOT NULL REFERENCES runs(run_id),version TEXT NOT NULL,json TEXT NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(run_id,version))").map_err(db)?;
+        if !table_exists(&tx, "export_budget_pins")? {
+            tx.execute_batch(
+                "CREATE TABLE export_budget_pins(run_id TEXT NOT NULL REFERENCES runs(run_id),
+                    version TEXT NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(run_id,version));
+                 INSERT INTO export_budget_pins SELECT run_id,version,sha256 FROM export_budget_versions;",
+            ).map_err(db)?;
+        }
+        let recorded: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM export_budget_versions WHERE run_id=?1 AND version=?2)
+                 OR EXISTS(SELECT 1 FROM export_budget_pins WHERE run_id=?1 AND version=?2)",
+                params![run_id, version],
+                |row| row.get(0),
+            )
+            .map_err(db)?;
+        if !recorded {
+            let raw = encoded(
+                &json!({"schema_version":2,"run_id":run_id,"version":version,"budget":current}),
+            )?;
+            let digest = sha256(raw.as_bytes());
+            tx.execute(
+                "INSERT INTO export_budget_versions VALUES(?1,?2,?3,?4)",
+                params![run_id, version, raw, digest],
+            )
+            .map_err(db)?;
+            tx.execute(
+                "INSERT INTO export_budget_pins VALUES(?1,?2,?3)",
+                params![run_id, version, digest],
+            )
+            .map_err(db)?;
+        }
+        frozen_budget(&tx, run_id, &version, &current)?;
+        tx.commit().map_err(db)
     }
     pub(super) fn run_directory(&self, run_id: &str) -> Result<PathBuf, ProjectError> {
         self.verify()?;
@@ -467,6 +942,7 @@ impl Store {
         let tx = self.transaction()?;
         let raw_config = encoded(config)?;
         tx.execute("INSERT INTO runs(run_id,config_json,config_sha256,status,stage,created_at,directory_identity) VALUES(?1,?2,?3,'queued','prepare',?4,?5)",params![run_id,raw_config,sha256(raw_config.as_bytes()),now()?,encoded(&identity(&directory)?)?]).map_err(db)?;
+        initialize_failure_run(&tx, &run_id)?;
         for (ordinal, source) in sources.iter().enumerate() {
             let raw = encoded(source)?;
             tx.execute(
@@ -557,15 +1033,42 @@ impl Store {
         u64::try_from(value).map_err(|_| invalid("负计数。"))
     }
     pub(super) fn summary(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
-        self.verify()?;
-        self.summary_in(&self.connection, run_id, false)
+        self.read_snapshot()?.summary(run_id)
     }
-    fn summary_in(
+    fn disposition_counts(
         &self,
         connection: &Connection,
         run_id: &str,
+    ) -> Result<(u64, u64), ProjectError> {
+        let counts: (i64, i64) = if has_disposition_pins(connection)? {
+            connection.query_row(
+                "SELECT coalesce(sum(disposition_count),0),coalesce(sum(disposition_rejected),0) FROM attempts WHERE run_id=?1",
+                [run_id], |row| Ok((row.get(0)?,row.get(1)?)),
+            ).map_err(db)?
+        } else {
+            (0, 0)
+        };
+        let actual = if table_exists(connection, "dispositions")? {
+            self.count_in(
+                connection,
+                "SELECT count(*) FROM dispositions WHERE run_id=?1",
+                run_id,
+            )?
+        } else {
+            0
+        };
+        if counts.0 != integer(actual)? || counts.1 < 0 || counts.1 > counts.0 {
+            return Err(invalid("候选处置清单与请求分母不一致。"));
+        }
+        Ok((actual, counts.1 as u64))
+    }
+    fn summary_in(
+        &self,
+        snapshot: &ReadSnapshot<'_>,
+        run_id: &str,
         lease_held: bool,
     ) -> Result<RunSummary, ProjectError> {
+        let connection = snapshot.connection();
         self.run_directory_in(connection, run_id)?;
         let (mut status,stage,created_at,revision,code,message,paused,cancelled):(String,String,String,i64,Option<String>,Option<String>,bool,bool)=connection.query_row("SELECT status,stage,created_at,ir_revision,error_code,error_message,pause_requested!=0,cancel_requested!=0 FROM runs WHERE run_id=?1",[run_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).map_err(db)?;
         let sources = self.sources_in(connection, run_id)?;
@@ -580,7 +1083,12 @@ impl Store {
         let out_of_scope_pages = physical_pages
             .checked_sub(selected_pages)
             .ok_or_else(|| invalid("所选页数超过原书总页数。"))?;
-        let request_strategy_version = self.config_in(connection, run_id)?.strategy_version()?;
+        let config = self.config_in(connection, run_id)?;
+        let request_strategy_version = config.strategy_version()?;
+        let bound_provider = reqwest::Url::parse(&config.endpoint).ok().and_then(|endpoint| {
+            matches!(config.transport_mode.as_str(), "live" | "local_openai" | "local_http_test")
+                .then(|| json!({"mode":config.transport_mode, "service":endpoint.origin().ascii_serialization(), "model":config.model}))
+        });
         let prepared_pages = self.count_in(
             connection,
             "SELECT count(*) FROM pages WHERE run_id=?1",
@@ -589,6 +1097,7 @@ impl Store {
         if prepared_pages > selected_pages {
             return Err(invalid("已准备页数超过固定范围。"));
         }
+        snapshot.verify_page_states(run_id)?;
         let unprepared_pages = selected_pages - prepared_pages;
         let failed_pages = self.count_in(connection, "SELECT count(*) FROM pages p WHERE p.run_id=?1 AND (p.status='failed' OR EXISTS (SELECT 1 FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='failed'))", run_id)?;
         if cancelled {
@@ -609,9 +1118,15 @@ impl Store {
             "SELECT count(*) FROM atoms WHERE run_id=?1",
             run_id,
         )?;
+        let (dispositions, rejected_candidates) = self.disposition_counts(connection, run_id)?;
+        if rejected_candidates > 0 {
+            snapshot.verify_disposition_records(run_id)?;
+        }
         let unresolved_prepared_count: i64 = connection.query_row(
             "SELECT count(*) FROM pages p WHERE p.run_id=?1 AND (
-                p.status IN ('pending','needs_ocr','needs_review','failed')
+                p.status IN ('needs_ocr','needs_review','failed')
+                OR coalesce(json_array_length(p.issues_json, '$.source_issues'),json_array_length(p.issues_json),0)>0
+                OR (p.source_id,p.page_number) IN (SELECT json_extract(json,'$.detail.source_id'),json_extract(json,'$.detail.page_number') FROM issues WHERE run_id=?1 AND scope GLOB 'request:*' AND code='COMPILE_PARTIAL_REJECTION')
                 OR EXISTS (SELECT 1 FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status!='confirmed')
                 OR (?2 AND coalesce(json_array_length(p.issues_json, '$.compile_issues'), 0) > 0)
             )",
@@ -625,11 +1140,26 @@ impl Store {
             run_id: run_id.into(),
             status,
             stage,
+            pause_revision: pause_revision(connection, run_id)?,
+            has_recoverable_attempt: false,
             sources,
             physical_pages,
             selected_pages,
             out_of_scope_pages,
             request_strategy_version,
+            bound_provider,
+            dispositions,
+            rejected_candidates,
+            blank_pages: self.count_in(
+                connection,
+                "SELECT count(*) FROM pages WHERE run_id=?1 AND status='blank'",
+                run_id,
+            )?,
+            retryable_units: self.count_in(
+                connection,
+                &format!("SELECT count(*) FROM units WHERE {RETRYABLE}"),
+                run_id,
+            )?,
             prepared_pages,
             unprepared_pages,
             failed_pages,
@@ -673,6 +1203,7 @@ impl Store {
             ir_revision: u64::try_from(revision).map_err(|_| invalid("IR修订号无效。"))?,
             knowledge_status: if atoms > 0 { "unverified" } else { "pending" }.into(),
             scientific_quality: "not_run".into(),
+            budget_version: None,
             budget: None,
             error: code.map(|code| Failure {
                 code,
@@ -680,6 +1211,42 @@ impl Store {
             }),
             created_at,
         })
+    }
+    fn verify_page_states(
+        &self,
+        connection: &Connection,
+        run_id: &str,
+    ) -> Result<(), ProjectError> {
+        let mut pages = connection.prepare(
+            "SELECT p.source_id,p.page_number,p.page_sha256,p.status,json_array_length(p.units_json),
+                    count(u.unit_id),count(u.unit_id) FILTER (WHERE
+                        json_extract(u.unit_json,'$.source_status') IS NOT p.status OR
+                        json_extract(u.unit_json,'$.page_sha256') IS NOT p.page_sha256)
+             FROM pages p LEFT JOIN units u USING(run_id,source_id,page_number)
+             WHERE p.run_id=?1 GROUP BY p.source_id,p.page_number",
+        ).map_err(db)?;
+        let mut rows = pages.query([run_id]).map_err(db)?;
+        while let Some(row) = rows.next().map_err(db)? {
+            let status: String = row.get(3).map_err(db)?;
+            let units: i64 = row.get(5).map_err(db)?;
+            if !corpus::valid_page_status(&status)
+                || row.get::<_, i64>(4).map_err(db)? != units
+                || row.get::<_, i64>(6).map_err(db)? != 0
+                || status == "blank" && units != 0
+            {
+                return Err(invalid("保存的页状态或单元与固定页不符。"));
+            }
+            if units == 0 {
+                let source: String = row.get(0).map_err(db)?;
+                let number = row.get(1).map_err(db)?;
+                let sha: String = row.get(2).map_err(db)?;
+                let page = corpus::page_revision(&self.project, &source, number, &sha)?;
+                if page["status"] != status {
+                    return Err(invalid("无单元页状态与原页版本不符。"));
+                }
+            }
+        }
+        Ok(())
     }
     pub(super) fn next_unprepared_page(
         &self,
@@ -753,7 +1320,10 @@ impl Store {
             return Err(invalid("页来源范围改变。"));
         }
         let page = corpus::page_revision(&self.project, &source.source_id, number, page_sha)?;
-        if page["status"] != status {
+        if page["status"] != status
+            || !corpus::valid_page_status(status)
+            || (status == "blank" && !units.is_empty())
+        {
             return Err(invalid("页状态不符合固定来源页版本。"));
         }
         let text = page["text"]
@@ -890,12 +1460,14 @@ impl Store {
     }
     pub(super) fn unit(&self, run_id: &str, id: &str) -> Result<Unit, ProjectError> {
         self.run_directory(run_id)?;
-        let (raw, sha): (String, String) = self
+        let (raw, sha, status, page_sha): (String, String, String, String) = self
             .connection
             .query_row(
-                "SELECT unit_json,unit_sha256 FROM units WHERE run_id=?1 AND unit_id=?2",
+                "SELECT u.unit_json,u.unit_sha256,p.status,p.page_sha256
+                 FROM units u JOIN pages p USING(run_id,source_id,page_number)
+                 WHERE u.run_id=?1 AND u.unit_id=?2",
                 params![run_id, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(db)?
@@ -904,8 +1476,13 @@ impl Store {
             return Err(invalid("任务单元保存摘要不符。"));
         }
         let unit: Unit = decode(&raw)?;
-        if unit.unit_id != id {
-            return Err(invalid("任务单元身份不符。"));
+        if unit.unit_id != id
+            || !corpus::valid_page_status(&status)
+            || status == "blank"
+            || status != unit.source_status
+            || page_sha != unit.page_sha256
+        {
+            return Err(invalid("任务单元身份或固定页状态不符。"));
         }
         let source = self
             .sources(run_id)?
@@ -931,6 +1508,10 @@ impl Store {
     fn control(&self, run_id: &str, cancel: bool) -> Result<(), ProjectError> {
         self.run_directory(run_id)?;
         let tx = self.transaction()?;
+        if !cancel {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS pause_revisions(run_id TEXT PRIMARY KEY REFERENCES runs(run_id),revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 4294967295))").map_err(db)?;
+            tx.execute("INSERT INTO pause_revisions VALUES(?1,1) ON CONFLICT(run_id) DO UPDATE SET revision=revision+1", [run_id]).map_err(db)?;
+        }
         tx.execute(
             if cancel {
                 "UPDATE runs SET cancel_requested=1,status='cancelled' WHERE run_id=?1"
@@ -943,12 +1524,16 @@ impl Store {
         tx.commit().map_err(db)
     }
     pub(super) fn should_stop(&self, run_id: &str) -> Result<bool, ProjectError> {
+        let (paused, cancelled) = self.stop_flags(run_id)?;
+        Ok(paused || cancelled)
+    }
+    pub(super) fn stop_flags(&self, run_id: &str) -> Result<(bool, bool), ProjectError> {
         self.run_directory(run_id)?;
         self.connection
             .query_row(
-                "SELECT pause_requested!=0 OR cancel_requested!=0 FROM runs WHERE run_id=?1",
+                "SELECT pause_requested!=0,cancel_requested!=0 FROM runs WHERE run_id=?1",
                 [run_id],
-                |r| r.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(db)
     }
@@ -1013,7 +1598,15 @@ impl Store {
     pub(super) fn project_id(&self) -> &str {
         &self.project_id
     }
-    pub(super) fn resume(&self, run_id: &str) -> Result<(), ProjectError> {
+    pub(super) fn current_pause_revision(&self, run_id: &str) -> Result<u32, ProjectError> {
+        self.run_directory(run_id)?;
+        pause_revision(&self.connection, run_id)
+    }
+    #[cfg(test)]
+    pub(super) fn resume(&self, run_id: &str) -> Result<bool, ProjectError> {
+        self.resume_at(run_id, self.current_pause_revision(run_id)?)
+    }
+    pub(super) fn resume_at(&self, run_id: &str, expected: u32) -> Result<bool, ProjectError> {
         self.run_directory(run_id)?;
         let tx = self.transaction()?;
         let cancelled: bool = tx
@@ -1026,8 +1619,12 @@ impl Store {
         if cancelled {
             return Err(error("COMPILE_CANCELLED", "取消是终态，不能恢复。"));
         }
+        if pause_revision(&tx, run_id)? != expected {
+            return Ok(false);
+        }
         tx.execute("UPDATE runs SET pause_requested=0,status='queued',error_code=NULL,error_message=NULL WHERE run_id=?1",[run_id]).map_err(db)?;
-        tx.commit().map_err(db)
+        tx.commit().map_err(db)?;
+        Ok(true)
     }
     fn active(&self, run_id: &str) -> Result<bool, ProjectError> {
         let path = self.run_directory(run_id)?.join("worker.lock");
@@ -1044,6 +1641,37 @@ impl Store {
             Err(e) => Err(ProjectError::io(&path, e)),
         }
     }
+    fn verify_no_requests(
+        &self,
+        tx: &Transaction<'_>,
+        run_id: &str,
+        unit_id: Option<&str>,
+    ) -> Result<(), ProjectError> {
+        let mut query = tx.prepare(
+            "SELECT request_id,unit_id,attempt_no,state,directory,request_sha256,response_sha256,receipt_sha256
+             FROM attempts WHERE run_id=?1 AND state='no_request' AND (?2 IS NULL OR unit_id=?2)",
+        ).map_err(db)?;
+        let mut claims = Vec::new();
+        for row in query
+            .query_map(params![run_id, unit_id], read_attempt)
+            .map_err(db)?
+        {
+            let attempt = row.map_err(db)?;
+            if !zero_send_pins(&attempt) {
+                return Err(invalid("零发送声明与封存响应不符。"));
+            }
+            claims.push((
+                super::key(run_id, &attempt),
+                attempt.request_sha256,
+                attempt.receipt_sha256,
+            ));
+        }
+        if !claims.is_empty() {
+            let config = self.config_in(tx, run_id)?;
+            BudgetAuthority::open(&config.usage_ledger)?.verify_no_requests(&claims)?;
+        }
+        Ok(())
+    }
     pub(super) fn retry_failed(&self, run_id: &str) -> Result<(), ProjectError> {
         self.run_directory(run_id)?;
         let tx = self.transaction()?;
@@ -1057,8 +1685,19 @@ impl Store {
         if cancelled {
             return Err(error("COMPILE_CANCELLED", "已取消运行不能重试。"));
         }
-        tx.execute("UPDATE units SET status='pending' WHERE run_id=?1 AND status='failed' AND (SELECT count(*) FROM attempts a WHERE a.run_id=units.run_id AND a.unit_id=units.unit_id)<2",[run_id]).map_err(db)?;
-        tx.execute("UPDATE runs SET pause_requested=0,status='queued',error_code=NULL,error_message=NULL WHERE run_id=?1",[run_id]).map_err(db)?;
+        self.verify_no_requests(&tx, run_id, None)?;
+        initialize_failure_run(&tx, run_id)?;
+        tx.execute(
+            &format!("UPDATE units SET status='pending' WHERE {RETRYABLE}"),
+            [run_id],
+        )
+        .map_err(db)?;
+        clear_failures(&tx, run_id)?;
+        tx.execute(
+            "UPDATE runs SET pause_requested=0,status='queued',error_code=NULL,error_message=NULL WHERE run_id=?1",
+            [run_id],
+        )
+        .map_err(db)?;
         tx.commit().map_err(db)
     }
     pub(super) fn begin_attempt(
@@ -1102,15 +1741,24 @@ impl Store {
                 "原请求尚未恢复或结算，不开始第二个请求。",
             ));
         }
-        let count: i64 = tx
+        let (count, last): (u32, u32) = tx
             .query_row(
-                "SELECT count(*) FROM attempts WHERE run_id=?1 AND unit_id=?2",
+                "SELECT count(*) FILTER (WHERE state!='no_request'),coalesce(max(attempt_no),0) FROM attempts WHERE run_id=?1 AND unit_id=?2",
                 params![run_id, unit.unit_id],
-                |r| r.get(0),
+                |row| Ok((row.get(0)?,row.get(1)?)),
             )
             .map_err(db)?;
-        if !(0..2).contains(&count) {
+        if count >= 2 {
             return Err(error("COMPILE_ATTEMPT_LIMIT", "本单元已达到两次请求上限。"));
+        }
+        if last > count {
+            self.verify_no_requests(&tx, run_id, Some(&unit.unit_id))?;
+        }
+        let attempt_no = last
+            .checked_add(1)
+            .ok_or_else(|| invalid("请求序号溢出。"))?;
+        if attempt_no == 3 {
+            widen_legacy_attempt_numbers(&tx)?;
         }
         let directory = PathBuf::from("runs")
             .join(run_id)
@@ -1121,7 +1769,7 @@ impl Store {
         let attempt = Attempt {
             request_id: request_id.into(),
             unit_id: unit.unit_id.clone(),
-            attempt_no: count as u32 + 1,
+            attempt_no,
             state: "prepared".into(),
             directory,
             request_sha256: request_sha.into(),
@@ -1129,7 +1777,7 @@ impl Store {
             receipt_sha256: None,
         };
         tx.execute(
-            "INSERT INTO attempts VALUES(?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8)",
+            "INSERT INTO attempts(request_id,run_id,unit_id,attempt_no,state,directory,request_sha256,directory_identity) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 request_id,
                 run_id,
@@ -1169,8 +1817,13 @@ impl Store {
     fn attempt(&self, run_id: &str, request_id: &str) -> Result<Attempt, ProjectError> {
         self.connection.query_row("SELECT request_id,unit_id,attempt_no,state,directory,request_sha256,response_sha256,receipt_sha256 FROM attempts WHERE run_id=?1 AND request_id=?2",params![run_id,request_id],read_attempt).optional().map_err(db)?.ok_or_else(||invalid("请求不在本运行中。"))
     }
-    fn attempt_directory(&self, run_id: &str, attempt: &Attempt) -> Result<PathBuf, ProjectError> {
+    pub(super) fn attempt_directory(
+        &self,
+        run_id: &str,
+        attempt: &Attempt,
+    ) -> Result<PathBuf, ProjectError> {
         self.run_directory(run_id)?;
+        uuid(&attempt.request_id)?;
         let expected = PathBuf::from("runs")
             .join(run_id)
             .join("attempts")
@@ -1265,6 +1918,82 @@ impl Store {
         tx.execute("UPDATE attempts SET state=?3,response_sha256=?4,receipt_sha256=?5 WHERE run_id=?1 AND request_id=?2",params![run_id,attempt.request_id,attempt.state,attempt.response_sha256,attempt.receipt_sha256]).map_err(db)?;
         tx.commit().map_err(db)
     }
+    pub(super) fn restore_failure_history(
+        &self,
+        run_id: &str,
+        budget: &mut BudgetAuthority,
+    ) -> Result<(), ProjectError> {
+        let tx = self.transaction()?;
+        if !initialize_failure_run(&tx, run_id)? {
+            return Ok(());
+        }
+        self.verify_no_requests(&tx, run_id, None)?;
+        if tx
+            .prepare(
+                "SELECT 1 FROM units u WHERE u.run_id=?1 AND u.status='failed' AND NOT EXISTS(
+                SELECT 1 FROM attempts a WHERE a.run_id=u.run_id AND a.unit_id=u.unit_id
+                AND a.state IN ('failed','no_request'))",
+            )
+            .map_err(db)?
+            .exists([run_id])
+            .map_err(db)?
+        {
+            return Err(uncertain_history());
+        }
+        let mut failures = Vec::new();
+        {
+            let mut query = tx.prepare(
+                "SELECT a.request_id,a.unit_id,a.attempt_no,a.state,a.directory,a.request_sha256,
+                        a.response_sha256,a.receipt_sha256,u.status,
+                        EXISTS(SELECT 1 FROM attempts newer WHERE newer.run_id=a.run_id
+                            AND newer.unit_id=a.unit_id AND newer.rowid>a.rowid),
+                        b.request_id IS NOT NULL
+                 FROM attempts a LEFT JOIN units u ON u.run_id=a.run_id AND u.unit_id=a.unit_id
+                 LEFT JOIN batches b ON b.request_id=a.request_id AND b.run_id=a.run_id AND b.unit_id=a.unit_id
+                 WHERE a.run_id=?1 ORDER BY a.rowid DESC",
+            ).map_err(db)?;
+            let mut rows = query.query([run_id]).map_err(db)?;
+            while let Some(row) = rows.next().map_err(db)? {
+                let attempt = read_attempt(row).map_err(db)?;
+                let status: String = row.get(8).map_err(db)?;
+                let retried: bool = row.get(9).map_err(db)?;
+                let committed: bool = row.get(10).map_err(db)?;
+                if committed != (attempt.state == "accepted") {
+                    return Err(uncertain_history());
+                }
+                match (attempt.state.as_str(), status.as_str()) {
+                    ("accepted", "confirmed") if !retried => break,
+                    ("failed" | "no_request", "pending") => break,
+                    ("failed" | "no_request", "failed") if retried => break,
+                    ("no_request", "failed") => continue,
+                    ("failed", "failed") => {}
+                    (
+                        "prepared" | "reserved" | "may_send" | "sending" | "sent"
+                        | "response_saved" | "unknown",
+                        "pending",
+                    ) if !retried => continue,
+                    _ => return Err(uncertain_history()),
+                }
+                if !legacy_failure_sent(budget, run_id, &attempt)? {
+                    continue;
+                }
+                failures.push(attempt.unit_id);
+                if failures.len() as u64 >= super::MAX_CONSECUTIVE_UNIT_FAILURES {
+                    break;
+                }
+            }
+        }
+        for unit_id in failures {
+            record_failure(&tx, run_id, &unit_id)?;
+        }
+        tx.commit().map_err(db)
+    }
+    pub(super) fn consecutive_failures(&self, run_id: &str) -> Result<u64, ProjectError> {
+        if !table_exists(&self.connection, "unit_failures")? {
+            return Ok(0);
+        }
+        self.count("SELECT count(*) FROM unit_failures WHERE run_id=?1", run_id)
+    }
     pub(super) fn mark_unit_failed(
         &self,
         run_id: &str,
@@ -1272,26 +2001,89 @@ impl Store {
         code: &str,
         message: &str,
     ) -> Result<(), ProjectError> {
-        self.unit(run_id, unit_id)?;
+        self.reject_batch(run_id, unit_id, code, message, None)
+    }
+    pub(super) fn reject_batch(
+        &self,
+        run_id: &str,
+        unit_id: &str,
+        code: &str,
+        message: &str,
+        audit: Option<FailureEvidence<'_>>,
+    ) -> Result<(), ProjectError> {
+        let unit = self.unit(run_id, unit_id)?;
         let tx = self.transaction()?;
+        let mut detail = json!({"unit_id":unit_id,"message":message});
+        match audit {
+            Some(FailureEvidence::Dispositions(attempt, decisions)) => {
+                let saved = self.attempt(run_id, &attempt.request_id)?;
+                if saved.unit_id != unit_id
+                    || saved.state != "response_saved"
+                    || encoded(&saved)? != encoded(attempt)?
+                {
+                    return Err(invalid("拒绝处置未绑定本次单元的完整回执。"));
+                }
+                save_dispositions(&tx, run_id, &unit, attempt, decisions, Some(code))?;
+            }
+            Some(FailureEvidence::UnknownUsage(attempt, receipt_sha256)) => {
+                let saved = self.attempt(run_id, &attempt.request_id)?;
+                same_attempt(&saved, attempt)?;
+                if saved.unit_id != unit_id
+                    || matches!(
+                        saved.state.as_str(),
+                        "accepted" | "no_request" | "response_saved"
+                    )
+                {
+                    return Err(invalid("未知用量与原请求状态不一致。"));
+                }
+                if saved.state == "failed" {
+                    return Ok(());
+                }
+                if let Some(digest) = receipt_sha256 {
+                    detail["unsealed_receipt_sha256"] = json!(digest);
+                }
+            }
+            None => {}
+        }
         tx.execute("UPDATE units SET status='failed' WHERE run_id=?1 AND unit_id=?2 AND status!='confirmed'",params![run_id,unit_id]).map_err(db)?;
-        tx.execute("UPDATE attempts SET state='failed' WHERE run_id=?1 AND unit_id=?2 AND state NOT IN ('accepted','failed','no_request')",params![run_id,unit_id]).map_err(db)?;
-        if code == "COMPILE_BUDGET_STOP" {
-            // Recovery skips failed attempts. Persist their global budget stop in
-            // the same transaction so a crash cannot reopen scheduling.
+        let terminal = if code == "COMPILE_NOT_SENT" {
+            "no_request"
+        } else {
+            "failed"
+        };
+        let request_id: Option<String> = tx.query_row(
+            "UPDATE attempts SET state=?3 WHERE run_id=?1 AND unit_id=?2 AND state NOT IN ('accepted','failed','no_request') RETURNING request_id",
+            params![run_id,unit_id,terminal], |row| row.get(0),
+        ).optional().map_err(db)?;
+        if matches!(
+            code,
+            "COMPILE_BUDGET_STOP" | "COMPILE_SERVICE_STOP" | "COMPILE_CREDENTIAL_ECHO"
+        ) {
             tx.execute(
-                "UPDATE runs SET error_code=?2,error_message=?3,status=CASE WHEN cancel_requested!=0 THEN status ELSE 'budget_stop' END,stage='extracting' WHERE run_id=?1",
+                "UPDATE runs SET error_code=?2,error_message=?3,status=CASE WHEN cancel_requested!=0 THEN status WHEN ?2='COMPILE_BUDGET_STOP' THEN 'budget_stop' ELSE 'failed' END,stage='extracting' WHERE run_id=?1",
                 params![run_id, code, message],
             )
             .map_err(db)?;
         }
-        add_issue(
-            &tx,
-            run_id,
-            &format!("unit:{unit_id}"),
-            code,
-            &json!({"unit_id":unit_id,"message":message}),
-        )?;
+        if code != "COMPILE_NOT_SENT" {
+            record_failure(&tx, run_id, unit_id)?;
+        }
+        let mut scope = format!("unit:{unit_id}");
+        if let Some(request_id) = request_id {
+            detail["request_id"] = json!(request_id);
+            let occupied: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM issues WHERE run_id=?1 AND scope=?2 AND code=?3
+                     AND json_extract(json,'$.detail.request_id') IS NOT ?4)",
+                    params![run_id, scope, code, request_id],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
+            if occupied {
+                scope = format!("request:{request_id}");
+            }
+        }
+        add_issue(&tx, run_id, &scope, code, &detail)?;
         tx.commit().map_err(db)
     }
     pub(super) fn commit_batch(
@@ -1399,11 +2191,13 @@ impl Store {
             &contexts,
             &page,
         )?;
+        let mut decisions = Vec::new();
         if prepared.body != request_bytes
-            || encoded(&super::provider::decode(
+            || encoded(&super::provider::decode_with_decisions(
                 &response_bytes,
                 &prepared,
                 &attempt.request_id,
+                &mut decisions,
             )?)? != encoded(&batch.candidates)?
         {
             return Err(invalid("候选或请求输入不等于原件重验结果。"));
@@ -1619,6 +2413,7 @@ impl Store {
                 )?;
             }
         }
+        save_dispositions(&tx, run_id, unit, attempt, &decisions, None)?;
         tx.execute(
             "UPDATE runs SET ir_revision=ir_revision+1 WHERE run_id=?1",
             [run_id],
@@ -1646,6 +2441,7 @@ impl Store {
             params![run_id, unit.unit_id],
         )
         .map_err(db)?;
+        clear_failures(&tx, run_id)?;
         tx.commit().map_err(db)
     }
     pub(super) fn query(
@@ -1656,18 +2452,19 @@ impl Store {
         limit: u32,
         search: &str,
     ) -> Result<Value, ProjectError> {
-        self.verify()?;
-        self.query_in(&self.connection, run_id, kind, offset, limit, search)
+        self.read_snapshot()?
+            .query(run_id, kind, offset, limit, search)
     }
     fn query_in(
         &self,
-        connection: &Connection,
+        snapshot: &ReadSnapshot<'_>,
         run_id: &str,
         kind: &str,
         offset: u64,
         limit: u32,
         search: &str,
     ) -> Result<Value, ProjectError> {
+        let connection = snapshot.connection();
         self.run_directory_in(connection, run_id)?;
         if !(1..=50).contains(&limit) || search.len() > 4096 {
             return Err(error(
@@ -1675,10 +2472,12 @@ impl Store {
                 "查询须分页1至50项，搜索词不超过4096字节。",
             ));
         }
+        snapshot.verify_dispositions(run_id)?;
         if matches!(kind, "pages" | "units") {
             if !search.is_empty() {
                 return Err(error("COMPILE_QUERY", "物理范围分页不提供全文搜索。"));
             }
+            snapshot.verify_page_states(run_id)?;
             return self.scope_query_in(connection, run_id, kind, offset, limit);
         }
         let table = match kind {
@@ -1686,6 +2485,12 @@ impl Store {
             "atoms" => "atoms",
             "evidence" => "evidence",
             "issues" => "issues",
+            "dispositions" if table_exists(connection, "dispositions")? => "dispositions",
+            "dispositions" => {
+                return Ok(
+                    json!({"schema_version":1,"run_id":run_id,"kind":kind,"offset":offset,"limit":limit,"total":0,"items":[]}),
+                );
+            }
             _ => return Err(error("COMPILE_QUERY", "查询类型不受支持。")),
         };
         let sql = format!(
@@ -1698,6 +2503,7 @@ impl Store {
             "concepts" => "concept_id",
             "atoms" => "atom_id",
             "evidence" => "evidence_id",
+            "dispositions" => "request_id,ordinal",
             _ => "issue_id",
         };
         let columns = if kind == "atoms" {
@@ -1785,67 +2591,70 @@ impl Store {
                 let first = skip as u32 + 1;
                 skip = 0;
                 for number in first..=source.physical_pages {
-                    let saved:Option<(String,String,i64,i64,i64,String)>=connection.query_row("SELECT p.page_sha256,p.status,(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number),(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='confirmed'),(SELECT count(*) FROM units u WHERE u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number AND u.status='failed'),p.issues_json FROM pages p WHERE p.run_id=?1 AND p.source_id=?2 AND p.page_number=?3",params![run_id,source.source_id,number],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(db)?;
                     let in_scope = source.contains_page(number);
-                    if !in_scope && saved.is_some() {
-                        return Err(invalid("固定范围外出现已准备页。"));
-                    }
-                    let (sha, status, units, confirmed, failed, saved_issues) = saved
-                        .map(|(sha, status, units, confirmed, failed, saved_issues)| {
-                            (
-                                Some(sha),
-                                status,
-                                units,
-                                confirmed,
-                                failed,
-                                Some(saved_issues),
-                            )
-                        })
-                        .unwrap_or((
-                            None,
-                            if in_scope {
-                                "unprepared"
-                            } else {
-                                "out_of_scope"
-                            }
-                            .into(),
-                            0,
-                            0,
-                            0,
-                            None,
-                        ));
-                    let mut item = json!({"source_id":source.source_id,"source_sha256":source.source_sha256,"page_number":number,"page_sha256":sha,"in_scope":in_scope,"status":status,"units_total":units,"units_confirmed":confirmed,"units_failed":failed});
-                    let (compile_issues, source_issues) = match saved_issues {
-                        Some(raw) => {
-                            let saved: Value = decode(&raw)?;
-                            if sentence_boundaries {
-                                let source = saved["source_issues"]
-                                    .as_array()
-                                    .ok_or_else(|| invalid("固定页缺少原页问题清单。"))?;
-                                let compile = saved["compile_issues"]
-                                    .as_array()
-                                    .ok_or_else(|| invalid("固定页缺少编译切分问题清单。"))?;
-                                (Some(json!(compile)), json!(source))
-                            } else {
-                                let source = saved
-                                    .as_array()
-                                    .ok_or_else(|| invalid("固定页问题清单不是数组。"))?;
-                                (None, json!(source))
-                            }
-                        }
-                        None => (None, json!([])),
+                    let status = if in_scope {
+                        "unprepared"
+                    } else {
+                        "out_of_scope"
                     };
-                    item["source_issues"] = source_issues;
-                    if let Some(compile_issues) = compile_issues {
-                        item["compile_issues"] = compile_issues;
-                    }
-                    items.push(item);
+                    items.push(
+                        json!({"source_id":source.source_id,"source_sha256":source.source_sha256,
+                        "page_number":number,"page_sha256":null,"in_scope":in_scope,"status":status,
+                        "units_total":0,"units_confirmed":0,"units_failed":0,"source_issues":[]}),
+                    );
                     if items.len() == limit as usize {
                         break;
                     }
                 }
                 if items.len() == limit as usize {
                     break;
+                }
+            }
+            let mut saved = connection.prepare(
+                "SELECT wanted.key,p.page_sha256,p.status,p.issues_json,
+                        count(DISTINCT u.unit_id),count(DISTINCT u.unit_id) FILTER(WHERE u.status='confirmed'),
+                        count(DISTINCT u.unit_id) FILTER(WHERE u.status='failed'),
+                        json_group_array(json(i.json) ORDER BY a.request_id) FILTER(WHERE i.issue_id IS NOT NULL)
+                 FROM json_each(?2) wanted CROSS JOIN pages p
+                 LEFT JOIN units u ON u.run_id=p.run_id AND u.source_id=p.source_id AND u.page_number=p.page_number
+                 LEFT JOIN attempts a ON a.run_id=u.run_id AND a.unit_id=u.unit_id AND a.state='accepted'
+                 LEFT JOIN issues i ON i.run_id=a.run_id AND i.scope='request:'||a.request_id AND i.code='COMPILE_PARTIAL_REJECTION'
+                 WHERE p.run_id=?1 AND p.source_id=json_extract(wanted.value,'$.source_id')
+                    AND p.page_number=json_extract(wanted.value,'$.page_number') GROUP BY wanted.key",
+            ).map_err(db)?;
+            let mut rows = saved.query(params![run_id, encoded(&items)?]).map_err(db)?;
+            while let Some(row) = rows.next().map_err(db)? {
+                let item = items
+                    .get_mut(row.get::<_, u32>(0).map_err(db)? as usize)
+                    .ok_or_else(|| invalid("物理页分页序号无效。"))?;
+                if item["in_scope"] != true {
+                    return Err(invalid("固定范围外出现已准备页。"));
+                }
+                let status: String = row.get(2).map_err(db)?;
+                let units: i64 = row.get(4).map_err(db)?;
+                if !corpus::valid_page_status(&status) || (status == "blank" && units != 0) {
+                    return Err(invalid("范围内保存的页状态或空白页单元数无效。"));
+                }
+                item["page_sha256"] = json!(row.get::<_, String>(1).map_err(db)?);
+                item["status"] = json!(status);
+                item["units_total"] = json!(units);
+                item["units_confirmed"] = json!(row.get::<_, i64>(5).map_err(db)?);
+                item["units_failed"] = json!(row.get::<_, i64>(6).map_err(db)?);
+                let issues: Value = decode(&row.get::<_, String>(3).map_err(db)?)?;
+                if sentence_boundaries {
+                    if !issues["source_issues"].is_array() || !issues["compile_issues"].is_array() {
+                        return Err(invalid("固定页缺少原页或编译切分问题清单。"));
+                    }
+                    item["source_issues"] = issues["source_issues"].clone();
+                    item["compile_issues"] = issues["compile_issues"].clone();
+                } else if issues.is_array() {
+                    item["source_issues"] = issues;
+                } else {
+                    return Err(invalid("固定页问题清单不是数组。"));
+                }
+                let partial: Vec<Value> = decode(&row.get::<_, String>(7).map_err(db)?)?;
+                if !partial.is_empty() {
+                    item["partial_rejections"] = Value::Array(partial);
                 }
             }
         } else {
@@ -2037,6 +2846,104 @@ fn validate_measurement(
         {
             return Err(invalid("测量单位或条件未完整保留在限定信息中。"));
         }
+    }
+    Ok(())
+}
+
+fn save_dispositions(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    unit: &Unit,
+    attempt: &Attempt,
+    decisions: &[Option<Value>],
+    batch_failure: Option<&str>,
+) -> Result<(), ProjectError> {
+    if decisions.is_empty() {
+        return Ok(());
+    }
+    if !has_disposition_pins(tx)? {
+        tx.execute_batch(DISPOSITION_PINS).map_err(db)?;
+    }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS dispositions(
+        run_id TEXT NOT NULL REFERENCES runs(run_id),request_id TEXT NOT NULL REFERENCES attempts(request_id),
+        ordinal INTEGER NOT NULL CHECK(ordinal>0),atom_id TEXT,json TEXT NOT NULL,sha256 TEXT NOT NULL,
+        PRIMARY KEY(run_id,request_id,ordinal),UNIQUE(run_id,atom_id),FOREIGN KEY(run_id,atom_id) REFERENCES atoms(run_id,atom_id))").map_err(db)?;
+    let mut accepted = 0;
+    let mut rejected = Vec::new();
+    let mut digests = String::new();
+    for (index, decision) in decisions.iter().enumerate() {
+        let ordinal = index + 1;
+        let rejection = decision.clone().or_else(|| {
+            batch_failure.map(|code| json!({"code":code,"reason":"候选批次校验失败，未录入。"}))
+        });
+        let (local_id, atom_id) = if rejection.is_some() {
+            rejected.push(ordinal);
+            (None, None)
+        } else {
+            accepted += 1;
+            let local_id = format!("compact-atom-{accepted}");
+            let atom_id: String = tx
+                .query_row(
+                    "SELECT atom_id FROM atoms WHERE run_id=?1 AND request_id=?2 AND local_id=?3",
+                    params![run_id, attempt.request_id, local_id],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
+            (Some(local_id), Some(atom_id))
+        };
+        let raw = encoded(&json!({
+            "schema_version":1,"run_id":run_id,"unit_id":unit.unit_id,"source_id":unit.source_id,
+            "source_sha256":unit.source_sha256,"page_number":unit.page_number,"page_sha256":unit.page_sha256,
+            "request_id":attempt.request_id,"request_sha256":attempt.request_sha256,"response_sha256":attempt.response_sha256,
+            "attempt_no":attempt.attempt_no,"original_ordinal":ordinal,"original_count":decisions.len(),
+            "disposition":if rejection.is_some() {"rejected"} else {"accepted"},"rejection":rejection,
+            "local_id":local_id,"atom_id":atom_id,"evidence_location":if decision.is_some() {"invalid"} else if batch_failure.is_some() {"not_confirmed"} else {"located"},
+            "semantic_status":"unverified"
+        }))?;
+        let digest = sha256(raw.as_bytes());
+        digests.push_str(&digest);
+        tx.execute(
+            "INSERT INTO dispositions VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                run_id,
+                attempt.request_id,
+                ordinal as i64,
+                atom_id,
+                raw,
+                digest
+            ],
+        )
+        .map_err(db)?;
+    }
+    if tx
+        .execute(
+            "UPDATE attempts SET disposition_count=?3,disposition_rejected=?4,disposition_sha256=?5
+         WHERE run_id=?1 AND request_id=?2 AND disposition_count IS NULL",
+            params![
+                run_id,
+                attempt.request_id,
+                decisions.len() as i64,
+                rejected.len() as i64,
+                sha256(digests.as_bytes())
+            ],
+        )
+        .map_err(db)?
+        != 1
+    {
+        return Err(invalid("本次请求处置组无法唯一封存。"));
+    }
+    if accepted > 0 && !rejected.is_empty() {
+        add_issue(
+            tx,
+            run_id,
+            &format!("request:{}", attempt.request_id),
+            PARTIAL_REJECTION,
+            &json!({
+                "request_id":attempt.request_id,"unit_id":unit.unit_id,"source_id":unit.source_id,"page_number":unit.page_number,
+                "page_sha256":unit.page_sha256,"rejected_ordinals":rejected,
+                "message":format!("物理页 {}：{} 条候选中 {} 条证据定位被拒，原始序号 {:?}；已录入候选仍待语义核对。",unit.page_number,decisions.len(),rejected.len(),rejected)
+            }),
+        )?;
     }
     Ok(())
 }

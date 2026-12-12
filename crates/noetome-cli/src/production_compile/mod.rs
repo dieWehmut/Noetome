@@ -16,6 +16,8 @@ mod precise_tests;
 mod preflight_tests;
 mod provider;
 #[cfg(test)]
+mod r01_replay;
+#[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod scope_tests;
@@ -29,7 +31,8 @@ pub use model::{CompileConfig, CompileScope, PageRange, RunSummary, SourceSelect
 use crate::{
     corpus,
     production_budget::{
-        BudgetAttemptKey, BudgetAttemptState, BudgetAuthority, BudgetRequest, BudgetSettlement,
+        BudgetAttempt, BudgetAttemptKey, BudgetAttemptState, BudgetAuthority, BudgetRequest,
+        BudgetSettlement,
     },
     project::{self, ProjectError},
     text::sha256,
@@ -37,6 +40,7 @@ use crate::{
 use model::*;
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     fs,
     io::{Read, Write},
     path::Path,
@@ -44,7 +48,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use store::Store;
 
@@ -162,7 +166,7 @@ pub fn status(project: &Path, run_id: &str) -> Result<RunSummary, ProjectError> 
     let store = required(project)?;
     let summary = store.summary(run_id)?;
     let config = store.config(run_id)?;
-    status_with_budget(summary, &config)
+    status_with_budget(&store, summary, &config)
 }
 
 /// Preflight order is validate, then budget open, then bind. The pinned
@@ -180,15 +184,22 @@ pub fn preflight_run_launch<T>(
     let config = store.config(run_id).map_err(|error| error.to_string())?;
     provider::validate_config(&config).map_err(|error| error.to_string())?;
     let summary = store.summary(run_id).map_err(|error| error.to_string())?;
-    status_with_budget(summary, &config).map_err(|error| error.to_string())?;
+    status_with_budget(&store, summary, &config).map_err(|error| error.to_string())?;
     bind(&config)
 }
 
 fn status_with_budget(
+    store: &Store,
     mut summary: RunSummary,
     config: &CompileConfig,
 ) -> Result<RunSummary, ProjectError> {
     let mut budget = BudgetAuthority::open(&config.usage_ledger)?;
+    for attempt in store.attempts_needing_recovery(&summary.run_id)? {
+        if recovery_record(&summary.run_id, &attempt, &mut budget)?.1 {
+            summary.has_recoverable_attempt = true;
+            break;
+        }
+    }
     summary.budget = Some(
         serde_json::to_value(budget.status()?)
             .map_err(|_| error("COMPILE_ENCODING", "预算状态编码失败。"))?,
@@ -200,7 +211,10 @@ pub fn control(project: &Path, run_id: &str, action: &str) -> Result<RunSummary,
     match action {
         "pause" => store.pause(run_id)?,
         "cancel" => store.cancel(run_id)?,
-        "retry" => store.retry_failed(run_id)?,
+        "retry" => {
+            let _lease = store.lease(run_id)?;
+            store.retry_failed(run_id)?;
+        }
         _ => {
             return Err(error(
                 "COMPILE_CONTROL",
@@ -243,6 +257,20 @@ fn key(run_id: &str, attempt: &Attempt) -> BudgetAttemptKey {
         attempt_no: attempt.attempt_no,
         request_id: attempt.request_id.clone(),
     }
+}
+fn recovery_record(
+    run_id: &str,
+    attempt: &Attempt,
+    authority: &mut BudgetAuthority,
+) -> Result<(Option<BudgetAttempt>, bool), ProjectError> {
+    if matches!(attempt.state.as_str(), "accepted" | "failed" | "no_request") {
+        return Ok((None, false));
+    }
+    let record = authority.attempt(&key(run_id, attempt))?;
+    let matches = record
+        .as_ref()
+        .is_some_and(|entry| entry.request.request_sha256 == attempt.request_sha256);
+    Ok((record, matches))
 }
 pub(super) fn read_artifact(path: &Path, limit: u64) -> Result<Vec<u8>, ProjectError> {
     project::check_components(path)?;
@@ -397,18 +425,30 @@ fn check_stop(store: &Store, id: &str, cancel: &AtomicBool) -> Result<(), Projec
     Ok(())
 }
 
-/// Pause must not abort an HTTP request that is already on the wire: the
-/// attempt is billed either way, so letting it finish keeps its knowledge and
-/// keeps the pause boundary at the next unit. Only an explicit hard cancel
-/// interrupts the transport; pause is enforced by `check_stop` between units.
-fn check_transport_cancel(cancel: &AtomicBool) -> Result<(), ProjectError> {
-    if cancel.load(Ordering::SeqCst) {
-        return Err(error(
-            "COMPILE_PAUSED",
-            "在途请求已停止并保留回执与未知预留。",
-        ));
+const PAUSE_DRAIN: Duration = Duration::from_secs(2);
+
+fn check_transfer(
+    store: &Store,
+    run_id: &str,
+    cancel: &AtomicBool,
+    started: bool,
+    pause_at: &Cell<Option<Instant>>,
+) -> Result<(), ProjectError> {
+    if !started {
+        return check_stop(store, run_id, cancel);
     }
-    Ok(())
+    let (paused, cancelled) = store.stop_flags(run_id)?;
+    if !cancelled && !cancel.load(Ordering::SeqCst) {
+        if !paused {
+            return Ok(());
+        }
+        let since = pause_at.get().unwrap_or_else(Instant::now);
+        pause_at.set(Some(since));
+        if since.elapsed() < PAUSE_DRAIN {
+            return Ok(());
+        }
+    }
+    Err(error("COMPILE_PAUSED", "在途请求已停止，保留实际回执。"))
 }
 
 fn finish_source_pages(
@@ -458,15 +498,41 @@ pub fn run(
     run_id: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<RunSummary, ProjectError> {
+    run_at_pause_revision(project, run_id, cancel, None)
+}
+
+pub const PAUSE_REVISION_ENV: &str = "NOETOME_COMPILE_PAUSE_REVISION";
+
+pub fn launch_pause_revision(
+    project: &Path,
+    run_id: &str,
+    supplied: Option<u32>,
+) -> Result<u32, ProjectError> {
+    match supplied {
+        Some(revision) => Ok(revision),
+        None => required(project)?.current_pause_revision(run_id),
+    }
+}
+
+fn run_at_pause_revision(
+    project: &Path,
+    run_id: &str,
+    cancel: Arc<AtomicBool>,
+    expected: Option<u32>,
+) -> Result<RunSummary, ProjectError> {
     let store = required(project)?;
     let _lease = store.lease(run_id)?;
     let previous = store.summary(run_id)?;
-    if previous.status != "cancelled" && previous.error.is_some() {
+    let expected = expected.unwrap_or(previous.pause_revision);
+    if previous.status != "cancelled"
+        && (previous.error.is_some() || previous.pause_revision != expected)
+    {
         // A service/protocol failure closes scheduling until the operator
         // explicitly retries. Reopening alone never clears that stop reason.
         drop(_lease);
         return status(project, run_id);
     }
+    store.read_snapshot()?.verify_dispositions(run_id)?;
     let config = store.config(run_id)?;
     provider::validate_config(&config)?;
     let credential = if config.transport_mode == "local_openai" {
@@ -477,7 +543,10 @@ pub fn run(
     };
     validate_credential(&config, &credential)?;
     let mut budget = BudgetAuthority::open(&config.usage_ledger)?;
-    store.resume(run_id)?;
+    if !store.resume_at(run_id, expected)? {
+        drop(_lease);
+        return status(project, run_id);
+    }
     let outcome = execute(
         project,
         run_id,
@@ -505,6 +574,7 @@ pub fn run(
             )?;
         }
     }
+    store.pin_export_budget(run_id, &mut budget)?;
     drop(_lease);
     status(project, run_id)
 }
@@ -525,7 +595,7 @@ fn validate_credential(config: &CompileConfig, credential: &str) -> Result<(), P
     Ok(())
 }
 
-const MAX_CONSECUTIVE_UNIT_FAILURES: usize = 5;
+const MAX_CONSECUTIVE_UNIT_FAILURES: u64 = 5;
 
 fn unit_scoped_failure(e: &ProjectError) -> bool {
     matches!(
@@ -536,22 +606,101 @@ fn unit_scoped_failure(e: &ProjectError) -> bool {
 
 fn handle_unit_result(
     result: Result<(), ProjectError>,
-    consecutive_failures: &mut usize,
+    store: &Store,
+    run_id: &str,
 ) -> Result<(), ProjectError> {
-    match result {
-        Ok(()) => *consecutive_failures = 0,
-        Err(e) if unit_scoped_failure(&e) => {
-            *consecutive_failures += 1;
-            if *consecutive_failures >= MAX_CONSECUTIVE_UNIT_FAILURES {
-                return Err(error(
-                    "COMPILE_UNIT_FAILURES",
-                    format!("连续 {consecutive_failures} 个片段失败，停止新批次：{e}"),
-                ));
-            }
+    if let Err(failure) = result {
+        if !unit_scoped_failure(&failure) {
+            return Err(failure);
         }
-        Err(e) => return Err(e),
+    }
+    if store.consecutive_failures(run_id)? >= MAX_CONSECUTIVE_UNIT_FAILURES {
+        return Err(error(
+            "COMPILE_UNIT_FAILURES",
+            "连续五个片段无有效候选，已停止新请求；检查问题后显式重试。",
+        ));
     }
     Ok(())
+}
+
+fn recover_without_receipt(
+    store: &Store,
+    run_id: &str,
+    budget: &mut BudgetAuthority,
+    attempt: &Attempt,
+    directory: &Path,
+) -> Result<(), ProjectError> {
+    let attempt_key = key(run_id, attempt);
+    let entry = budget.attempt(&attempt_key)?;
+    if attempt.state == "response_saved"
+        || attempt.response_sha256.is_some()
+        || attempt.receipt_sha256.is_some()
+        || entry
+            .as_ref()
+            .is_some_and(|record| record.request.request_sha256 != attempt.request_sha256)
+    {
+        return Err(error("COMPILE_RECEIPT", "已封存回执缺失或请求绑定改变。"));
+    }
+    let request = directory.join("request-body.json");
+    let intact = match fs::symlink_metadata(&request) {
+        Ok(_) => sha256(&read_artifact(&request, 256 * 1024)?) == attempt.request_sha256,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            entry.is_none() && attempt.state == "prepared"
+        }
+        Err(err) => return Err(ProjectError::io(&request, err)),
+    };
+    if !intact {
+        return Err(error(
+            "COMPILE_REQUEST_CHANGED",
+            "请求原件缺失或变化，停止调度，不释放预留。",
+        ));
+    }
+    match entry.map(|record| record.state) {
+        Some(BudgetAttemptState::Sent) => {
+            return store.reject_batch(
+                run_id,
+                &attempt.unit_id,
+                "COMPILE_USAGE_UNKNOWN",
+                "已发送请求缺完整回执，保留旧预留；显式重试另建attempt。",
+                Some(store::FailureEvidence::UnknownUsage(attempt, None)),
+            );
+        }
+        Some(state @ (BudgetAttemptState::Reserved | BudgetAttemptState::NotSent)) => {
+            let proof = serde_json::to_vec(&json!({
+                "schema_version":1,"request_id":attempt.request_id,
+                "request_sha256":attempt.request_sha256,"network_attempts":0,
+                "reason":"Durable budget state remained Reserved; mark_sent was never committed"
+            }))
+            .map_err(|_| error("COMPILE_ENCODING", "零发送证明编码失败。"))?;
+            let path = directory.join("not-sent.json");
+            if state == BudgetAttemptState::Reserved {
+                save_artifact(&path, &proof)?;
+            } else if read_artifact(&path, 65536)? != proof {
+                return Err(error("COMPILE_RECEIPT", "原零发送证明改变。"));
+            }
+            budget.settle(
+                &attempt_key,
+                &BudgetSettlement {
+                    network_attempts: 0,
+                    usage: None,
+                    receipt_sha256: sha256(&proof),
+                },
+            )?;
+        }
+        None if attempt.state == "prepared" => {}
+        _ => {
+            return Err(error(
+                "COMPILE_RECEIPT",
+                "已结算回执或发送记录缺失，停止调度。",
+            ));
+        }
+    }
+    store.mark_unit_failed(
+        run_id,
+        &attempt.unit_id,
+        "COMPILE_NOT_SENT",
+        "准备中断，未发送；重试使用新attempt且历史保留。",
+    )
 }
 
 fn execute(
@@ -601,70 +750,36 @@ fn execute(
             &source,
             number,
             sha,
-            page["status"].as_str().unwrap_or("pending"),
+            page["status"]
+                .as_str()
+                .ok_or_else(|| error("COMPILE_PAGE", "页状态缺失。"))?,
             units,
             issues,
             &boundary_issues,
         )?;
     }
     store.set_status(run_id, "running", "extracting")?;
-    let mut consecutive_failures = 0usize;
+    store.restore_failure_history(run_id, budget)?;
+    handle_unit_result(Ok(()), store, run_id)?;
     for attempt in store.attempts_needing_recovery(run_id)? {
         check_stop(store, run_id, cancel)?;
         let unit = store.unit(run_id, &attempt.unit_id)?;
-        let directory = store.root.join(&attempt.directory);
-        if directory.join("receipt.json").exists() {
+        let directory = store.attempt_directory(run_id, &attempt)?;
+        let receipt = directory.join("receipt.json");
+        if receipt
+            .try_exists()
+            .map_err(|err| ProjectError::io(&receipt, err))?
+        {
             handle_unit_result(
                 finish(
                     project, run_id, store, config, budget, &unit, &attempt, credential,
                 ),
-                &mut consecutive_failures,
+                store,
+                run_id,
             )?;
         } else {
-            let state = budget.attempt(&key(run_id, &attempt))?;
-            if state.is_some_and(|a| {
-                matches!(
-                    a.state,
-                    BudgetAttemptState::Sent | BudgetAttemptState::Unknown
-                )
-            }) {
-                store.mark_unit_failed(
-                    run_id,
-                    &unit.unit_id,
-                    "COMPILE_USAGE_UNKNOWN",
-                    "已发送请求缺完整回执，保留旧预留；显式重试另建attempt。",
-                )?;
-            } else {
-                if let Some(pending) = budget.attempt(&key(run_id, &attempt))? {
-                    if pending.state == BudgetAttemptState::Reserved {
-                        let bytes =
-                            read_artifact(&directory.join("request-body.json"), 256 * 1024)?;
-                        if sha256(&bytes) != attempt.request_sha256 {
-                            return Err(error(
-                                "COMPILE_REQUEST_CHANGED",
-                                "未发送请求原件变化，不释放预留。",
-                            ));
-                        }
-                        let proof=serde_json::to_vec(&json!({"schema_version":1,"request_id":attempt.request_id,
-                            "request_sha256":attempt.request_sha256,"network_attempts":0,"reason":"Durable budget state remained Reserved; mark_sent was never committed"})).unwrap();
-                        save_artifact(&directory.join("not-sent.json"), &proof)?;
-                        budget.settle(
-                            &key(run_id, &attempt),
-                            &BudgetSettlement {
-                                network_attempts: 0,
-                                usage: None,
-                                receipt_sha256: sha256(&proof),
-                            },
-                        )?;
-                    }
-                }
-                store.mark_unit_failed(
-                    run_id,
-                    &unit.unit_id,
-                    "COMPILE_NOT_SENT",
-                    "准备中断，未确认发送；重试使用新attempt且历史保留。",
-                )?;
-            }
+            recover_without_receipt(store, run_id, budget, &attempt, &directory)?;
+            handle_unit_result(Ok(()), store, run_id)?;
         }
     }
     while let Some(unit) = store.next_unit(run_id)? {
@@ -675,10 +790,11 @@ fn execute(
             unit.page_number,
             &unit.page_sha256,
         )?;
-        if current_page["text"]
-            .as_str()
-            .and_then(|t| t.get(unit.start_byte..unit.end_byte))
-            != Some(&unit.text)
+        if current_page["status"] != unit.source_status
+            || current_page["text"]
+                .as_str()
+                .and_then(|t| t.get(unit.start_byte..unit.end_byte))
+                != Some(&unit.text)
         {
             return Err(error(
                 "COMPILE_SOURCE_CHANGED",
@@ -706,30 +822,61 @@ fn execute(
             return Err(error("COMPILE_CREDENTIAL_ECHO", "请求含外部凭据，未发送。"));
         }
         let request_sha = sha256(&prepared.body);
-        let mut attempt = store.begin_attempt(run_id, &unit, &request_id, &request_sha)?;
+        let mut attempt = match store.begin_attempt(run_id, &unit, &request_id, &request_sha) {
+            Err(stopped) if stopped.code() == "COMPILE_STOPPED" => {
+                check_stop(store, run_id, cancel)?;
+                return Err(stopped);
+            }
+            result => result?,
+        };
         let directory = store.root.join(&attempt.directory);
         save_artifact(&directory.join("request-body.json"), &prepared.body)?;
         let reservation = (prepared.body.len() as u64)
             .checked_add(1024)
             .and_then(|n| n.checked_add(config.max_output_tokens))
             .ok_or_else(|| error("COMPILE_BUDGET", "请求保守预留溢出。"))?;
-        budget.reserve(&BudgetRequest {
+        let reserved = budget.reserve(&BudgetRequest {
             key: key(run_id, &attempt),
             request_sha256: request_sha.clone(),
             reserved_tokens: reservation,
         })?;
-        check_stop(store, run_id, cancel)?;
-        budget.mark_sent(&key(run_id, &attempt))?;
-        attempt.state = "sent".into();
-        store.update_attempt(run_id, &attempt)?;
-        let transport = crate::extraction_api_transport::send(
+        if reserved.state != BudgetAttemptState::Reserved {
+            return Err(error("COMPILE_RECEIPT", "原请求已发送或已结算，不再派发。"));
+        }
+        let pause_at = Cell::new(None);
+        let transport = crate::extraction_api_transport::send_with_start(
             &config.endpoint,
             credential,
             &prepared.body,
             Duration::from_millis(config.request_timeout_ms),
             1024 * 1024,
-            &|| check_transport_cancel(cancel),
-        )?;
+            &|started| check_transfer(store, run_id, cancel, started, &pause_at),
+            |before_commit| {
+                attempt.state = "sending".into();
+                store.update_attempt(run_id, &attempt)?;
+                check_stop(store, run_id, cancel)?;
+                budget.mark_sent_if(&reserved.request.key, before_commit)
+            },
+        )
+        .unwrap_or_else(|failure| crate::extraction_api_transport::TransportResult {
+            status: None,
+            request_id: None,
+            body: Vec::new(),
+            complete: false,
+            attempts: 0,
+            failure: Some(failure),
+        });
+        if transport.attempts == 0
+            && budget.attempt(&reserved.request.key)?.is_none_or(|record| {
+                record.state != BudgetAttemptState::Reserved
+                    || record.request.request_sha256 != request_sha
+            })
+        {
+            return Err(error(
+                "COMPILE_RECEIPT",
+                "发送许可状态变化，不能封存零次回执。",
+            ));
+        }
         if !credential.is_empty()
             && crate::extraction_api::credential_echo(&transport.body, credential)
         {
@@ -767,9 +914,14 @@ fn execute(
             finish(
                 project, run_id, store, config, budget, &unit, &attempt, credential,
             ),
-            &mut consecutive_failures,
+            store,
+            run_id,
         )?;
     }
+    finish_run(store, run_id)
+}
+
+fn finish_run(store: &Store, run_id: &str) -> Result<(), ProjectError> {
     let summary = store.summary(run_id)?;
     store.set_status(
         run_id,
@@ -783,24 +935,34 @@ fn execute(
     )
 }
 
-fn finish(
-    project: &Path,
-    run_id: &str,
-    store: &Store,
-    config: &CompileConfig,
-    budget: &mut BudgetAuthority,
-    unit: &Unit,
+struct AttemptArtifacts {
+    receipt: provider::Receipt,
+    receipt_sha256: String,
+    response: Vec<u8>,
+    body: Vec<u8>,
+}
+
+fn read_attempt_artifacts(
+    directory: &Path,
     attempt: &Attempt,
-    credential: &str,
-) -> Result<(), ProjectError> {
-    let directory = store.root.join(&attempt.directory);
+) -> Result<AttemptArtifacts, ProjectError> {
     let receipt_bytes = read_artifact(&directory.join("receipt.json"), 65536)?;
+    let receipt_sha256 = sha256(&receipt_bytes);
     let receipt: provider::Receipt = serde_json::from_slice(&receipt_bytes)
         .map_err(|_| error("COMPILE_RECEIPT", "回执不可读。"))?;
     let response = read_artifact(&directory.join("response.bin"), 1024 * 1024)?;
     let body = read_artifact(&directory.join("request-body.json"), 256 * 1024)?;
     if receipt.schema_version != 1
         || receipt.network_attempts > 1
+        || receipt.network_attempts == 0
+            && (receipt.status.is_some()
+                || receipt.complete
+                || !response.is_empty()
+                || receipt.failure_code.as_deref().is_none_or(str::is_empty)
+                || attempt.receipt_sha256.is_some() != attempt.response_sha256.is_some()
+                || attempt.receipt_sha256.is_some() != (attempt.state == "response_saved"))
+        || receipt.network_attempts == 1
+            && receipt.failure_code.as_deref() == Some("COMPILE_NOT_SENT")
         || receipt.status.is_some_and(|s| !(100..=599).contains(&s))
         || sha256(&body) != attempt.request_sha256
         || receipt.request_sha256 != attempt.request_sha256
@@ -814,17 +976,72 @@ fn finish(
         || attempt
             .receipt_sha256
             .as_ref()
-            .is_some_and(|s| s != &sha256(&receipt_bytes))
-        || !credential.is_empty() && crate::extraction_api::credential_echo(&response, credential)
+            .is_some_and(|saved| saved != &receipt_sha256)
     {
         return Err(error("COMPILE_RECEIPT", "请求/响应/回执原件不一致。"));
+    }
+    Ok(AttemptArtifacts {
+        receipt,
+        receipt_sha256,
+        response,
+        body,
+    })
+}
+
+fn finish(
+    project: &Path,
+    run_id: &str,
+    store: &Store,
+    config: &CompileConfig,
+    budget: &mut BudgetAuthority,
+    unit: &Unit,
+    attempt: &Attempt,
+    credential: &str,
+) -> Result<(), ProjectError> {
+    let directory = store.attempt_directory(run_id, attempt)?;
+    let AttemptArtifacts {
+        receipt,
+        receipt_sha256,
+        response,
+        body,
+    } = read_attempt_artifacts(&directory, attempt)?;
+    if !credential.is_empty() && crate::extraction_api::credential_echo(&response, credential) {
+        return Err(error("COMPILE_RECEIPT", "请求/响应/回执原件不一致。"));
+    }
+    if receipt.network_attempts == 0 && attempt.receipt_sha256.is_none() {
+        let record = budget
+            .attempt(&key(run_id, attempt))?
+            .filter(|record| record.request.request_sha256 == attempt.request_sha256)
+            .ok_or_else(|| error("COMPILE_RECEIPT", "零次回执缺少匹配的请求预留。"))?;
+        match record.state {
+            BudgetAttemptState::Reserved => {}
+            BudgetAttemptState::Sent => {
+                let digest = receipt_sha256;
+                return store.reject_batch(
+                    run_id,
+                    &unit.unit_id,
+                    "COMPILE_USAGE_UNKNOWN",
+                    &format!(
+                        "请求 {} 已取得发送许可，零次回执 {digest} 未封存；按未知用量保留预留，不重发原请求。",
+                        attempt.request_id
+                    ),
+                    Some(store::FailureEvidence::UnknownUsage(attempt, Some(&digest))),
+                );
+            }
+            _ => {
+                return Err(error(
+                    "COMPILE_RECEIPT",
+                    "未封存的零次回执与已结算状态不符。",
+                ));
+            }
+        }
     }
     // A crash can occur after both files are durable but before these pins were
     // recorded. Seal the verified originals before committing their knowledge.
     let mut sealed = attempt.clone();
     sealed.state = "response_saved".into();
     sealed.response_sha256 = Some(receipt.response_sha256.clone());
-    sealed.receipt_sha256 = Some(sha256(&receipt_bytes));
+    sealed.receipt_sha256 = Some(receipt_sha256.clone());
     store.update_attempt(run_id, &sealed)?;
     let settled = budget.settle(
         &key(run_id, attempt),
@@ -835,9 +1052,24 @@ fn finish(
             } else {
                 None
             },
-            receipt_sha256: sha256(&receipt_bytes),
+            receipt_sha256,
         },
     )?;
+    if settled.state == BudgetAttemptState::NotSent {
+        store.mark_unit_failed(
+            run_id,
+            &unit.unit_id,
+            "COMPILE_NOT_SENT",
+            "传输未启动，已释放预留，未计入连续失败。",
+        )?;
+        return Err(
+            if receipt.failure_code.as_deref() == Some("COMPILE_PAUSED") {
+                error("COMPILE_PAUSED", "发包前停止，未消耗模型额度。")
+            } else {
+                error("COMPILE_NOT_SENT", "请求未发送，检查传输配置后显式重试。")
+            },
+        );
+    }
     // Settle first: a provider exceeding the request still consumed those tokens.
     // Stop before decoding or committing any knowledge from that response.
     if let Some(usage) = settled.settlement.as_ref().and_then(|s| s.usage.as_ref()) {
@@ -860,6 +1092,14 @@ fn finish(
             ));
         }
     }
+    if provider::service_stop(&receipt, &response) {
+        let message = format!(
+            "模型服务拒绝请求（HTTP {:?}），已停止调度；检查原服务及额度后显式重试。",
+            receipt.status
+        );
+        store.mark_unit_failed(run_id, &unit.unit_id, "COMPILE_SERVICE_STOP", &message)?;
+        return Err(error("COMPILE_SERVICE_STOP", message));
+    }
     if !receipt.complete || receipt.failure_code.is_some() || receipt.status != Some(200) {
         store.mark_unit_failed(
             run_id,
@@ -876,7 +1116,7 @@ fn finish(
         return Err(error(
             "COMPILE_REQUEST_FAILED",
             format!(
-                "请求失败（HTTP {:?}，{}）；已停止新批次，实际/未知用量保留。",
+                "请求失败（HTTP {:?}，{}）；实际/未知用量保留。",
                 receipt.status,
                 receipt.failure_code.as_deref().unwrap_or("COMPILE_HTTP")
             ),
@@ -917,7 +1157,9 @@ fn finish(
             "原策略或上下文发生变化，不重写已发送请求。",
         ));
     }
-    match provider::decode(&response, &prepared, &attempt.request_id) {
+    let mut decisions = Vec::new();
+    match provider::decode_with_decisions(&response, &prepared, &attempt.request_id, &mut decisions)
+    {
         Ok(candidates) if candidates.atoms.is_empty() => store.mark_unit_failed(
             run_id,
             &unit.unit_id,
@@ -934,10 +1176,16 @@ fn finish(
             },
         ),
         Err(e) => {
-            store.mark_unit_failed(run_id, &unit.unit_id, e.code(), &e.to_string())?;
+            store.reject_batch(
+                run_id,
+                &unit.unit_id,
+                e.code(),
+                &e.to_string(),
+                Some(store::FailureEvidence::Dispositions(&sealed, &decisions)),
+            )?;
             Err(error(
                 "COMPILE_CANDIDATE_FAILED",
-                format!("候选协议校验失败；停止新批次并保留原件：{e}"),
+                format!("候选协议校验失败，已保留原件：{e}"),
             ))
         }
     }
