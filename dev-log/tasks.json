@@ -6048,7 +6048,7 @@
       "id": "B20-R01",
       "title": "生产链路逐候选对账与失败恢复",
       "batch": "B20",
-      "status": "todo",
+      "status": "in_progress",
       "depends_on": [
         "B20-T01"
       ],
@@ -6059,7 +6059,17 @@
         "定位与语义分离，桌面显示真实绑定及恢复条件，导出范围与预算同版本固定",
         "真实响应离线回归、失败注入、两次独立只读审查及主代理复核"
       ],
-      "history": []
+      "history": [
+        {
+          "at": "2026-12-12T11:29:30Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "逐候选对账与来源保真、连续失败控制、空白页、固定预算快照及桌面实际绑定。仅合成HTTP与真实旧响应离线回放，不调用收费模型。",
+          "validation": [],
+          "artifacts": []
+        }
+      ]
     },
     {
       "id": "B20-R02",
