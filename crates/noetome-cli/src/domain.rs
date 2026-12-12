@@ -118,11 +118,13 @@ pub fn plain_text(value: &str) -> bool {
     {
         return false;
     }
-    if value.match_indices(']').any(|(offset, _)| {
-        value[offset + 1..]
-            .trim_start()
-            .starts_with(['(', '[', ':'])
-    }) {
+    // Adjacent concentration brackets such as [H+][OH-] are ordinary
+    // biochemistry notation, not a Markdown reference link. Inline links
+    // ("](") and reference definitions ("]:") stay rejected.
+    if value
+        .match_indices(']')
+        .any(|(offset, _)| value[offset + 1..].trim_start().starts_with(['(', ':']))
+    {
         return false;
     }
     !value.match_indices('<').any(|(offset, _)| {
@@ -288,6 +290,15 @@ mod tests {
             missing.as_object_mut().unwrap().remove("verification");
             assert!(serde_json::from_value::<KnowledgeAtom>(missing).is_err());
         }
+    }
+
+    #[test]
+    fn plain_text_allows_adjacent_concentration_brackets() {
+        assert!(plain_text("K = [H+][OH-]/[H2O]。"));
+        assert!(plain_text("[H+] 与 [OH-] 同时存在"));
+        assert!(!plain_text("[label](https://example.com)"));
+        assert!(!plain_text("[label]: https://example.com"));
+        assert!(!plain_text("![alt](image.png)"));
     }
 
     #[test]
