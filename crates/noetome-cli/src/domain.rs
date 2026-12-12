@@ -105,11 +105,7 @@ pub fn nonempty(value: &str) -> bool {
 
 /// plain-text-v1 forbids hidden content and undeclared links or images.
 /// Single brackets and mathematical comparisons remain ordinary text.
-fn concentration_bracket(value: &str, close: usize) -> bool {
-    let Some(open) = value[..close].rfind('[') else {
-        return false;
-    };
-    let group = &value[open + 1..close];
+fn chemical_group(group: &str) -> bool {
     !group.is_empty()
         && group.len() <= 12
         && group.chars().next().is_some_and(|c| c.is_ascii_uppercase())
@@ -119,6 +115,20 @@ fn concentration_bracket(value: &str, close: usize) -> bool {
         && group
             .chars()
             .any(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '−'))
+}
+
+fn concentration_bracket(value: &str, close: usize) -> bool {
+    let Some(open) = value[..close].rfind('[') else {
+        return false;
+    };
+    let Some(right_end) = value[close + 1..]
+        .strip_prefix('[')
+        .and_then(|rest| rest.find(']'))
+    else {
+        return false;
+    };
+    chemical_group(&value[open + 1..close])
+        && chemical_group(&value[close + 2..close + 2 + right_end])
 }
 
 pub fn plain_text(value: &str) -> bool {
@@ -137,7 +147,7 @@ pub fn plain_text(value: &str) -> bool {
     // Adjacent concentration brackets such as [H+][OH-] are ordinary
     // biochemistry notation, not a Markdown reference link. A bracket pair is
     // only exempted when the preceding group looks like a chemical species
-    // (ASCII, starts with an element capital, contains a digit or charge).
+    // (letters/digits with a charge sign, starts with an element capital, contains a digit or charge).
     // Inline links ("]("), reference definitions ("]:") and prose labels such
     // as [幽灵][target] stay rejected.
     if value.match_indices(']').any(|(offset, _)| {
@@ -318,9 +328,16 @@ mod tests {
         assert!(plain_text("K = [H+][OH-]/[H2O]。"));
         assert!(plain_text("[H+] 与 [OH-] 同时存在"));
         assert!(plain_text("[H+] = [OH−] 时呈中性。"));
+        assert!(plain_text("[H+][H2O]"));
         assert!(!plain_text("[幽灵][target]"));
         assert!(!plain_text("[label][target]"));
         assert!(!plain_text("[A][B]"));
+        assert!(!plain_text("[A1][B]"));
+        assert!(!plain_text("[H+][x]"));
+        assert!(!plain_text("[H+][target]"));
+        assert!(!plain_text("[H+][OH−][x]"));
+        assert!(!plain_text("[C6H12O6][x]"));
+        assert!(!plain_text("[H+][]"));
         assert!(!plain_text("[label](https://example.com)"));
         assert!(!plain_text("[label]: https://example.com"));
         assert!(!plain_text("![alt](image.png)"));
