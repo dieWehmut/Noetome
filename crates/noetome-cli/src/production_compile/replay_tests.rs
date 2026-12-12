@@ -114,6 +114,11 @@ fn replay(dir: &Path) -> Replayed {
     }
 
     let response = fs::read(dir.join("response.bin")).unwrap_or_default();
+    assert_eq!(
+        crate::text::sha256(&response),
+        case["response_sha256"].as_str().unwrap(),
+        "{unit_id}: saved response hash"
+    );
     let actual = if response.is_empty() {
         let receipt = read_json(&dir.join("receipt.json"));
         assert_eq!(
