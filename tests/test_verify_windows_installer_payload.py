@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from scripts import verify_desktop_package as package_audit
 from scripts import verify_windows_installer_payload as audit_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -323,8 +324,14 @@ class PayloadAuditContractTests(unittest.TestCase):
         self.assertEqual(set(config), {"$schema", "bundle"})
         self.assertEqual(
             config["bundle"]["resources"],
-            {"../../target/windows-installer-payload/": ""},
+            {"../../target/windows-installer-payload/": "."},
         )
+        target = config["bundle"]["resources"][package_audit.INSTALLER_PAYLOAD_SOURCE]
+        nested = Path("pdf-python/Lib/site-packages")
+        license_file = next((self.root / nested).glob("*.dist-info/licenses/LICENSE"))
+        relative = license_file.relative_to(self.root)
+        self.assertEqual(relative.parent.parent.parent, nested)
+        self.assertEqual(Path(target) / relative, relative)
         self.assertEqual(
             config["bundle"]["windows"]["webviewInstallMode"],
             {"type": "offlineInstaller", "silent": True},
@@ -332,6 +339,34 @@ class PayloadAuditContractTests(unittest.TestCase):
         self.assertFalse(
             (ROOT / "crates/noetome-desktop/tauri.windows.conf.json").exists()
         )
+
+    def test_installer_payload_auditor_rejects_non_root_mappings(self):
+        config = json.loads((ROOT / package_audit.INSTALL_CONFIG).read_bytes())
+        overlay = self.trusted / package_audit.INSTALL_CONFIG
+        overlay.parent.mkdir(parents=True)
+        for relative in package_audit.INSTALLER_SURFACE[1:]:
+            destination = self.trusted / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((ROOT / relative).read_bytes())
+        source = package_audit.INSTALLER_PAYLOAD_SOURCE
+        for mapping in (
+            {source: "."},
+            {source: ""},
+            {source: "app"},
+            {source: ".."},
+            {source: "../app"},
+            {source: "payload/.."},
+            {source: ".", source + "**/*": "."},
+        ):
+            with self.subTest(mapping=mapping):
+                config["bundle"]["resources"] = mapping
+                overlay.write_text(json.dumps(config), encoding="utf-8")
+                report = package_audit.Report()
+                package_audit.check_installer_overlay(self.trusted, report)
+                self.assertEqual(
+                    [item["name"] for item in report.failures],
+                    [] if mapping == {source: "."} else ["installer-resource-layout"],
+                )
 
     # ---- release scope and runtime-tree contract ----
     def test_legacy_scope_is_marked_not_release_eligible(self):
