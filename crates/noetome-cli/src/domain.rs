@@ -105,6 +105,22 @@ pub fn nonempty(value: &str) -> bool {
 
 /// plain-text-v1 forbids hidden content and undeclared links or images.
 /// Single brackets and mathematical comparisons remain ordinary text.
+fn concentration_bracket(value: &str, close: usize) -> bool {
+    let Some(open) = value[..close].rfind('[') else {
+        return false;
+    };
+    let group = &value[open + 1..close];
+    !group.is_empty()
+        && group.len() <= 12
+        && group.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && group
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '−' | '·'))
+        && group
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '−'))
+}
+
 pub fn plain_text(value: &str) -> bool {
     if value
         .chars()
@@ -119,12 +135,17 @@ pub fn plain_text(value: &str) -> bool {
         return false;
     }
     // Adjacent concentration brackets such as [H+][OH-] are ordinary
-    // biochemistry notation, not a Markdown reference link. Inline links
-    // ("](") and reference definitions ("]:") stay rejected.
-    if value
-        .match_indices(']')
-        .any(|(offset, _)| value[offset + 1..].trim_start().starts_with(['(', ':']))
-    {
+    // biochemistry notation, not a Markdown reference link. A bracket pair is
+    // only exempted when the preceding group looks like a chemical species
+    // (ASCII, starts with an element capital, contains a digit or charge).
+    // Inline links ("]("), reference definitions ("]:") and prose labels such
+    // as [幽灵][target] stay rejected.
+    if value.match_indices(']').any(|(offset, _)| {
+        let rest = value[offset + 1..].trim_start();
+        rest.starts_with('(')
+            || rest.starts_with(':')
+            || (rest.starts_with('[') && !concentration_bracket(value, offset))
+    }) {
         return false;
     }
     !value.match_indices('<').any(|(offset, _)| {
@@ -296,6 +317,10 @@ mod tests {
     fn plain_text_allows_adjacent_concentration_brackets() {
         assert!(plain_text("K = [H+][OH-]/[H2O]。"));
         assert!(plain_text("[H+] 与 [OH-] 同时存在"));
+        assert!(plain_text("[H+] = [OH−] 时呈中性。"));
+        assert!(!plain_text("[幽灵][target]"));
+        assert!(!plain_text("[label][target]"));
+        assert!(!plain_text("[A][B]"));
         assert!(!plain_text("[label](https://example.com)"));
         assert!(!plain_text("[label]: https://example.com"));
         assert!(!plain_text("![alt](image.png)"));
