@@ -1,19 +1,64 @@
-//! Offline replay of saved B20-T01 attempts. Authored harness only: no model,
-//! network, budget, PDF parsing or scientific proof.
 use super::*;
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use crate::domain::LEGACY_PLAIN_TEXT;
+use rusqlite::{Connection, OpenFlags, params};
+use serde::Deserialize;
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 
-fn fixture_root() -> PathBuf {
-    PathBuf::from(
-        env::var("B20_T01_FIXTURES")
-            .expect("set B20_T01_FIXTURES to the extracted external fixture directory"),
-    )
+const INDEX_SHA: &str = "8fdcb7c6bb7920c94ad8bded963037ec9d88a8315efd0790f7dc1297641c6364";
+const OLD_PROMPT_SHA: &str = "f71c4ec02a6278814658ccddec3d098b2c1401ef89e598e36d16fc1c2c80f0d8";
+const OLD_MODEL: &str = "deepseek-flash";
+
+thread_local! {
+    static OLD_POLICY: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-fn config() -> CompileConfig {
+pub(super) fn apply_historical_policy(request_id: &str, payload: &mut Value) {
+    OLD_POLICY.with_borrow(|policy| {
+        if let Some((request, instruction)) = policy {
+            assert_eq!(request, request_id);
+            assert_eq!(sha256(instruction.as_bytes()), OLD_PROMPT_SHA);
+            assert_eq!(payload["model"], "DeepSeek-Flash");
+            payload["model"] = json!(OLD_MODEL);
+            payload["messages"][0]["content"] = json!(instruction);
+        }
+    });
+}
+
+#[derive(Deserialize)]
+struct Index {
+    scope_sha256: String,
+    pages: Vec<Page>,
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    number: u32,
+    page_sha256: String,
+    units_sha256: String,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    stratum: String,
+    unit_id: String,
+    request_id: String,
+    page: u32,
+    ordinal: usize,
+    request_sha256: String,
+    receipt_sha256: String,
+    response_sha256: String,
+    response_bytes: u64,
+    failure_code: Option<String>,
+}
+
+fn pinned(path: &Path, limit: u64, expected: &str) -> Vec<u8> {
+    let bytes = read_artifact(path, limit).unwrap();
+    assert_eq!(sha256(&bytes), expected, "artifact SHA: {path:?}");
+    bytes
+}
+
+fn config(root: &Path) -> CompileConfig {
     CompileConfig {
         schema_version: 1,
         endpoint: "https://ai-ext.diesw.tech/v1/chat/completions".into(),
@@ -22,7 +67,7 @@ fn config() -> CompileConfig {
         credential_mode: Some("env".into()),
         reasoning_effort: Some("none".into()),
         transport_mode: "live".into(),
-        usage_ledger: "unused-b20-t01-replay.usage.json".into(),
+        usage_ledger: root.join("synthetic.usage.json"),
         max_chunk_bytes: 768,
         max_output_tokens: 8192,
         request_timeout_ms: 60000,
@@ -30,198 +75,368 @@ fn config() -> CompileConfig {
     }
 }
 
-fn cases(root: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<_> = fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("case.json").is_file())
-        .collect();
-    dirs.sort();
-    dirs
+fn isolated_run(project: &Path, config: &CompileConfig, index: &Index) -> (Store, String) {
+    let root = project.parent().unwrap();
+    let scope: SourceScope = serde_json::from_slice(&pinned(
+        &root.join("scope.json"),
+        65536,
+        &index.scope_sha256,
+    ))
+    .unwrap();
+    let info = project::initialize(project).unwrap();
+    let corpus = project.join(".noetome-corpus");
+    let source = corpus.join(&scope.source_id);
+    fs::create_dir(&corpus).unwrap();
+    fs::create_dir(&source).unwrap();
+    let original = root.join("source.pdf");
+    project::checked_file(&original).unwrap();
+    assert_eq!(fs::metadata(&original).unwrap().len(), scope.byte_length);
+    fs::rename(original, source.join("raw.pdf")).unwrap();
+    let database = Connection::open(corpus.join("corpus.sqlite")).unwrap();
+    database.execute_batch("
+        CREATE TABLE metadata(singleton INTEGER PRIMARY KEY,project_id TEXT,schema_version INTEGER);
+        CREATE TABLE sources(source_id TEXT PRIMARY KEY,display_name TEXT,content_sha256 TEXT,byte_length INTEGER,
+                             status TEXT,page_count INTEGER,created_at TEXT,error_code TEXT,error_message TEXT);
+        CREATE TABLE pages(source_id TEXT,page_number INTEGER,status TEXT,page_json TEXT,page_sha256 TEXT,
+                           PRIMARY KEY(source_id,page_number));
+        PRAGMA application_id=1313817424; PRAGMA user_version=1;").unwrap();
+    database
+        .execute("INSERT INTO metadata VALUES(1,?1,1)", [&info.project_id])
+        .unwrap();
+    database
+        .execute(
+            "INSERT INTO sources VALUES(?1,'offline.pdf',?2,?3,'needs_review',?4,?5,NULL,NULL)",
+            params![
+                scope.source_id,
+                scope.source_sha256,
+                i64::try_from(scope.byte_length).unwrap(),
+                scope.physical_pages,
+                info.created_at
+            ],
+        )
+        .unwrap();
+    for page in &index.pages {
+        let raw = pinned(
+            &root.join(format!("{}.page", page.number)),
+            4 << 20,
+            &page.page_sha256,
+        );
+        let data: Value = serde_json::from_slice(&raw).unwrap();
+        database
+            .execute(
+                "INSERT INTO pages VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    scope.source_id,
+                    page.number,
+                    data["status"].as_str().unwrap(),
+                    std::str::from_utf8(&raw).unwrap(),
+                    page.page_sha256
+                ],
+            )
+            .unwrap();
+    }
+    drop(database);
+    let store = Store::create(project).unwrap();
+    let run = store
+        .create_run(config, std::slice::from_ref(&scope))
+        .unwrap();
+    for page in &index.pages {
+        let units: Vec<Unit> = serde_json::from_slice(&pinned(
+            &root.join(format!("{}.units", page.number)),
+            1 << 20,
+            &page.units_sha256,
+        ))
+        .unwrap();
+        for case in index.cases.iter().filter(|case| case.page == page.number) {
+            assert_eq!(units[case.ordinal].unit_id, case.unit_id);
+        }
+        let status = units[0].source_status.clone();
+        store
+            .save_page(
+                &run,
+                &scope,
+                page.number,
+                &page.page_sha256,
+                &status,
+                units,
+                vec![],
+            )
+            .unwrap();
+    }
+    (store, run)
 }
 
-struct Replayed {
-    unit_id: String,
-    page: u64,
-    expected: String,
-    actual: String,
+fn check_request(case: &Case, current: &[u8], saved: &[u8]) -> String {
+    let original: Value = serde_json::from_slice(saved).unwrap();
+    let mut rebuilt: Value = serde_json::from_slice(current).unwrap();
+    assert_eq!(original["model"], OLD_MODEL);
+    assert_eq!(rebuilt["model"], "DeepSeek-Flash");
+    assert!(OLD_MODEL.eq_ignore_ascii_case(rebuilt["model"].as_str().unwrap()));
+    let input = original["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        rebuilt["messages"][1]["content"] == input,
+        "{} user bytes",
+        case.unit_id
+    );
+    let user: Value = serde_json::from_str(input).unwrap();
+    assert_eq!(user["request_id"], case.request_id);
+    assert!(!user["source_lines"].as_array().unwrap().is_empty());
+    let instruction = original["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(sha256(instruction.as_bytes()), OLD_PROMPT_SHA);
+    assert_eq!(
+        rebuilt["messages"][0]["content"],
+        compact_evidence::INDEXED_INSTRUCTION
+    );
+    rebuilt["messages"][0]["content"] = json!(instruction);
+    rebuilt["model"] = json!(OLD_MODEL);
+    assert!(
+        serde_json::to_vec(&rebuilt).unwrap() == saved,
+        "{} envelope",
+        case.unit_id
+    );
+    instruction.to_owned()
 }
 
-fn read_json(path: &Path) -> Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+fn check_legacy_decode(case: &Case, response: &[u8], prepared: &provider::Prepared) {
+    LEGACY_PLAIN_TEXT.set(true);
+    let legacy = provider::decode(response, prepared, &case.request_id);
+    LEGACY_PLAIN_TEXT.set(false);
+    match case.stratum.as_str() {
+        "S3" => assert!(legacy.unwrap().atoms.is_empty()),
+        "S6" => assert!(!legacy.unwrap().atoms.is_empty()),
+        _ => {
+            let failure = legacy.err().expect("legacy decode unexpectedly succeeded");
+            assert_eq!(Some(failure.code()), case.failure_code.as_deref());
+            if case.stratum == "S5" {
+                assert_eq!(failure.code(), "EXTRACT_KNOWLEDGE");
+                println!("S5 legacy RED {} {}", case.unit_id, failure.code());
+            }
+        }
+    }
 }
 
-fn replay(dir: &Path) -> Replayed {
-    let case = read_json(&dir.join("case.json"));
-    let unit_id = case["unit_id"].as_str().unwrap().to_string();
-    let page = case["page_number"].as_u64().unwrap();
-    let expected = case["failure_code"].as_str().unwrap().to_string();
-    let request_id = case["request_id"].as_str().unwrap().to_string();
-    let unit: Unit = serde_json::from_slice(&fs::read(dir.join("unit.json")).unwrap()).unwrap();
-    let page_value = read_json(&dir.join("page.json"));
-    let prepared = provider::prepare_with_source_page(
-        "b20-t01-replay-project",
-        "b20-t01-replay-run",
-        &request_id,
-        &unit,
-        &config(),
-        &[],
-        &page_value,
+struct Replay<'a> {
+    project: &'a Path,
+    store: Store,
+    run: String,
+    config: CompileConfig,
+    budget: BudgetAuthority,
+    database: Connection,
+    prompt_drift: usize,
+}
+
+impl Replay<'_> {
+    fn replay(&mut self, case: &Case) {
+        let request = &case.request_id;
+        let unit = self.store.unit(&self.run, &case.unit_id).unwrap();
+        let page = corpus::page_revision(
+            self.project,
+            &unit.source_id,
+            unit.page_number,
+            &unit.page_sha256,
+        )
+        .unwrap();
+        let directory = self.project.parent().unwrap().join(request);
+        let body = pinned(
+            &directory.join("request-body.json"),
+            256 << 10,
+            &case.request_sha256,
+        );
+        let raw = pinned(&directory.join("receipt.json"), 65536, &case.receipt_sha256);
+        let response = pinned(
+            &directory.join("response.bin"),
+            1 << 20,
+            &case.response_sha256,
+        );
+        let receipt: provider::Receipt = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(receipt.network_attempts, 1);
+        assert_eq!(receipt.response_bytes, case.response_bytes);
+        assert_eq!(response.len() as u64, case.response_bytes);
+        if case.stratum == "S1" {
+            assert!(receipt.status.is_none() && !receipt.complete && response.is_empty());
+            assert_eq!(receipt.failure_code.as_deref(), Some("EXTRACT_TIMEOUT"));
+        } else {
+            assert!(receipt.status == Some(200) && receipt.complete && !response.is_empty());
+            assert!(receipt.failure_code.is_none());
+        }
+        let prepare = || {
+            provider::prepare_with_source_page(
+                self.store.project_id(),
+                &self.run,
+                request,
+                &unit,
+                &self.config,
+                &[],
+                &page,
+            )
+            .unwrap()
+        };
+        let instruction = check_request(case, &prepare().body, &body);
+        self.prompt_drift += usize::from(instruction != compact_evidence::INDEXED_INSTRUCTION);
+        if case.stratum == "S4" {
+            let anchors = indexed_anchors::build(&unit, &page).unwrap();
+            assert_eq!(anchors.len(), 2);
+            let content = crate::extraction_api_wire::chat_candidate_value(&response).unwrap();
+            let evidence = &content["atoms"][0]["evidence"][0];
+            assert_eq!(evidence["first"], 1);
+            assert_eq!(evidence["last"], 2);
+            let error = indexed_anchors::span(&anchors, 1, 2).unwrap_err();
+            assert_eq!(error.code(), "COMPILE_EVIDENCE");
+            assert!(error.to_string().contains("覆盖整个片段"));
+        }
+        let attempt = self
+            .store
+            .begin_attempt(&self.run, &unit, request, &case.request_sha256)
+            .unwrap();
+        let path = self.store.root.join(&attempt.directory);
+        save_artifact(&path.join("request-body.json"), &body).unwrap();
+        save_artifact(&path.join("response.bin"), &response).unwrap();
+        save_artifact(&path.join("receipt.json"), &raw).unwrap();
+        let key = key(&self.run, &attempt);
+        self.budget
+            .reserve(&BudgetRequest {
+                key: key.clone(),
+                request_sha256: case.request_sha256.clone(),
+                reserved_tokens: body.len() as u64 + 1024 + self.config.max_output_tokens,
+            })
+            .unwrap();
+        self.budget.mark_sent(&key).unwrap();
+        let mut recover = || {
+            finish(
+                self.project,
+                &self.run,
+                &self.store,
+                &self.config,
+                &mut self.budget,
+                &unit,
+                &attempt,
+                "",
+            )
+        };
+        if case.stratum == "S5" {
+            let error = recover().unwrap_err();
+            assert_eq!(error.code(), "COMPILE_REQUEST_CHANGED");
+            println!("S5 current policy {}", error.code());
+        }
+        OLD_POLICY.set(Some((request.clone(), instruction)));
+        let historical = prepare();
+        assert!(historical.body == body, "{} historical bytes", case.unit_id);
+        if case.stratum != "S1" {
+            check_legacy_decode(case, &response, &historical);
+        }
+        let outcome = recover();
+        OLD_POLICY.set(None);
+        let (state, status, issue, batches): (String, String, Option<String>, u32) = self.database.query_row(
+            "SELECT a.state,u.status,i.code,(SELECT count(*) FROM batches b WHERE b.request_id=a.request_id
+                AND b.run_id=u.run_id AND b.unit_id=u.unit_id) FROM attempts a JOIN units u USING(run_id,unit_id)
+                LEFT JOIN issues i ON i.run_id=u.run_id AND i.scope='unit:'||u.unit_id
+                WHERE a.run_id=?1 AND a.request_id=?2 AND u.unit_id=?3 AND a.receipt_sha256=?4",
+            params![self.run,request,case.unit_id,case.receipt_sha256],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        ).unwrap();
+        let expected = match case.stratum.as_str() {
+            "S1" => Some("EXTRACT_TIMEOUT"),
+            "S2" => Some("EXTRACT_API_INCOMPLETE"),
+            "S3" => Some("COMPILE_NO_ATOMS"),
+            "S4" => Some("COMPILE_EVIDENCE"),
+            "S5" | "S6" => None,
+            _ => panic!("unknown stratum"),
+        };
+        let expected_error = match case.stratum.as_str() {
+            "S1" => Some("COMPILE_REQUEST_FAILED"),
+            "S2" | "S4" => Some("COMPILE_CANDIDATE_FAILED"),
+            _ => None,
+        };
+        assert_eq!(
+            outcome.as_ref().err().map(ProjectError::code),
+            expected_error,
+            "{request}"
+        );
+        assert_eq!(issue.as_deref(), expected, "{request}");
+        if expected.is_some() {
+            assert_eq!(issue, case.failure_code);
+            assert!(state == "failed" && status == "failed" && batches == 0);
+        } else {
+            assert!(state == "accepted" && status == "confirmed" && batches == 1);
+        }
+        println!(
+            "B20_CASE {} {} {} {}",
+            case.stratum,
+            case.unit_id,
+            request,
+            issue.unwrap_or(status)
+        );
+    }
+}
+
+#[test]
+#[ignore = "run scripts/b20/extract_t01_fixtures.py for pinned inputs and R2/R8 checks"]
+fn b20_t01_replay_frozen_samples() {
+    let root = PathBuf::from(std::env::var_os("B20_T01_FIXTURES").unwrap());
+    assert_eq!(root.canonicalize().unwrap(), root);
+    assert_eq!(root.parent(), Some(Path::new("/tmp")));
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("noetome-b20-")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(root.metadata().unwrap().mode() & 0o777, 0o700);
+    }
+    let index: Index =
+        serde_json::from_slice(&pinned(&root.join("index.json"), 128 << 10, INDEX_SHA)).unwrap();
+    let project = root.join("project");
+    assert!(!project.exists());
+    let config = config(&root);
+    let (store, run) = isolated_run(&project, &config, &index);
+    let database = Connection::open_with_flags(
+        store.root.join("compile.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-
-    // The saved envelope and the reconstructed envelope must agree on the
-    // scientific payload. The only accepted difference is the model alias
-    // case: the frozen run recorded deepseek-flash, current live validation
-    // pins DeepSeek-Flash.
-    let request_bytes = fs::read(dir.join("request-body.json")).unwrap();
-    assert_eq!(
-        crate::text::sha256(&request_bytes),
-        case["request_sha256"].as_str().unwrap(),
-        "{unit_id}: saved request hash"
-    );
-    let saved: Value = serde_json::from_slice(&request_bytes).unwrap();
-    let rebuilt: Value = serde_json::from_slice(&prepared.body).unwrap();
-    assert!(
-        saved["model"]
-            .as_str()
-            .is_some_and(|model| model.eq_ignore_ascii_case(&config().model)),
-        "{unit_id}: saved model is not an alias-case variant of the pinned model"
-    );
-    let saved_inner: Value =
-        serde_json::from_str(saved["messages"][1]["content"].as_str().unwrap()).unwrap();
-    let rebuilt_inner: Value =
-        serde_json::from_str(rebuilt["messages"][1]["content"].as_str().unwrap()).unwrap();
-    let mut saved_envelope = saved.clone();
-    let mut rebuilt_envelope = rebuilt.clone();
-    saved_envelope.as_object_mut().unwrap().remove("messages");
-    rebuilt_envelope.as_object_mut().unwrap().remove("messages");
-    saved_envelope["model"] = json!("DeepSeek-Flash");
-    assert_eq!(
-        saved_envelope, rebuilt_envelope,
-        "{unit_id}: envelope changed beyond model alias case"
-    );
-    assert_eq!(
-        saved_inner["request_id"], rebuilt_inner["request_id"],
-        "{unit_id}: request id"
-    );
-    assert_eq!(
-        saved_inner["source_lines"], rebuilt_inner["source_lines"],
-        "{unit_id}: anchors changed"
-    );
-    if saved["messages"][0] != rebuilt["messages"][0] {
-        println!("B20_T01_PROMPT_DRIFT {unit_id}");
-    }
-
-    let response = fs::read(dir.join("response.bin")).unwrap_or_default();
-    assert_eq!(
-        crate::text::sha256(&response),
-        case["response_sha256"].as_str().unwrap(),
-        "{unit_id}: saved response hash"
-    );
-    let actual = if response.is_empty() {
-        let receipt = read_json(&dir.join("receipt.json"));
-        assert_eq!(
-            receipt["complete"],
-            json!(false),
-            "{unit_id}: empty response receipt"
-        );
-        assert_eq!(
-            receipt["failure_code"],
-            json!("EXTRACT_TIMEOUT"),
-            "{unit_id}: empty response receipt code"
-        );
-        assert_eq!(
-            receipt["response_bytes"],
-            json!(0),
-            "{unit_id}: empty response bytes"
-        );
-        assert_eq!(
-            crate::text::sha256(&response),
-            receipt["response_sha256"].as_str().unwrap(),
-            "{unit_id}: empty response hash"
-        );
-        "TRANSPORT_EMPTY".to_string()
-    } else {
-        match provider::decode(&response, &prepared, &request_id) {
-            Ok(candidates) if candidates.atoms.is_empty() => "COMPILE_NO_ATOMS".into(),
-            Ok(_) => "DECODE_ACCEPTED".into(),
-            Err(error) => error.code().to_string(),
-        }
+    let synthetic = json!({"schema_version":1,"approved_total_tokens":1000000,"accounted_tokens":0,
+        "pending_reserved_tokens":0,"remaining_tokens":1000000,"model_attempts":0,"records":[],
+        "updated_at":"2026-12-12T00:00:00Z"});
+    save_artifact(
+        &config.usage_ledger,
+        &serde_json::to_vec(&synthetic).unwrap(),
+    )
+    .unwrap();
+    let budget = BudgetAuthority::migrate(&config.usage_ledger).unwrap();
+    let mut replay = Replay {
+        project: &project,
+        store,
+        run,
+        config,
+        budget,
+        database,
+        prompt_drift: 0,
     };
-    Replayed {
-        unit_id,
-        page,
-        expected,
-        actual,
+    let mut counts = BTreeMap::new();
+    let current = sha256(compact_evidence::INDEXED_INSTRUCTION.as_bytes());
+    println!("B20_POLICY saved={OLD_MODEL}/{OLD_PROMPT_SHA} current=DeepSeek-Flash/{current}");
+    for case in &index.cases {
+        replay.replay(case);
+        *counts.entry(case.stratum.as_str()).or_insert(0) += 1;
     }
-}
-
-#[test]
-#[ignore]
-fn b20_t01_replay_saved_failure_taxonomy() {
-    let root = fixture_root();
-    let mut counts = std::collections::BTreeMap::new();
-    for dir in cases(&root) {
-        let result = replay(&dir);
-        println!(
-            "B20_T01_CASE {}",
-            json!({"unit_id":result.unit_id,"page":result.page,"expected":result.expected,"actual":result.actual})
-        );
-        *counts.entry(result.actual.clone()).or_insert(0usize) += 1;
-    }
-    assert_eq!(counts.get("TRANSPORT_EMPTY").copied(), Some(13));
-    assert_eq!(counts.get("EXTRACT_API_INCOMPLETE").copied(), Some(9));
-    assert_eq!(counts.get("COMPILE_NO_ATOMS").copied(), Some(1));
-    assert_eq!(counts.get("COMPILE_EVIDENCE").copied(), Some(1));
-    assert_eq!(counts.get("DECODE_ACCEPTED").copied(), Some(1));
     assert_eq!(
-        counts.values().sum::<usize>(),
-        25,
-        "unexpected replay outcome distribution: {counts:?}"
+        counts,
+        BTreeMap::from([
+            ("S1", 13),
+            ("S2", 9),
+            ("S3", 1),
+            ("S4", 1),
+            ("S5", 1),
+            ("S6", 23)
+        ])
     );
-    for dir in cases(&root) {
-        let result = replay(&dir);
-        match result.expected.as_str() {
-            "EXTRACT_TIMEOUT" => assert_eq!(
-                result.actual, "TRANSPORT_EMPTY",
-                "{}: saved timeout",
-                result.unit_id
-            ),
-            "EXTRACT_KNOWLEDGE" => assert_eq!(
-                result.actual, "DECODE_ACCEPTED",
-                "{}: fixed false reject",
-                result.unit_id
-            ),
-            expected => assert_eq!(
-                result.actual, expected,
-                "{}: saved taxonomy",
-                result.unit_id
-            ),
-        }
-    }
-}
-
-#[test]
-#[ignore]
-fn b20_t01_replay_plain_text_false_reject_is_green() {
-    let root = fixture_root();
-    let result = replay(&root.join("41e292fd-b44b-46ed-8513-05cddb756222"));
-    assert_eq!(
-        result.actual, "DECODE_ACCEPTED",
-        "{}: {}",
-        result.unit_id, result.actual
-    );
-}
-
-#[test]
-#[ignore]
-fn b20_t01_replay_whole_unit_model_violation_stays_red() {
-    let root = fixture_root();
-    let result = replay(&root.join("4e759fff-b893-4f42-8541-b522f30d6144"));
-    assert_eq!(
-        result.actual, "COMPILE_EVIDENCE",
-        "{}: {}",
-        result.unit_id, result.actual
+    let total = index.cases.len();
+    println!(
+        "B20_REPLAY historical_bytes={total} prompt_drift={} alias_case={total} {counts:?}",
+        replay.prompt_drift
     );
 }

@@ -291,6 +291,8 @@ fn prepare_request(
         // provider compliance is observed per receipt, never assumed.
         payload["enable_thinking"] = json!(false);
     }
+    #[cfg(test)]
+    super::replay_tests::apply_historical_policy(request_id, &mut payload);
     let body =
         serde_json::to_vec(&payload).map_err(|_| error("COMPILE_ENCODING", "请求编码失败。"))?;
     if body.len() > 256 * 1024 {
