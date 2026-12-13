@@ -4,6 +4,7 @@ use organize::Kind;
 use std::fmt::Write;
 
 mod audit;
+mod risks;
 #[cfg(test)]
 mod tests;
 
@@ -318,6 +319,10 @@ fn sources(state: &State, placements: &Placements) -> Result<String> {
 }
 
 fn render(state: &State) -> Result<Notes> {
+    render_layout(state, state.edition.is_some())
+}
+
+fn render_layout(state: &State, by_page: bool) -> Result<Notes> {
     let plan = state.plan.as_ref().ok_or("尚未完整编排")?;
     let mut notes = Notes::new();
     let mut home = page("学习路径");
@@ -335,7 +340,13 @@ fn render(state: &State) -> Result<Notes> {
         let pages = ed
             .missing_pages
             .iter()
-            .map(ToString::to_string)
+            .map(|p| {
+                if by_page {
+                    format!("[[风险清单#^p-{p}|{p}]]")
+                } else {
+                    p.to_string()
+                }
+            })
             .collect::<Vec<_>>()
             .join("、");
         writeln!(
@@ -344,8 +355,7 @@ fn render(state: &State) -> Result<Notes> {
         )?;
     }
     let placements = lessons(state, plan, &mut notes, &mut home)?;
-    let mut risk = page("风险清单");
-    writeln!(risk, "[[首页]] · {RISK_GUIDE}\n")?;
+    let mut risk = risks::Index::new(state, by_page);
     let mut covered = BTreeSet::new();
     let mut isolated = BTreeSet::new();
     let mut ledger = Vec::new();
@@ -363,15 +373,7 @@ fn render(state: &State) -> Result<Notes> {
                 state.risks.get(&key).ok_or("遗漏核对结果")?
             };
             isolated.insert(number);
-            write!(
-                risk,
-                "**隔离 {key}** {} · {}{} **原因** {} [[来源索引#^a-{number}|原主张]]",
-                plain(&item.name),
-                plain(&item.text),
-                limits(item),
-                plain(reason)
-            )?;
-            finish_block(&mut risk, state, key)?;
+            risk.claim(state, key, number, reason)?;
             json!({"risk":reason})
         };
         ledger.push(json!({"claim":key,"stable_id":state.stable_id(key),"atom":item.atom,"review":claim,"result":disposition}));
@@ -381,23 +383,6 @@ fn render(state: &State) -> Result<Notes> {
         !covered.is_empty() && covered.len() * 10 >= total,
         "正文实质覆盖不足",
     )?;
-    writeln!(risk, "## 原始失败、缺回执和未入库候选\n")?;
-    for item in state
-        .input
-        .attempts
-        .iter()
-        .filter(|item| item["state"] == "failed")
-        .chain(&state.input.rejected)
-    {
-        writeln!(
-            risk,
-            "第 {} 页 · {} · {} · {}\n",
-            item["page"].as_u64().ok_or("缺历史页码")?,
-            plain(item["atom"]["concept"].as_str().unwrap_or("历史请求")),
-            plain(item["reason"].as_str().unwrap_or("未解析")),
-            plain(item["request"].as_str().ok_or("缺历史请求")?),
-        )?;
-    }
     let mut account = page("导入与核对对账");
     writeln!(account, "[[首页]] · [[风险清单]]\n")?;
     for run in state.input.counts().as_array().ok_or("缺少对账")? {
@@ -430,7 +415,7 @@ fn render(state: &State) -> Result<Notes> {
         "\n{summary}\n\n[[来源索引]] · [[风险清单]] · [[对账]]\n"
     )?;
     notes.insert("首页.md".into(), home);
-    notes.insert("风险清单.md".into(), risk);
+    notes.insert("风险清单.md".into(), risk.finish(state)?);
     notes.insert("来源索引.md".into(), sources(state, &placements)?);
     notes.insert("对账.md".into(), account);
     let hashes = notes
@@ -441,6 +426,9 @@ fn render(state: &State) -> Result<Notes> {
         "covered":covered.len(),"partial":partial,"coordination":state.coordination,"plan":plan});
     if let Some(ed) = &state.edition {
         manifest["local_outline"] = json!(ed);
+        if by_page {
+            manifest["risk_layout"] = json!("physical_pages_v1");
+        }
     }
     notes.insert("对账.json".into(), manifest.to_string());
     Ok(notes)
@@ -448,13 +436,35 @@ fn render(state: &State) -> Result<Notes> {
 
 pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
     let root = files::directory(output)?;
-    let expected = render(state)?;
+    let mut expected = render(state)?;
+    // Both versions store fixed-width file hashes. Only the newer version
+    // adds a field, so its manifest bounds the read for either version.
+    let manifest = String::from_utf8(files::read(
+        &root.join("对账.json"),
+        expected["对账.json"].len(),
+    )?)?;
+    if state.edition.is_some() && manifest != expected["对账.json"] {
+        let old: Value = serde_json::from_str(&manifest)?;
+        check(
+            old.get("risk_layout").is_none() && old.get("local_outline").is_some(),
+            "未知或已改变的本地清单",
+        )?;
+        drop(old);
+        drop(expected);
+        expected = render_layout(state, false)?;
+    }
+    check(manifest == expected["对账.json"], "对账清单已改变")?;
+    let mut manifest = Some(manifest);
     let mut actual = Notes::new();
     for entry in fs::read_dir(&root)? {
         let entry = entry?;
         let name = entry.file_name().into_string().map_err(|_| "文件名无效")?;
         let reference = expected.get(&name).ok_or("多余导出项")?;
-        let body = String::from_utf8(files::read(&entry.path(), reference.len())?)?;
+        let body = if name == "对账.json" {
+            manifest.take().ok_or("重复对账清单")?
+        } else {
+            String::from_utf8(files::read(&entry.path(), reference.len())?)?
+        };
         actual.insert(name, body);
     }
     check(actual.len() == expected.len(), "导出缺文件")?;

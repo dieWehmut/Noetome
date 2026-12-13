@@ -1,5 +1,7 @@
 use super::*;
 
+mod dispositions;
+
 struct Reader<'a> {
     rest: &'a str,
 }
@@ -301,75 +303,6 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
     Ok(count)
 }
 
-fn read_dispositions(
-    state: &State,
-    notes: &Notes,
-    found: &Placements,
-    manifest: &Value,
-) -> Result<()> {
-    let mut risk = Reader::open(notes, "风险清单", "风险清单")?;
-    risk.link("首页", None, None)?;
-    risk.take(&format!(" · {RISK_GUIDE}\n\n"))?;
-    let ledger = manifest["claims"].as_array().ok_or("缺少对账主张")?;
-    check(ledger.len() == state.claims.len(), "主张分母不符")?;
-    for ((&key, claim), entry) in state.claims.iter().zip(ledger) {
-        let item = state.item(key);
-        check(
-            entry["claim"] == key
-                && entry["stable_id"] == state.stable_id(key)
-                && entry["atom"] == item.atom
-                && entry["review"] == serde_json::to_value(claim)?,
-            "主张对账错位",
-        )?;
-        let result = &entry["result"];
-        if let Some(&(head, root)) = found.get(&key) {
-            check(
-                result["note"] == topic(state, head)
-                    && result["canonical"] == state.stable_id(root)
-                    && result.get("risk").is_none(),
-                "正文归属对账不符",
-            )?;
-        } else {
-            let reason = if state.holds.contains(&key) {
-                "协调冲突或缺证"
-            } else {
-                state.risks.get(&key).ok_or("未隔离主张缺正文")?
-            };
-            check(result == &json!({"risk":reason}), "隔离去向对账不符")?;
-            risk.take(&format!("**隔离 {key}** "))?;
-            risk.field(&item.name)?;
-            risk.take(" · ")?;
-            risk.field(&item.text)?;
-            risk.limits(item)?;
-            risk.take(" **原因** ")?;
-            risk.field(reason)?;
-            risk.take(" ")?;
-            let number = (key - 1) % state.input.candidates.len() + 1;
-            risk.link("来源索引", Some(&format!("a-{number}")), Some("原主张"))?;
-            risk.citations(state, key)?;
-        }
-    }
-    risk.take("## 原始失败、缺回执和未入库候选\n\n")?;
-    for item in state
-        .input
-        .attempts
-        .iter()
-        .filter(|item| item["state"] == "failed")
-        .chain(&state.input.rejected)
-    {
-        risk.take("第 ")?;
-        check(item["page"] == risk.number()?, "历史失败串页")?;
-        risk.take(" 页 · ")?;
-        risk.field(item["atom"]["concept"].as_str().unwrap_or("历史请求"))?;
-        risk.take(" · ")?;
-        risk.field(item["reason"].as_str().unwrap_or("未解析"))?;
-        risk.take(" · ")?;
-        risk.field(item["request"].as_str().ok_or("缺历史请求")?)?;
-        risk.take("\n\n")?;
-    }
-    risk.finish()
-}
-
 fn read_account(state: &State, notes: &Notes, summary: &str) -> Result<()> {
     let mut account = Reader::open(notes, "对账", "导入与核对对账")?;
     account.link("首页", None, None)?;
@@ -403,6 +336,14 @@ fn read_account(state: &State, notes: &Notes, summary: &str) -> Result<()> {
 pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
     let plan = state.plan.as_ref().ok_or("缺少编排")?;
     check(notes.len() == plan.topics.len() + 5, "笔记数量不符")?;
+    let manifest: Value = serde_json::from_str(notes.get("对账.json").ok_or("缺对账清单")?)?;
+    let by_page = match manifest.get("risk_layout") {
+        Some(Value::String(layout)) if state.edition.is_some() && layout == "physical_pages_v1" => {
+            true
+        }
+        None => false,
+        _ => return Err("未知风险清单格式".into()),
+    };
     let mut home = Reader::open(notes, "首页", "学习路径")?;
     home.take(&format!("{GUIDE}\n\n"))?;
     if let Some(ed) = &state.edition {
@@ -422,7 +363,15 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
             if i > 0 {
                 home.take("、")?;
             }
-            check(home.number()? == page, "阅读缺口页号不符")?;
+            if by_page {
+                home.link(
+                    "风险清单",
+                    Some(&format!("p-{page}")),
+                    Some(&page.to_string()),
+                )?;
+            } else {
+                check(home.number()? == page, "阅读缺口页号不符")?;
+            }
         }
         home.take(" 尚无正文。请结合原书和[[风险清单]]阅读。\n\n")?;
     }
@@ -439,8 +388,7 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
         )?;
     }
     let evidence = read_sources(state, notes, &found)?;
-    let manifest: Value = serde_json::from_str(notes.get("对账.json").ok_or("缺对账清单")?)?;
-    read_dispositions(state, notes, &found, &manifest)?;
+    let page_blocks = dispositions::check_all(state, notes, &found, &manifest, by_page)?;
     let total = state.input.candidates.len();
     let mut covered = 0;
     let mut partial = 0;
@@ -494,7 +442,10 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
             "笔记摘要不符",
         )?;
     }
-    check(blocks.len() == claims + evidence + total, "块分母不符")?;
+    check(
+        blocks.len() == claims + evidence + total + page_blocks,
+        "块分母不符",
+    )?;
     Ok(
         json!({"human_review":"pending","mode":"offline_unverified","notice":NOTICE,"scope":BOUNDARY,
         "files":notes.len(),"links":links,"concepts":state.roots.len(),"evidence":evidence,"revision":state.revision,

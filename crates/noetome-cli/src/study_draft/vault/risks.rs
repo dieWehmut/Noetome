@@ -1,0 +1,109 @@
+//! Page-level destinations for missing coverage. The original ledger order
+//! stays intact, including split claims and multiple runs on the same page.
+use super::*;
+
+#[derive(Default)]
+struct Page {
+    claims: usize,
+    failed: usize,
+    rejected: usize,
+    text: String,
+}
+
+pub(super) struct Index {
+    by_page: bool,
+    pages: BTreeMap<usize, Page>,
+}
+
+impl Index {
+    pub(super) fn new(state: &State, by_page: bool) -> Self {
+        let mut pages = BTreeMap::new();
+        if by_page {
+            if let Some(edition) = &state.edition {
+                for &n in &edition.missing_pages {
+                    pages.insert(n, Page::default());
+                }
+            }
+        } else {
+            // The flat format also includes its history heading with no rows.
+            pages.insert(0, Page::default());
+        }
+        Self { by_page, pages }
+    }
+
+    fn section(&mut self, page: usize) -> &mut Page {
+        self.pages
+            .entry(if self.by_page { page } else { 0 })
+            .or_default()
+    }
+
+    pub(super) fn claim(
+        &mut self,
+        state: &State,
+        key: usize,
+        number: usize,
+        reason: &str,
+    ) -> Result<()> {
+        let item = state.item(key);
+        let section = self.section(item.page);
+        section.claims += 1;
+        write!(
+            section.text,
+            "**隔离 {key}** {} · {}{} **原因** {} [[来源索引#^a-{number}|原主张]]",
+            plain(&item.name),
+            plain(&item.text),
+            limits(item),
+            plain(reason)
+        )?;
+        finish_block(&mut section.text, state, key)
+    }
+
+    pub(super) fn finish(mut self, state: &State) -> Result<String> {
+        let mut note = page("风险清单");
+        writeln!(note, "[[首页]] · {RISK_GUIDE}\n")?;
+        let by_page = self.by_page;
+        if !by_page {
+            writeln!(self.section(0).text, "## 原始失败、缺回执和未入库候选\n")?;
+        }
+        let failed = state
+            .input
+            .attempts
+            .iter()
+            .filter(|item| item["state"] == "failed");
+        for (item, failure) in failed
+            .map(|v| (v, true))
+            .chain(state.input.rejected.iter().map(|v| (v, false)))
+        {
+            let n = usize::try_from(item["page"].as_u64().ok_or("缺历史页码")?)?;
+            let section = self.section(n);
+            let label = if failure {
+                section.failed += 1;
+                "**历史失败** "
+            } else {
+                section.rejected += 1;
+                "**未入库** "
+            };
+            if by_page {
+                section.text.push_str(label);
+            }
+            writeln!(
+                section.text,
+                "第 {n} 页 · {} · {} · {}\n",
+                plain(item["atom"]["concept"].as_str().unwrap_or("历史请求")),
+                plain(item["reason"].as_str().unwrap_or("未解析")),
+                plain(item["request"].as_str().ok_or("缺历史请求")?),
+            )?;
+        }
+        for (n, section) in self.pages {
+            if by_page {
+                writeln!(
+                    note,
+                    "## 第 {n} 页\n\n隔离主张 {} 条 · 历史失败 {} 次 · 未入库候选 {} 条 ^p-{n}\n",
+                    section.claims, section.failed, section.rejected
+                )?;
+            }
+            note.push_str(&section.text);
+        }
+        Ok(note)
+    }
+}

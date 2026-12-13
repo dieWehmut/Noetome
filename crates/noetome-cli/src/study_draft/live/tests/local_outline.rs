@@ -51,6 +51,36 @@ fn local_outline_projects_exports_and_keeps_the_projection() {
 }
 
 #[test]
+fn flat_local_edition_is_still_verifiable_but_mixed_layouts_fail() {
+    let (fixture, state) = checkpoint();
+    let projected = local::project(&state, outline(&state).to_string().as_bytes()).unwrap();
+    let output = fixture.root.join("flat");
+    vault::export(&projected, &fixture.work, &output).unwrap();
+    let risk = output.join("风险清单.md");
+    let path = output.join("对账.json");
+    let current = fs::read_to_string(&risk).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(manifest["risk_layout"], "physical_pages_v1");
+    // This synthetic checkpoint has no isolated claims or historical failures.
+    // Before the page view it ended in exactly one empty history section.
+    let flat = format!("{current}## 原始失败、缺回执和未入库候选\n\n");
+    fs::write(&risk, &flat).unwrap();
+    manifest["files"]["风险清单.md"] = json!(hash(flat.as_bytes()));
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    manifest.as_object_mut().unwrap().remove("risk_layout");
+    fs::write(&path, manifest.to_string()).unwrap();
+    vault::verify(&projected, &output).unwrap();
+    fs::write(&risk, &current).unwrap();
+    manifest["files"]["风险清单.md"] = json!(hash(current.as_bytes()));
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    manifest["risk_layout"] = json!("unknown");
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+}
+
+#[test]
 fn local_outline_rejects_foreign_incomplete_and_unsafe_edits() {
     let (fixture, state) = checkpoint();
     let database = fs::read(fixture.work.join("draft.sqlite")).unwrap();
