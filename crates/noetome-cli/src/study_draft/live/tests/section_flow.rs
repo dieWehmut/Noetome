@@ -200,3 +200,56 @@ fn section_timeout_repartitions_only_unsettled_rows_and_replays_both_phases() {
     export(&fixture.work, &out).unwrap();
     verify(&fixture.work, &out).unwrap();
 }
+
+#[test]
+fn unsplittable_three_row_plan_timeout_stops_even_with_limit_48() {
+    let fixture = prepared_chapter();
+    let planned = fixture.drive(2, false, coordinate_packet).unwrap();
+    assert_eq!(planned["stage"], "plan");
+    let head = fixture.audit().unwrap().state.head;
+    let mut unknown = 0;
+    for (attempt, width) in [14, 7, 3].into_iter().enumerate() {
+        let before = fixture.audit().unwrap();
+        let mut sent = 0;
+        let error = fixture
+            .drive(48, attempt > 0, |q| {
+                sent += 1;
+                assert_eq!(q["rows"].as_array().unwrap().len(), width);
+                TransportResult {
+                    body: Vec::new(),
+                    status: None,
+                    attempts: 1,
+                    complete: false,
+                    request_id: None,
+                    failure: Some(ProjectError::new("EXTRACT_TIMEOUT", 3, "模拟超时。")),
+                }
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("已停止"));
+        assert_eq!(sent, 1);
+        let after = fixture.audit().unwrap();
+        assert!(after.retry && after.window.unknown_tokens > unknown);
+        assert_eq!(after.window.unknown_calls, before.window.unknown_calls + 1);
+        assert_eq!(after.attempts.len(), before.attempts.len() + 1);
+        assert_eq!(after.state.head, head);
+        if width == 3 {
+            assert_eq!(
+                before.state.next().unwrap().unwrap().digest,
+                after.state.next().unwrap().unwrap().digest
+            );
+        }
+        assert!(
+            fixture
+                .drive(48, false, |_| panic!("超时后必须明确恢复"))
+                .is_err()
+        );
+        assert_eq!(
+            fixture.audit().unwrap().attempts.len(),
+            after.attempts.len()
+        );
+        unknown = after.window.unknown_tokens;
+    }
+    let resumed = fixture.drive(1, true, plan_packet).unwrap();
+    assert_eq!(resumed["sections"]["completed"], 1);
+    assert_eq!(resumed["budget"]["unknown_tokens"], unknown);
+}
