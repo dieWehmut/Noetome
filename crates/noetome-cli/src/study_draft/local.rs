@@ -40,25 +40,38 @@ impl State {
 
     // This only moves a second phrasing into the source index, never
     // deletes it. The outline must explicitly select an existing member.
-    fn same_passage(&self, a: usize, b: usize) -> bool {
-        let left = self.item(a);
-        let right = self.item(b);
+    fn same_passage(&self, left_id: usize, right_id: usize) -> bool {
+        let left = self.item(left_id);
+        let right = self.item(right_id);
         if left.page != right.page || left.run == right.run {
             return false;
         }
-        let passage = |key: usize| {
+        let quotes = |key: usize| {
+            let item = self.item(key);
             self.claims[&key]
                 .refs
                 .iter()
-                .map(|idx| &self.item(key).evidence[idx - 1])
-                .filter(|p| p.relation == "supports")
-                .flat_map(|p| p.quote.chars())
-                .filter(|ch| !ch.is_whitespace())
-                .collect::<String>()
+                .filter_map(|index| {
+                    let proof = &item.evidence[index - 1];
+                    if proof.relation != "supports" {
+                        return None;
+                    }
+                    let quote = proof
+                        .quote
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace())
+                        .collect::<String>();
+                    (!quote.is_empty()).then_some(quote)
+                })
+                .collect::<Vec<_>>()
         };
-        let x = passage(a);
-        let y = passage(b);
-        !x.is_empty() && !y.is_empty() && (x.contains(&y) || y.contains(&x))
+        let left_quotes = quotes(left_id);
+        let right_quotes = quotes(right_id);
+        left_quotes.iter().any(|left_quote| {
+            right_quotes.iter().any(|right_quote| {
+                left_quote.contains(right_quote) || right_quote.contains(left_quote)
+            })
+        })
     }
 
     pub(super) fn edition_summary(&self) -> Value {

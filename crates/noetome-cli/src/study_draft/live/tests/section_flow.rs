@@ -326,4 +326,55 @@ fn parallel_formulations_need_an_explicit_member_and_the_same_source_passage() {
     );
     state.input.candidates[21].evidence[0].quote = "Unrelated statement".into();
     assert!(local::project(&state, &outline).is_err());
+
+    let set_supports = |state: &mut State, key: usize, quotes: &[&str]| {
+        let item = &mut state.input.candidates[key - 1];
+        item.evidence = quotes
+            .iter()
+            .enumerate()
+            .map(|(index, quote)| Evidence {
+                id: format!("{}-{}", item.atom, index + 1),
+                quote: (*quote).into(),
+                start: 0,
+                end: quote.len(),
+                relation: "supports".into(),
+            })
+            .collect();
+        state.claims.get_mut(&key).unwrap().refs = (1..=quotes.len()).collect();
+    };
+
+    set_supports(&mut state, 16, &["AlphaCommon", "MarkerOmega"]);
+    set_supports(&mut state, 22, &["CommonMarker"]);
+    assert!(local::project(&state, &outline).is_err());
+
+    set_supports(
+        &mut state,
+        16,
+        &["Alpha\u{00a0}Common prefix", "Marker\u{3000}Omega"],
+    );
+    set_supports(
+        &mut state,
+        22,
+        &["Alpha\u{2003}Common", "Marker\u{2028}Omega suffix"],
+    );
+    assert!(local::project(&state, &outline).is_ok());
+
+    let root_page = state.item(16).page;
+    state.input.candidates[21].page = root_page + 1;
+    assert!(local::project(&state, &outline).is_err());
+    state.input.candidates[21].page = root_page;
+    let root_run = state.item(16).run.clone();
+    state.input.candidates[21].run = root_run;
+    assert!(local::project(&state, &outline).is_err());
+    state.input.candidates[21].run = "overlapping".into();
+
+    state.input.candidates[21].evidence[0].relation = "qualifies".into();
+    state.claims.get_mut(&22).unwrap().refs.reverse();
+    assert!(local::project(&state, &outline).is_ok());
+    state.input.candidates[21].evidence[1].quote = "Unrelated statement".into();
+    state.input.candidates[21].evidence[1].end = "Unrelated statement".len();
+    assert!(local::project(&state, &outline).is_err());
+
+    set_supports(&mut state, 22, &["\u{00a0}\u{3000}", ""]);
+    assert!(local::project(&state, &outline).is_err());
 }
