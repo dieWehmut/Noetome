@@ -18,18 +18,18 @@ import zipfile
 from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
+if __package__:
+    from .windows_host import powershell
+else:
+    from windows_host import powershell
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "installation_smoke", ROOT / "scripts/verify_windows_installation.py"
 )
 SMOKE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SMOKE)
-WSL_SHELL = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
-SHELL = (
-    shutil.which("powershell.exe")
-    if os.name == "nt"
-    else (str(WSL_SHELL) if WSL_SHELL.is_file() and shutil.which("wslpath") else None)
-)
+SHELL = powershell()
 
 
 def pe(dependencies=(), machine=0x8664):

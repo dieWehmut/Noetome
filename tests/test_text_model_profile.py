@@ -17,13 +17,17 @@ import tempfile
 import unittest
 import uuid
 
+if __package__:
+    from .windows_host import powershell
+else:
+    from windows_host import powershell
+
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "doc/validation/assets/B06V-T02/recognition/vision-live-final/actual-final-ledger.json"
 PROOF = ROOT / "doc/validation/assets/B06V-T02/review/continuation-current-ledger.json"
 PUBLIC_SECRET = "noetome-test-secret"
 EVIDENCE_ENV = "NOETOME_TEXT_PROFILE_TEST_EVIDENCE"
-WSL_SHELL = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
-SHELL = shutil.which("powershell.exe") if os.name == "nt" else (str(WSL_SHELL) if WSL_SHELL.is_file() and shutil.which("wslpath") else None)
+SHELL = powershell()
 
 
 def quote(value: str) -> str:
