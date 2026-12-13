@@ -183,3 +183,145 @@ class StudyDraftTests(unittest.TestCase):
             assert.match(hook.error,/身份或状态不符/);
             await change(() => root.unmount());
         """], check=True, cwd=ROOT, timeout=30)
+
+    def test_supplement_review_and_stale_publish(self):
+        node = shutil.which("node")
+        if not node or not (ROOT / "node_modules/react-dom").is_dir():
+            self.skipTest("Desktop Node dependencies are not installed")
+        if subprocess.check_output([node, "-p", "typeof require('node:module').registerHooks"]).strip() != b"function":
+            self.skipTest("Node with synchronous module hooks is not installed")
+        subprocess.run([node, "--experimental-strip-types", "--input-type=module", "-e", r"""
+            import assert from 'node:assert/strict';
+            import { readFileSync } from 'node:fs';
+            import { registerHooks } from 'node:module';
+            import { act, createElement } from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { renderToStaticMarkup } from 'react-dom/server';
+            import { transformWithOxc } from 'vite';
+
+            const component = './apps/desktop/src/StudyDraft.tsx';
+            const { code } = await transformWithOxc(readFileSync(component, 'utf8'), component, {jsx:{runtime:'automatic'}});
+            registerHooks({
+                resolve(name, context, next) {
+                    return next(name === './workbenchTypes' ? name + '.ts' : name, context);
+                },
+                load(url, context, next) {
+                    if (url.endsWith('/StudyDraft.tsx')) return {format:'module', source:code, shortCircuit:true};
+                    return next(url, context);
+                },
+            });
+            const { useStudyDraft } = await import('./apps/desktop/src/StudyDraftState.ts');
+            const { default: StudyDraft } = await import(component);
+            const main = String.raw`D:\离线 示例\补核主`;
+            const overlap = String.raw`D:\离线 示例\补核同章`;
+            const work = String.raw`D:\离线 示例\补核工作`;
+            const output = String.raw`D:\离线 示例\补核导出`;
+            const job = 'supplement-job';
+            let snapshot = {job, session:'supplement-session', mode:'live_audit', stage:'review', supplement:true,
+                revision:0, reviewed_batches:0, forecast:{review_batches:22}, isolated:0, concepts:0, claims:0, topics:0,
+                attempts:[], runs:[], pause_revision:'0', trial_required:false, resume_required:false,
+                recheck_required:false, paused:false, blocked:false, next_reservation:18000,
+                budget:{calls:0, remaining_calls:48, known_calls:0, unknown_calls:0, pending_calls:0,
+                    reserved_tokens:0, known_tokens:0, pending_tokens:0, unknown_tokens:0, remaining_tokens:500000,
+                    available_tokens:500000, cumulative_remaining_tokens:600000, request_overrun:false}};
+            const calls = [];
+            let worker, progress, tick, hook;
+            let failPublish = false;
+            async function invoke(command, args) {
+                assert.equal(command, 'compile_control');
+                calls.push(args);
+                switch (args.action.study_draft) {
+                    case 'init': case 'open': case 'status': case 'recheck': return snapshot;
+                    case 'run': case 'resume':
+                        worker = Promise.withResolvers();
+                        return worker.promise;
+                    case 'progress':
+                        progress = Promise.withResolvers();
+                        return progress.promise;
+                    case 'export': case 'verify':
+                        if (failPublish) throw '检查点已变化';
+                        return {job:snapshot.job, output:args.action.output,
+                            check:{revision:snapshot.revision, files:5, links:9, evidence:50}};
+                    default: throw Error('Unexpected operation');
+                }
+            }
+            const actions = () => calls.map(call => call.action.study_draft);
+            globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            globalThis.window = {__TAURI_INTERNALS__:{invoke}, HTMLIFrameElement:class {},
+                setInterval(handler, delay) { assert.ok(delay >= 5000); tick = handler; return 1; },
+                clearInterval() { tick = null; }};
+            const root = createRoot({nodeType:1, tagName:'DIV', addEventListener(){},
+                ownerDocument:{nodeType:9, defaultView:window, addEventListener(){}}});
+            function AppProbe() { hook = useStudyDraft(); return null; }
+            const visit = () => act(async () => { root.render(createElement(AppProbe, {})); });
+            const markup = () => renderToStaticMarkup(createElement(StudyDraft, {draft:hook}));
+            const change = callback => act(async () => { await callback(); });
+            await visit();
+            await change(() => {
+                hook.changePath('main', `"${main}"`);
+                hook.changePath('overlap', overlap);
+                hook.changePath('work', work);
+                hook.changePath('output', output);
+            });
+            await change(() => hook.inspect('init'));
+            assert.deepEqual(actions(), ['init']);
+            assert.match(markup(), /逐批核对 · 技术性证据补核 · 已核对 0 \/ 22 批/);
+            assert.match(markup(), /正式记录中的证据需要再次核对/);
+            assert.match(markup(), /不会自动外发/);
+            assert.match(markup(), /仍共用本轮 48 次预留窗口/);
+
+            await change(() => { void hook.start(); });
+            assert.deepEqual(actions().slice(-1), ['run']);
+            assert.match(markup(), /暂停核对/);
+            await change(() => { void tick(); });
+            await change(() => progress.resolve({...snapshot, revision:1, reviewed_batches:1}));
+            assert.equal(hook.progress.reviewed_batches, 1);
+            assert.match(markup(), /已核对 1 \/ 22 批/);
+            snapshot = {...snapshot, revision:1, reviewed_batches:1, paused:true, pause_revision:'1'};
+            await change(async () => {
+                worker.resolve({job});
+                await new Promise(resolve => setTimeout(resolve, 0));
+            });
+            assert.deepEqual(actions().slice(-2), ['progress', 'status']);
+            assert.equal(actions().filter(action => action === 'run').length, 1);
+            assert.equal(hook.busy, null);
+            assert.equal(hook.progress.reviewed_batches, 1);
+            assert.match(markup(), /技术性证据补核 · 已核对 1 \/ 22 批/);
+
+            snapshot = {...snapshot, supplement:false, stage:'coordinate', support_review:{completed:1,total:3}};
+            await change(() => hook.inspect('status'));
+            assert.match(markup(), /解释与原文复核/);
+            assert.match(markup(), /已复核 1 \/ 3 批解释/);
+            assert.equal(hook.ready, false);
+            snapshot = {...snapshot, support_review:{completed:3,total:3}};
+            snapshot = {...snapshot, supplement:false, stage:'ready', revision:24, reviewed_batches:22,
+                paused:false, pause_revision:'24'};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.ready, true);
+            assert.doesNotMatch(markup(), /技术性证据补核/);
+            await change(() => hook.publish('verify'));
+            assert.equal(actions().at(-1), 'verify');
+            assert.equal(hook.publication.check.revision, 24);
+            assert.match(markup(), /校验通过/);
+
+            failPublish = true;
+            snapshot = {...snapshot, revision:25};
+            await change(() => hook.publish('export'));
+            assert.equal(hook.stale, true);
+            assert.equal(hook.publication, null);
+            assert.equal(hook.ready, false);
+            assert.equal(hook.audit.revision, 24);
+            assert.equal(hook.paths.work, work);
+            assert.doesNotMatch(markup(), /校验通过/);
+            assert.match(markup(), /状态未确认，请重新查看状态/);
+            assert.match(markup(), /旧校验结果已失效/);
+            assert.match(markup(), /<button[^>]*disabled=""[^>]*>导出主题草稿<\/button>/);
+
+            failPublish = false;
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.stale, false);
+            assert.equal(hook.publication, null);
+            assert.equal(hook.ready, true);
+            assert.doesNotMatch(markup(), /校验通过/);
+            await change(() => root.unmount());
+        """], check=True, cwd=ROOT, timeout=30)

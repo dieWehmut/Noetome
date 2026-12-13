@@ -15,6 +15,8 @@ type Action =
 interface Progress {
   job: string;
   stage: Stage;
+  supplement?: boolean;
+  support_review?: { completed: number; total: number };
   revision: number;
   reviewed_batches: number;
   forecast: { review_batches: number };
@@ -67,7 +69,7 @@ export function draftBlockReason(audit: DraftAudit) {
   if (audit.mode !== "live_audit") return "尚未通过正式来源和回执核验。";
   if (audit.recheck_required) return "正式回执已结算，需复核检查点才能继续。补写不会重复扣费。";
   if (audit.budget.request_overrun) return "本轮用量超限，已停止所有作业的新请求。";
-  if (audit.stage === "ready") return "已完成核对、协调与编排，可导出待审草稿。";
+  if (audit.stage === "ready" && !audit.supplement) return "已完成核对、协调与编排，可导出待审草稿。";
   if (!audit.budget.remaining_calls) return "本轮预留次数已用尽。";
   if (!audit.next_reservation) return "没有可用的下一批，需检查隔离风险或请求大小。";
   if (audit.next_reservation > audit.budget.available_tokens) return "本轮或累计余额不足以预留下一次请求。";
@@ -92,7 +94,8 @@ export function useStudyDraft() {
   const running = busy === "run" || busy === "resume";
   const selected = !!(project && cleanPath(paths.work) && cleanPath(paths.overlap));
   const reason = stale ? "状态未确认，请重新查看状态。" : audit ? draftBlockReason(audit) : "请先初始化或打开草稿。";
-  const ready = !!audit && !stale && audit.stage === "ready" && !audit.blocked && !audit.recheck_required && !audit.trial_required;
+  const ready = !!audit && !stale && audit.stage === "ready" && !audit.supplement
+    && !audit.blocked && !audit.recheck_required && !audit.trial_required;
   const maxLimit = audit && !audit.trial_required ? Math.min(48, audit.budget.remaining_calls) : 1;
 
   function changePath(key: keyof Paths, value: string) {
@@ -241,6 +244,8 @@ export function useStudyDraft() {
       setPublication(result);
       setNotice(action === "export" ? "新目录已导出，暂存校验通过。" : "导出复验通过。");
     } catch (cause) {
+      setPublication(null);
+      setStale(true);
       setError(localError(cause));
     } finally {
       finish();

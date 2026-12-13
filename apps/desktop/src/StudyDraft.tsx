@@ -57,14 +57,21 @@ function PathField({ draft, name, label, hint }: Props & { name: keyof StudyDraf
 function Review({ draft }: Props) {
   const { audit, progress, busy, running, stale, reason, limit, maxLimit } = draft;
   if (!audit || !progress) return null;
+  const supplement = progress.supplement === true;
+  const support = progress.support_review;
+  const checking = support && support.completed < support.total;
   const button = audit.resume_required ? "恢复核对" : audit.trial_required ? "开始核对" : "继续核对";
   return <section className="draft-box" aria-labelledby="draft-review-title">
     <div className="draft-row">
-      <h2 id="draft-review-title">{stages[progress.stage]} · 已核对 {progress.reviewed_batches} / {progress.forecast.review_batches} 批</h2>
+      <h2 id="draft-review-title">{checking ? "解释与原文复核" : stages[supplement ? "review" : progress.stage]} · {supplement && "技术性证据补核 · "}已核对 {progress.reviewed_batches} / {progress.forecast.review_batches} 批</h2>
       <span>{stale ? "上次快照" : audit.paused && !running ? "已暂停" : running ? "执行中" : "正式来源已核验"} · 检查点 {progress.revision}</span>
     </div>
-    <progress aria-label="已核对批次" value={progress.reviewed_batches} max={progress.forecast.review_batches} />
+    {checking ? <>
+      <progress aria-label="解释与原文复核批次" value={support.completed} max={support.total} />
+      <p>已复核 {support.completed} / {support.total} 批解释。缺少支持的解释会移入风险清单，复核完成后需点击继续才能归并主题。</p>
+    </> : <progress aria-label="已核对批次" value={progress.reviewed_batches} max={progress.forecast.review_batches} />}
     <p>主张 {progress.claims} · 风险隔离 {progress.isolated} · 规范概念 {progress.concepts} · 主题 {progress.topics}</p>
+    {supplement && <p className="draft-warning">部分正式记录中的证据需要再次核对。不会自动外发，点击“{button}”才会补核，仍共用本轮 48 次预留窗口。</p>}
     <div className="draft-row">
       <strong>DeepSeek-Flash · 云端 · 关闭思考</strong>
       <span>{running ? "额度为执行前快照" : `暂停版本 ${audit.pause_revision}`}</span>
@@ -91,7 +98,7 @@ function Review({ draft }: Props) {
 }
 
 export default function StudyDraft({ draft }: Props) {
-  const { busy, notice, error, selected, publication, paths, ready } = draft;
+  const { busy, notice, error, selected, publication, paths, ready, stale } = draft;
   const canPublish = ready && !busy && !!paths.output.trim();
   return <div className="study-draft">
     <header className="draft-row"><h1>主题草稿</h1><strong>待人工复核</strong></header>
@@ -119,7 +126,8 @@ export default function StudyDraft({ draft }: Props) {
         <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.publish("export")}>导出主题草稿</button>
         <button className="button button-secondary" disabled={!canPublish} onClick={() => void draft.publish("verify")}>复验导出</button>
       </div>
-      <p>{!ready && "完成正式核对、协调与编排后才能导出。"}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
+      <p>{stale ? "状态未确认，旧校验结果已失效。请先点击“查看状态”重新核实。"
+        : !ready && "完成正式核对、协调与编排后才能导出。"}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
       {publication && <output>校验通过 · {publication.output} · 文件 {publication.check.files} · 链接 {publication.check.links} · 证据 {publication.check.evidence} · 待人工复核</output>}
     </section>
   </div>;
