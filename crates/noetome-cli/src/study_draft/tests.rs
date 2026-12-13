@@ -1,6 +1,8 @@
 use super::*;
 use import::{Candidate, Evidence};
 
+mod publication;
+
 struct Fixture {
     root: PathBuf,
     work: PathBuf,

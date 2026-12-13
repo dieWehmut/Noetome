@@ -65,6 +65,43 @@ pub(super) fn immutable(path: &Path, expected: &str) -> Result<Connection> {
     Ok(db)
 }
 
+pub(super) fn absent(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Hold both directory identities across the build. Reopening the path alone
+// cannot distinguish the original directory from a namesake replacement.
+fn directory_handle(path: &Path) -> Result<same_file::Handle> {
+    check(directory(path)? == path, "目录路径已改变")?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // BACKUP_SEMANTICS | OPEN_REPARSE_POINT. Keep sharing deletes so
+        // MoveFile can rename the directory while its handle is open.
+        options.custom_flags(0x02000000 | 0x00200000);
+    }
+    let opened = options.open(path)?;
+    let metadata = opened.metadata()?;
+    check(
+        metadata.is_dir() && !is_link(&metadata),
+        "目录句柄必须指向普通目录",
+    )?;
+    Ok(same_file::Handle::from_file(opened)?)
+}
+
 pub(super) fn publish<T>(
     path: &Path,
     protected: &[PathBuf],
@@ -72,37 +109,49 @@ pub(super) fn publish<T>(
 ) -> Result<T> {
     let absolute = std::path::absolute(path)?;
     let parent = directory(absolute.parent().ok_or("缺少输出父目录")?)?;
+    let parent_id = directory_handle(&parent)?;
     let target = parent.join(absolute.file_name().ok_or("缺少输出目录名")?);
+    let check_markers = || -> Result<()> {
+        for ancestor in parent.ancestors() {
+            for name in [
+                ".noetome-compile",
+                ".noetome-corpus",
+                ".obsidian",
+                "draft.sqlite",
+            ] {
+                check(
+                    absent(&ancestor.join(name))?,
+                    "禁止在项目、工作目录或 Vault 内创建",
+                )?;
+            }
+        }
+        Ok(())
+    };
     check(
-        !target.try_exists()? && !protected.iter().any(|root| target.starts_with(root)),
+        absent(&target)? && !protected.iter().any(|root| target.starts_with(root)),
         "目标已存在或位于受保护目录内",
     )?;
-    for ancestor in parent.ancestors() {
-        for name in [
-            ".noetome-compile",
-            ".noetome-corpus",
-            ".obsidian",
-            "draft.sqlite",
-        ] {
-            check(
-                !ancestor.join(name).try_exists()?,
-                "禁止在项目、工作目录或 Vault 内创建",
-            )?;
-        }
-    }
+    check_markers()?;
     let stage = parent.join(format!(".draft-{}", uuid::Uuid::new_v4()));
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(&stage)?;
     }
-    builder.create(&stage)?;
-    let result = build(&stage).and_then(|value| {
+    #[cfg(not(unix))]
+    fs::create_dir(&stage)?;
+    let stage_id = directory_handle(&stage)?;
+    let check_directories = || {
         check(
-            directory(&stage)? == stage && !target.try_exists()?,
+            directory_handle(&parent)? == parent_id && directory_handle(&stage)? == stage_id,
             "暂存或输出目录已改变",
-        )?;
+        )
+    };
+    check_directories()?;
+    let result = build(&stage).and_then(|value| {
+        check(absent(&target)?, "目标已存在")?;
+        check_markers()?;
+        check_directories()?;
         #[cfg(unix)]
         rustix::fs::renameat_with(
             rustix::fs::CWD,
@@ -119,8 +168,9 @@ pub(super) fn publish<T>(
         .map_err(|_| "发布失败")?;
         Ok(value)
     });
-    if result.is_err() && directory(&stage).is_ok_and(|actual| actual == stage) {
-        let _ = fs::remove_dir_all(stage);
+    // A failed build can leave partial files or user edits. Never recurse.
+    if result.is_err() && check_directories().is_ok() {
+        let _ = fs::remove_dir(&stage);
     }
     result
 }
