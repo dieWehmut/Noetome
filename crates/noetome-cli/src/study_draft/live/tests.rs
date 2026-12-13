@@ -2,6 +2,8 @@ use super::*;
 use crate::production_budget::{BudgetAttemptState, BudgetAuthority};
 use import::{Candidate, Evidence};
 
+mod quality;
+
 const SYNTHETIC: &str = "synthetic-only-placeholder";
 
 struct Fixture {
@@ -13,6 +15,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::custom(|_| {})
+    }
+
+    fn custom(adjust: impl FnOnce(&mut Snapshot)) -> Self {
         let root = std::env::temp_dir().join(format!("draft-live-fake-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let work = root.join("work");
@@ -47,6 +53,7 @@ impl Fixture {
                 }],
             });
         }
+        adjust(&mut input);
         store::create(&work, &[], input.clone()).unwrap();
         let work = work_root(&work).unwrap();
         let initial = store::authorized(&work, input).unwrap();

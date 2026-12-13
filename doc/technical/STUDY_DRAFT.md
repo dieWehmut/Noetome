@@ -46,6 +46,14 @@ $worker = @{ Binary=$exe; CredentialFile=$dpapi; Work=$work; MainProject=$main; 
 - 唯一出口 `https://ai-ext.diesw.tech/v1/chat/completions`，模型 `DeepSeek-Flash`，`reasoning_effort=none`、`enable_thinking=false`、`thinking.type=disabled`。复用受控单次传输，60 秒，禁代理、重定向、隐式重试。DPAPI 只注入子进程 `NOETOME_DIESW_API_KEY`。请求和回包过凭据回显检查；回显不保存响应、预留保持未知。工作目录 `live-<请求UUID>` 保存 `request-body.json`、`receipt.json`、可保存时的 `response.bin`。账本只绑定摘要、身份与用量。
 - 正式响应必须是单选择、`finish_reason=stop`、有效计量及严格 JSON，须照抄包含独立尝试后缀的完整 ticket。允许仅包裹整个内容的 JSON 代码围栏及首部 BOM；不补票据、不补候选。核对编号完整时，局部结构或逐字证据错误可整条降为 `weak` 隔离；整批无有效结构、重复键、错票或不完整编排均停止。原始响应不改写。`ready` 后沿用 `draft export` 和 `draft verify`，仍须人工验收。
 
+### 生产提示更新与旧首批补核
+
+新发请求只在生产通道替换提示，保持离线请求摘要、票据算法和发送字段不变。预留按最终请求字节重新计算。仅在重放作业第一次尝试时允许重建旧版核对提示。完整请求（含 SHA-256 与预留量）、请求原件、回执、用量和投影事件均须通过原有校验。新增语义风险不改变历史信封、回执的 `isolated_invalid` 或事件链头。当前 `isolated` 按新规则重算。
+
+旧版首发已接受且 `ok` 主张含核对说明时，`live status` 在原 22 批之外显示一次待补核的首批。`status` 和 `recheck` 均不发送。用户手动继续后，先用新提示核对原首批全部候选，计入同一作业、调用次数和累计额度。补核成功后追加 `revisit` 事件，整体替换首批主张、拆分槽位和风险，再进入原第二批。缺检查点时仍由 `recheck` 从正式回执补写该事件。补核预留后即耗用这次机会，失败或未结算时保留原计量和隔离，停止并等待用户确认恢复。恢复后按原后续批次继续。新作业、仍含核对说明的补核结果均不会触发再次补核。
+
+核对先从原主张选短词，优先连续 2 至 6 字。详解须逐字包含对象和宾语，至少 20 个汉字，建议 35 至 65 个汉字，直接解释知识并保留语境、条件、例外及否定。只允许完整支持的主张用 `ok`。规则隔离核对说明、缺少逐字支持的短引、仅在其他证据关系中出现的原文宾语及无据英文。英文按连续 ASCII 字母区分大小写比对原主张或所引 `supports`，原主张中已有的多字母大写缩写还须在所引 `supports` 和详解中独立出现。命中部分词语无法证明整条语义成立，仍需人工复核。
+
 ## Windows 安装版桌面操作
 
 1. 进入「任务中心 → 主题草稿」。旁边的「整理资料与章节」保留原流程。无需在「项目」中打开原库。粘贴主项目目录（34–56 页）、同章重叠项目目录（34–38 页）和私有草稿工作目录的本机盘符绝对路径。两个项目均选含 `.noetome-compile` 和 `.noetome-corpus` 的根目录。
@@ -63,7 +71,7 @@ $worker = @{ Binary=$exe; CredentialFile=$dpapi; Work=$work; MainProject=$main; 
 `Request` 提供 `job,digest,stage,ticket,body,reserve,timeout_seconds`。`body` 是不含模型名的聊天请求，包含系统契约和用户 JSON `{"ticket":…, "rows":…}`。后续受控调用方应先核实真实来源、模型、额度和请求身份，再绑定最终请求字节；单次最多 8192 输出、60 秒。收到完整成功响应后，向 `request.envelope(content)` 传入未经重编码的 `message.content`，再 `apply(work, &bytes)`。本层不联网、不结算、不证明传输或模型身份，始终显示 `offline_unverified` 和人工待审。`reserve` 为当前紧凑请求 UTF-8 字节数 + 1024 + 输出上限；`forecast` 只计单轮无重试，协调与编排各预留一次（请求体上限 54000、34000 字节）。实际接入按最终字节另算，重试或更正重排另计，超限停止；本层不授予任何调用额度。
 
 - `review`：每批最多 21 条、连续三页窗口，候选数组累计最多 11500 字节。`rows` 每项 `[编号,物理页,概念,原主张,全部限定,量值,[[证据关系,逐字原文]]]`。回 `items:[[编号,[[裁决,对象,关系,宾语,中文详解,[证据序号],原文短引,疑点]]]]`，编号恰一次，每项 1 至 3 条主张，证据从 1 开始。`ok` 要求引自 `supports`；`number/formula/conflict/visual/weak/unrelated` 必须写疑点。缺证、限定风险或任一子主张不安全会隔离整个候选；结构检查不代替独立语义判断。
-- `coordinate`：只列未隔离主张。回 `groups:[[主ID,[[成员ID,类型,中文依据]]]]`；未列者独立。类型 `duplicate/complement/condition/history/conflict/insufficient`。重复只保留一个解释和全部来源；后两类整组隔离。`identities` 给出当前关系、原名、原子与稳定 ID。`correct` 以 `digest=head,ticket=manual` 提交完整替换组，移出即拆分；`undo` 撤销最近一次更正。两者均使旧编排失效。
+- `coordinate` 只列未隔离主张。回 `groups:[[主ID,[[成员ID,类型,中文依据]]]]`，未列者独立。根和成员 ID 全局互斥。类型 `duplicate/complement/condition/history/conflict/insufficient`。仅原主张、对象、关系、宾语和全部限定完全相同才允许 `duplicate`，保留一个解释和全部来源。后两类整组隔离。`identities` 给出当前关系、原名、原子与稳定 ID。`correct` 以 `digest=head,ticket=manual` 提交完整替换组，移出即拆分。`undo` 撤销最近一次更正。两者均使旧编排失效。
 - `plan`：回 `topics:[[代表ID,[有序规范ID],[前置代表ID]]]`，只引用已核对知识，规范 ID 恰好覆盖一次，前提必须在先。输出只接受 ID，不接受改写正文。
 
 导出目标必须全新，父目录已存在。暂存目录实读校验成功才发布。`verify` 以当前投影复算文件并检查块、链接、来源和唯一详解，拒绝新增、缺失或修改的文件，应在 Obsidian 创建配置前执行。正文至少覆盖已存候选的 10%，不同详解数至少为候选数的 5%，这是防空壳工程下限，不是学科质量门槛。风险、失败、未入库分母及原文随隔离 Vault 导出，按私有资料保管。

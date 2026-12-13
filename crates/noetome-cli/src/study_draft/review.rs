@@ -67,6 +67,29 @@ pub(super) struct Batch {
     pub rows: Vec<Value>,
 }
 
+pub(super) const REVISIT: &str = "revisit";
+
+impl State {
+    pub(super) fn apply_action(&self) -> &'static str {
+        if self.reviewed == 1 && self.batches.get(1).is_some_and(|batch| batch.start == 0) {
+            REVISIT
+        } else {
+            "apply"
+        }
+    }
+
+    pub(super) fn queue_revisit(&mut self) -> bool {
+        if self.revision != 1 || self.reviewed != 1 || !self.claims.values().any(Claim::commentary)
+        {
+            return false;
+        }
+        if self.apply_action() != REVISIT {
+            self.batches.insert(1, self.batches[0].clone());
+        }
+        true
+    }
+}
+
 pub(super) fn batches(input: &Snapshot) -> Result<Vec<Batch>> {
     let mut result = Vec::new();
     let mut rows = Vec::new();
@@ -173,7 +196,49 @@ fn common_pair(original: &str, detail: &str) -> bool {
     })
 }
 
+fn english(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|letter: char| !letter.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+}
+
 impl Claim {
+    fn wording(&self) -> [&str; 4] {
+        [&self.subject, &self.relation, &self.object, &self.detail]
+    }
+
+    fn commentary(&self) -> bool {
+        self.verdict == Verdict::Ok
+            && self.wording().iter().any(|field| {
+                let text = field.split_whitespace().collect::<String>();
+                [
+                    "对象为",
+                    "对象是",
+                    "对象：",
+                    "对象:",
+                    "主语",
+                    "宾语",
+                    "原主张",
+                    "该主张",
+                    "本主张",
+                    "原文",
+                    "短引",
+                    "证据序号",
+                    "证据支持",
+                    "证据不足",
+                    "与证据一致",
+                    "核对结果",
+                    "核对无误",
+                    "核对通过",
+                    "审核",
+                    "审查结论",
+                    "无疑点",
+                ]
+                .iter()
+                .any(|marker| text.contains(marker))
+            })
+    }
+
     fn assess(&self, item: &Candidate) -> Result<Option<String>> {
         check(
             self.subject.len() <= 128
@@ -221,24 +286,41 @@ impl Claim {
                 && !self.detail.trim().is_empty(),
             "通过项缺少主张或逐字支持证据",
         )?;
+        if self.commentary() {
+            return Ok(Some("详解含核对说明".into()));
+        }
+        let mut supports = self
+            .refs
+            .iter()
+            .map(|index| &item.evidence[index - 1])
+            .filter(|proof| proof.relation == "supports");
+        let terms: BTreeSet<_> = supports
+            .clone()
+            .flat_map(|proof| english(&proof.quote))
+            .collect();
+        if self.wording().into_iter().flat_map(english).any(|word| {
+            !terms.contains(word) && !english(&item.text).any(|original| original == word)
+        }) {
+            return Ok(Some("新增无据英文或缩写".into()));
+        }
         let related = self.subject.trim().chars().count() >= 2
             && (item.name.contains(&self.subject) || item.text.contains(&self.subject))
             && self.object.trim().chars().count() >= 2
             && (item.text.contains(&self.object)
-                || self
-                    .refs
-                    .iter()
-                    .any(|index| item.evidence[index - 1].quote.contains(&self.object)))
+                || supports.any(|proof| proof.quote.contains(&self.object)))
+            && self
+                .excerpt
+                .chars()
+                .filter(|letter| letter.is_alphanumeric())
+                .count()
+                >= 4
             && self.detail.contains(&self.subject)
             && common_pair(&item.text, &self.detail);
-        let dropped = item
-            .text
-            .split(|letter: char| !letter.is_ascii_alphabetic())
-            .any(|word| {
-                word.len() >= 2
-                    && word.bytes().all(|byte| byte.is_ascii_uppercase())
-                    && !self.detail.contains(word)
-            });
+        let dropped = english(&item.text).any(|word| {
+            word.len() >= 2
+                && word.bytes().all(|byte| byte.is_ascii_uppercase())
+                && (!terms.contains(word) || !english(&self.detail).any(|term| term == word))
+        });
         if !related
             || dropped
             || !self.detail.contains(&self.object)
@@ -284,6 +366,13 @@ impl Claim {
             "不含",
             "不能",
             "不适用",
+            "不是",
+            "没有",
+            "不会",
+            "无法",
+            "而非",
+            "如果",
+            "除了",
             "必须",
             "有时",
             "但",

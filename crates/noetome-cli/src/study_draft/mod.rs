@@ -201,7 +201,12 @@ impl State {
                 .push(self.coordination.take().ok_or("尚未完成协调")?);
             self.coordinate(serde_json::from_str(raw)?, "manual")?;
         } else {
-            check(action == "apply", "未知操作")?;
+            if action == review::REVISIT {
+                check(self.queue_revisit(), "无可替换的首批核对")?;
+                self.claims.clear();
+                self.risks.clear();
+            }
+            check(action == self.apply_action(), "未知操作")?;
             let request = self.next()?.ok_or("没有待处理请求")?;
             check(request.digest == envelope.digest, "批次摘要不符")?;
             match request.stage {

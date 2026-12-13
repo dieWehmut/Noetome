@@ -120,9 +120,15 @@ impl State {
                     "归并成员重复、越界或缺依据",
                 )?;
                 if *kind == Kind::Duplicate {
+                    let primary = &self.claims[root];
+                    let member = &self.claims[key];
                     check(
-                        self.item(*root).conditions == self.item(*key).conditions,
-                        "条件不同不能判为重复",
+                        self.item(*root).conditions == self.item(*key).conditions
+                            && self.item(*root).text == self.item(*key).text
+                            && primary.subject == member.subject
+                            && primary.relation == member.relation
+                            && primary.object == member.object,
+                        "原主张、关系或条件不同不能判为重复",
                     )?;
                 }
                 hold |= matches!(kind, Kind::Conflict | Kind::Insufficient);

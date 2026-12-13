@@ -120,8 +120,8 @@ pub fn status(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
 fn recover(work: &Path, initial: &State, budget: &mut DraftBudget) -> Result<Value> {
     let _lock = lock(work)?;
     let audit = audit::load(work, initial, budget)?;
-    if let Some((head, bytes)) = audit.missing {
-        store::append_at(work, "apply", &bytes, Some(&head))?;
+    if let Some((head, action, bytes)) = audit.missing {
+        store::append_at(work, action, &bytes, Some(&head))?;
         return audit::load(work, initial, budget)?.report(work);
     }
     audit.report(work)
@@ -208,7 +208,7 @@ fn drive(
                 format!("本次未通过：{}。已停止，详见 live status。", decision.code).into(),
             );
         };
-        store::append_at(work, "apply", &bytes, Some(&state.head))?;
+        store::append_at(work, state.apply_action(), &bytes, Some(&state.head))?;
         audit = audit::load(work, initial, budget)?;
         check(
             !audit.retry && audit.missing.is_none(),

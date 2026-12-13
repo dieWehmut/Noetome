@@ -9,7 +9,7 @@ pub(super) struct Audit {
     pub attempts: Vec<Value>,
     pub trial_required: bool,
     pub retry: bool,
-    pub missing: Option<(String, Vec<u8>)>,
+    pub missing: Option<(String, &'static str, Vec<u8>)>,
 }
 
 impl Audit {
@@ -226,19 +226,30 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
     let mut retry = false;
     let mut missing = None;
     for (index, attempt) in history.iter().enumerate() {
-        let prepared = wire::prepare(
+        let mut prepared = wire::prepare(
             work,
             &state,
             index as u32 + 1,
             &attempt.request.key.request_id,
         )?;
+        let legacy =
+            index == 0 && prepared.request.request_sha256 != attempt.request.request_sha256;
+        if legacy {
+            prepared = wire::legacy_trial(work, &state, &attempt.request.key.request_id)?;
+        }
         let (report, envelope) = replay_one(work, &state, &prepared, attempt)?;
         retry = envelope.is_none();
         if let Some(bytes) = envelope {
+            let action = state.apply_action();
             if index + 1 == history.len() && current.head == state.head {
-                missing = Some((state.head.clone(), bytes.clone()));
+                missing = Some((state.head.clone(), action, bytes.clone()));
             }
-            state.process("apply", &bytes)?;
+            state.process(action, &bytes)?;
+            if legacy {
+                state.queue_revisit();
+            }
+        } else if state.apply_action() == review::REVISIT {
+            state.batches.remove(state.reviewed);
         }
         attempts.push(report);
     }
