@@ -48,6 +48,7 @@ export interface DraftAudit extends Progress {
   trial_required: boolean;
   recheck_required: boolean;
   local_outline_invalid?: boolean;
+  unsealed_response?: boolean;
   local_outline?: {
     digest: string;
     topics: number;
@@ -79,6 +80,7 @@ function cleanPath(text: string) {
 
 export function draftBlockReason(audit: DraftAudit) {
   if (audit.mode !== "live_audit") return "尚未通过正式来源和回执核验。";
+  if (audit.unsealed_response) return "响应或回执尚未结算，预留仍占额度。已停止发送和导出，请保留工作目录并核查原始记录。";
   if (audit.recheck_required) return "正式回执已结算，需复核检查点才能继续。补写不会重复扣费。";
   if (audit.budget.request_overrun) return "本轮用量超限，已停止所有作业的新请求。";
   if (audit.stage === "ready" && !audit.supplement) return "已完成核对、协调与编排，可导出待审草稿。";
@@ -108,10 +110,11 @@ export function useStudyDraft() {
   const selected = !!(project && cleanPath(paths.work) && cleanPath(paths.overlap));
   const reason = stale ? "状态未确认，请重新查看状态。" : audit ? draftBlockReason(audit) : "请先初始化或打开草稿。";
   const ready = !!audit && !stale && audit.stage === "ready" && !audit.supplement
-    && !audit.blocked && !audit.recheck_required && !audit.trial_required;
+    && !audit.blocked && !audit.recheck_required && !audit.trial_required && audit.unsealed_response !== true;
   const outline = audit?.local_outline;
   const localReady = !!audit && !stale && audit.mode === "live_audit" && audit.blocked
     && audit.budget.request_overrun && !audit.trial_required && !audit.recheck_required
+    && audit.unsealed_response !== true
     && audit.stage === "coordinate" && !!audit.support_review && audit.support_review.total > 0
     && audit.support_review.completed === audit.support_review.total && !!outline && !audit.local_outline_invalid
     && /^[0-9a-f]{64}$/.test(outline.digest) && outline.topics > 0 && outline.concepts > 0;
@@ -176,7 +179,8 @@ export function useStudyDraft() {
       } else if (audit) {
         accept(await request<DraftAudit>(project, audit.session, { study_draft: action }), audit.job);
       }
-      setNotice(action === "recheck" ? "检查点复核完成，未发送请求。" : "双项目来源和正式记录已核验，未发送请求。");
+      setNotice(observed.current?.unsealed_response ? "仅查看状态，未补写检查点或发送请求。"
+        : action === "recheck" ? "检查点复核完成，未发送请求。" : "双项目来源和正式记录已核验，未发送请求。");
     } catch (cause) {
       setStale(!opening);
       setError(localError(cause));
@@ -243,7 +247,8 @@ export function useStudyDraft() {
     try {
       const final = await request<DraftAudit>(project, audit.session, { study_draft: "status" });
       accept(final, audit.job);
-      setNotice(final.paused ? "已暂停，已确认的进度保留。" : "本次执行已停止，已重新核验来源、回执和额度。");
+      setNotice(final.unsealed_response ? "本次执行已停止，结算未完成。"
+        : final.paused ? "已暂停，已确认的进度保留。" : "本次执行已停止，已重新核验来源、回执和额度。");
     } catch (cause) {
       setStale(true);
       setNotice("");

@@ -150,6 +150,9 @@ pub fn local_vault(
 fn recover(work: &Path, initial: &State, budget: &mut DraftBudget) -> Result<Value> {
     let _lock = lock(work)?;
     let audit = audit::load(work, initial, budget)?;
+    if audit.unsealed_response {
+        return audit.report(work);
+    }
     if let Some((head, action, bytes)) = audit.missing {
         store::append_at(work, action, &bytes, Some(&head))?;
         return audit::load(work, initial, budget)?.report(work);
@@ -183,6 +186,10 @@ fn drive(
     )?;
     let _lock = lock(work)?;
     let mut audit = audit::load(work, initial, budget)?;
+    check(
+        !audit.unsealed_response,
+        "发现未结算的响应或回执，预留仍占额度。已停止发送，请核查原始记录",
+    )?;
     check(audit.missing.is_none(), "正式响应待恢复，请先 recheck")?;
     check(!audit.window.request_overrun, "本轮已有请求用量超限，停止")?;
     check(!audit.trial_required || limit == 1, "首次只允许一次试发")?;
@@ -245,7 +252,7 @@ fn drive(
         store::append_at(work, state.apply_action(), &bytes, Some(&state.head))?;
         audit = audit::load(work, initial, budget)?;
         check(
-            !audit.retry && audit.missing.is_none(),
+            !audit.retry && !audit.unsealed_response && audit.missing.is_none(),
             "检查点未确认，已停止",
         )?;
         // Keep supplemental review, support, coordination and planning separate.

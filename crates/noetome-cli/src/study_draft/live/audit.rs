@@ -1,6 +1,6 @@
 use super::*;
 use crate::extraction_api::credential_echo;
-use crate::production_budget::{BudgetAttempt, BudgetSettlement, DraftWindow};
+use crate::production_budget::{BudgetAttempt, BudgetAttemptState, BudgetSettlement, DraftWindow};
 use wire::{Decision, Prepared, Transfer};
 
 pub(super) struct Audit {
@@ -9,6 +9,7 @@ pub(super) struct Audit {
     pub attempts: Vec<Value>,
     pub trial_required: bool,
     pub retry: bool,
+    pub unsealed_response: bool,
     pub missing: Option<(String, &'static str, Vec<u8>)>,
 }
 
@@ -18,6 +19,7 @@ impl Audit {
             self.window.request_overrun
                 && !self.trial_required
                 && self.missing.is_none()
+                && !self.unsealed_response
                 && self.window.pending_calls == 0,
             "本地编排要求已停机且已完整结算的检查点",
         )?;
@@ -45,11 +47,13 @@ impl Audit {
         report["budget"] = json!(self.window);
         report["attempts"] = json!(self.attempts);
         report["trial_required"] = json!(self.trial_required);
+        report["unsealed_response"] = json!(self.unsealed_response);
         report["next_reservation"] = json!(next.as_ref().ok().copied().flatten());
         report["blocked"] = json!(
             self.window.request_overrun
                 || next.is_err()
                 || self.missing.is_some()
+                || self.unsealed_response
                 || next.is_ok_and(|reservation| {
                     reservation.is_some_and(|tokens| self.window.available_tokens < tokens)
                 })
@@ -242,6 +246,7 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
     let mut attempts = Vec::new();
     let mut numbered_review = false;
     let mut retry = false;
+    let mut unsealed_response = false;
     let mut missing = None;
     for (index, attempt) in history.iter().enumerate() {
         // Pre-packet runs signed a chapter-wide index. Switch at a phase
@@ -312,6 +317,18 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
             prepared = wire::legacy_trial(work, &state, &attempt.request.key.request_id)?;
         }
         let (report, envelope) = replay_one(work, &state, &prepared, attempt)?;
+        // A crash between writing a response and settling could hide an overrun.
+        // Even a partial file is a stop signal, never an authority to settle.
+        if attempt.state == BudgetAttemptState::Sent && attempt.settlement.is_none() {
+            let root = directory(work, &prepared)?;
+            for name in ["response.bin", "receipt.json"] {
+                match std::fs::symlink_metadata(root.join(name)) {
+                    Ok(_) => unsealed_response = true,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
         retry = envelope.is_none();
         if let Some(bytes) = envelope {
             let action = state.apply_action();
@@ -354,6 +371,7 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
         attempts,
         trial_required: history.iter().all(|attempt| attempt.settlement.is_none()),
         retry,
+        unsealed_response,
         missing,
     })
 }

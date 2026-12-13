@@ -230,6 +230,7 @@ fn installed(held: &mut Vec<File>) -> Result<PathBuf, String> {
 fn check_send(report: &Value, limit: u32, revision: Option<&str>) -> Result<(), String> {
     if report["mode"] != "live_audit"
         || report["blocked"] != false
+        || report["unsealed_response"] != false
         || report["recheck_required"] != false
         || report["stage"] == "ready"
         || report["next_reservation"].as_u64().is_none()
@@ -443,6 +444,7 @@ impl Session {
             }
         };
         if !allowed
+            || report["unsealed_response"] != false
             || report["recheck_required"] != false
             || report["trial_required"] != false
             || self.progress()?["head"] != report["head"]
@@ -586,7 +588,7 @@ mod tests {
 
     fn report() -> Value {
         json!({"job":"offline-example", "mode":"live_audit", "stage":"review", "blocked":false,
-            "resume_required":false, "trial_required":true, "recheck_required":false,
+            "resume_required":false, "trial_required":true, "recheck_required":false, "unsealed_response":false,
             "pause_revision":0, "next_reservation":20000, "budget":{"remaining_calls":12},
             "attempts":[{"result":"unsealed", "request":{"internal":true}, "ticket":"hidden"}]})
     }
@@ -641,7 +643,7 @@ mod tests {
             .remove("remaining_calls");
         assert!(check_send(&view, 1, Some("1")).is_err());
         view["budget"]["remaining_calls"] = Value::Null;
-        for field in ["blocked", "recheck_required"] {
+        for field in ["blocked", "recheck_required", "unsealed_response"] {
             let mut blocked = view.clone();
             blocked[field] = json!(true);
             assert!(check_send(&blocked, 1, Some("1")).is_err());

@@ -5,9 +5,11 @@ use import::{Candidate, Evidence};
 mod local_outline;
 mod parallel_flow;
 mod quality;
+mod receipt_gap;
 mod recovery_flow;
 mod section_flow;
 mod support_flow;
+mod unsealed;
 
 const SYNTHETIC: &str = "synthetic-only-placeholder";
 

@@ -165,6 +165,28 @@ class StudyDraftTests(unittest.TestCase):
             assert.deepEqual(calls.at(-1),{project:main,runId:'session-5',action:{study_draft:'verify',output}});
             assert.match(markup(),/校验通过/);
             assert.match(markup(),/待人工复核/);
+            snapshot = {...snapshot, unsealed_response:true, resume_required:true, recheck_required:true,
+                blocked:true, budget:{...snapshot.budget, request_overrun:true}};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.ready, false);
+            assert.equal(hook.localReady, false);
+            assert.match(hook.reason, /尚未结算，预留仍占额度/);
+            assert.match(markup(), /已停止发送和导出/);
+            assert.match(markup(), /未补写检查点或发送请求/);
+            snapshot = {...snapshot, recheck_required:false, blocked:false,
+                budget:{...snapshot.budget, request_overrun:false}};
+            await change(() => hook.inspect('recheck'));
+            assert.equal(hook.ready, false);
+            assert.match(markup(), /未补写检查点或发送请求/);
+            const unsealedCalls = calls.length;
+            await change(() => hook.start());
+            await change(() => hook.publish('export'));
+            await change(() => hook.publish('verify'));
+            assert.equal(calls.length, unsealedCalls);
+            snapshot = {...snapshot, unsealed_response:false, resume_required:false};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.ready, true);
+            assert.equal(calls.length, unsealedCalls + 1);
             await change(() => hook.changePath('main', main+'B'));
             assert.equal(hook.audit,null);
             assert.equal(hook.publication,null);
@@ -496,6 +518,20 @@ class StudyDraftTests(unittest.TestCase):
             await change(() => hook.publish('verify'));
             assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
                 action:{study_draft:'verify', output}});
+            snapshot = {...snapshot, unsealed_response:true, resume_required:true};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.ready, false);
+            assert.equal(hook.localReady, false);
+            assert.match(hook.reason, /尚未结算，预留仍占额度/);
+            const localUnsealedCalls = calls.length;
+            await change(() => hook.start());
+            await change(() => hook.publish('export'));
+            await change(() => hook.publish('verify'));
+            assert.equal(calls.length, localUnsealedCalls);
+            snapshot = {...snapshot, unsealed_response:false, resume_required:false};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, true);
+            assert.equal(calls.length, localUnsealedCalls + 1);
 
             snapshot = {...localAudit, stage:'ready', revision:24,
                 blocked:false, local_outline:null, sections:null, topics:6, reviewed_batches:22,
