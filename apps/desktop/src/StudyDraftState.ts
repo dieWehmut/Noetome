@@ -46,6 +46,15 @@ export interface DraftAudit extends Progress {
   resume_required: boolean;
   trial_required: boolean;
   recheck_required: boolean;
+  local_outline_invalid?: boolean;
+  local_outline?: {
+    digest: string;
+    topics: number;
+    concepts: number;
+    isolated: number;
+    confirmed_packets: number;
+    total_packets: number;
+  } | null;
 }
 
 interface Publication {
@@ -99,6 +108,12 @@ export function useStudyDraft() {
   const reason = stale ? "状态未确认，请重新查看状态。" : audit ? draftBlockReason(audit) : "请先初始化或打开草稿。";
   const ready = !!audit && !stale && audit.stage === "ready" && !audit.supplement
     && !audit.blocked && !audit.recheck_required && !audit.trial_required;
+  const outline = audit?.local_outline;
+  const localReady = !!audit && !stale && audit.mode === "live_audit" && audit.blocked
+    && audit.budget.request_overrun && !audit.trial_required && !audit.recheck_required
+    && audit.stage === "coordinate" && !!audit.support_review && audit.support_review.total > 0
+    && audit.support_review.completed === audit.support_review.total && !!outline && !audit.local_outline_invalid
+    && /^[0-9a-f]{64}$/.test(outline.digest) && outline.topics > 0 && outline.concepts > 0;
   const maxLimit = audit && !audit.trial_required
     ? typeof audit.budget.remaining_calls === "number" ? Math.min(48, audit.budget.remaining_calls) : 48
     : 1;
@@ -242,7 +257,7 @@ export function useStudyDraft() {
 
   async function publish(action: "export" | "verify") {
     const output = cleanPath(paths.output);
-    if (!ready || !audit || !output || !begin(action)) return;
+    if ((!ready && !localReady) || !audit || !output || !begin(action)) return;
     try {
       const result = await request<Publication>(project, audit.session, { study_draft: action, output });
       if (result.job !== audit.job || result.check.revision !== audit.revision) throw new Error("导出检查点不符。");
@@ -258,7 +273,7 @@ export function useStudyDraft() {
   }
 
   return { paths, changePath, selected, busy, running, pause, pauseState, audit, progress: progress ?? audit,
-    reason, ready, stale, inspect, start, publish, publication, error, notice, limit, setLimit, maxLimit };
+    reason, ready, localReady, stale, inspect, start, publish, publication, error, notice, limit, setLimit, maxLimit };
 }
 
 export type StudyDraftState = ReturnType<typeof useStudyDraft>;

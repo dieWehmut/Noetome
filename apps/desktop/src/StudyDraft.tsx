@@ -106,8 +106,9 @@ function Review({ draft }: Props) {
 }
 
 export default function StudyDraft({ draft }: Props) {
-  const { busy, notice, error, selected, publication, paths, ready, stale } = draft;
-  const canPublish = ready && !busy && !!paths.output.trim();
+  const { audit, busy, notice, error, selected, publication, paths, ready, localReady, stale } = draft;
+  const canPublish = (ready || localReady) && !busy && !!paths.output.trim();
+  const outline = localReady ? audit?.local_outline : null;
   return <div className="study-draft">
     <header className="draft-row"><h1>主题草稿</h1><strong>待人工复核</strong></header>
     <section className="draft-box" aria-labelledby="draft-source-title">
@@ -127,15 +128,21 @@ export default function StudyDraft({ draft }: Props) {
     {(busy || notice) && <p role="status">{busy ? operations[busy] : notice}</p>}
     {error && <p role="alert" className="draft-warning">{error}</p>}
     <Review draft={draft} />
+    {!stale && audit?.local_outline_invalid && <p className="draft-warning">本地提纲无法通过核验。请确认版本、来源和编排内容，再查看状态。</p>}
+    {outline && <section className="draft-box" aria-labelledby="draft-local-outline-title">
+      <h2 id="draft-local-outline-title">云端已停机 · 本地编排草稿</h2>
+      <p className="draft-warning">本轮请求用量已超限。导出不会恢复云端发送或解除停机。草稿仍需人工复核。</p>
+      <p>云端已协调 {outline.confirmed_packets} / {outline.total_packets} 批。本地编排 {outline.topics} 个主题、{outline.concepts} 个概念，隔离 {outline.isolated} 条主张。</p>
+    </section>}
     <section className="draft-box" aria-labelledby="draft-export-title">
       <h2 id="draft-export-title">导出隔离 Vault</h2>
       <PathField draft={draft} name="output" label="导出目录" hint="新建时填不存在的完整路径，复验时填已导出的目录" />
       <div className="draft-actions">
-        <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.publish("export")}>导出主题草稿</button>
+        <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.publish("export")}>{localReady ? "导出本地编排草稿" : "导出主题草稿"}</button>
         <button className="button button-secondary" disabled={!canPublish} onClick={() => void draft.publish("verify")}>复验导出</button>
       </div>
       <p>{stale ? "状态未确认，旧校验结果已失效。请先点击“查看状态”重新核实。"
-        : !ready && "完成正式核对、协调与编排后才能导出。"}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
+        : !ready && !localReady && "完成正式核对、协调与编排后才能导出。"}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
       {publication && <output>校验通过 · {publication.output} · 文件 {publication.check.files} · 链接 {publication.check.links} · 证据 {publication.check.evidence} · 待人工复核</output>}
     </section>
   </div>;

@@ -428,15 +428,32 @@ impl Session {
         let lock = guard(&self.paths.work.join("live.lock"), false, true).map_err(|_| BUSY)?;
         lock.try_lock().map_err(|_| BUSY)?;
         let report = self.current()?;
-        if report["stage"] != "ready"
+        let edition = report["local_outline"]["digest"].as_str();
+        let allowed = match edition {
+            None => report["stage"] == "ready" && report["blocked"] == false,
+            Some(_) => {
+                report["stage"] == "coordinate"
+                    && report["blocked"] == true
+                    && report["budget"]["request_overrun"] == true
+            }
+        };
+        if !allowed
             || report["recheck_required"] != false
             || report["trial_required"] != false
-            || report["blocked"] != false
             || self.progress()?["head"] != report["head"]
         {
             return Err("需完成正式核对、协调、编排并确认全部检查点。".into());
         }
-        let checked = if verify {
+        let checked = if let Some(digest) = edition {
+            draft::live::local_vault(
+                &self.paths.work,
+                &self.paths.main,
+                &self.paths.overlap,
+                &target,
+                digest,
+                verify,
+            )
+        } else if verify {
             draft::verify(&self.paths.work, &target)
         } else {
             draft::export(&self.paths.work, &target)

@@ -352,3 +352,155 @@ class StudyDraftTests(unittest.TestCase):
             assert.match(hook.reason, /余额不足/);
             await change(() => root.unmount());
         """], check=True, cwd=ROOT, timeout=30)
+
+    def test_local_outline_export_guard_and_formal_ready(self):
+        node = shutil.which("node")
+        if not node or not (ROOT / "node_modules/react-dom").is_dir():
+            self.skipTest("Desktop Node dependencies are not installed")
+        if subprocess.check_output([node, "-p", "typeof require('node:module').registerHooks"]).strip() != b"function":
+            self.skipTest("Node with synchronous module hooks is not installed")
+        subprocess.run([node, "--experimental-strip-types", "--input-type=module", "-e", r"""
+            import assert from 'node:assert/strict';
+            import { readFileSync } from 'node:fs';
+            import { registerHooks } from 'node:module';
+            import { act, createElement } from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { renderToStaticMarkup } from 'react-dom/server';
+            import { transformWithOxc } from 'vite';
+
+            const component = './apps/desktop/src/StudyDraft.tsx';
+            const { code } = await transformWithOxc(readFileSync(component, 'utf8'), component, {jsx:{runtime:'automatic'}});
+            registerHooks({
+                resolve(name, context, next) {
+                    return next(name === './workbenchTypes' ? name + '.ts' : name, context);
+                },
+                load(url, context, next) {
+                    if (url.endsWith('/StudyDraft.tsx')) return {format:'module', source:code, shortCircuit:true};
+                    return next(url, context);
+                },
+            });
+            const { useStudyDraft } = await import('./apps/desktop/src/StudyDraftState.ts');
+            const { default: StudyDraft } = await import(component);
+            const main = String.raw`D:\离线 示例\本地编排主`;
+            const overlap = String.raw`D:\离线 示例\本地编排同章`;
+            const work = String.raw`D:\离线 示例\本地编排工作`;
+            const output = String.raw`D:\离线 示例\本地编排导出`;
+            const digest = '0123456789abcdef'.repeat(4);
+            const localAudit = {job:'local-job', session:'local-session', mode:'live_audit', stage:'coordinate',
+                supplement:false, sections:{completed:5,total:8}, support_review:{completed:3,total:3},
+                revision:7, reviewed_batches:22, forecast:{review_batches:22}, isolated:2, concepts:12,
+                claims:20, topics:6, attempts:[], runs:[], pause_revision:'7', trial_required:false,
+                resume_required:false, recheck_required:false, paused:false, blocked:true, next_reservation:null,
+                local_outline:{digest, topics:7, concepts:12, isolated:2, confirmed_packets:5, total_packets:8},
+                budget:{calls:50, remaining_calls:0, known_calls:50, unknown_calls:0, pending_calls:0,
+                    reserved_tokens:900000, known_tokens:900000, pending_tokens:0, unknown_tokens:0,
+                    remaining_tokens:0, available_tokens:0, cumulative_remaining_tokens:0,
+                    request_overrun:true}};
+            let snapshot = localAudit;
+            const calls = [];
+            let failStatus = false;
+            async function invoke(command, args) {
+                assert.equal(command, 'compile_control');
+                calls.push(args);
+                switch (args.action.study_draft) {
+                    case 'init': case 'open': case 'recheck': return snapshot;
+                    case 'status': if (failStatus) throw '状态核验失败'; return snapshot;
+                    case 'run': case 'resume': throw Error('本地编排草稿不得发送云端请求');
+                    case 'export': case 'verify':
+                        return {job:snapshot.job, output:args.action.output,
+                            check:{revision:snapshot.revision, files:8, links:13, evidence:60}};
+                    default: throw Error('Unexpected operation');
+                }
+            }
+            const actions = () => calls.map(call => call.action.study_draft);
+            globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            globalThis.window = {__TAURI_INTERNALS__:{invoke}, HTMLIFrameElement:class {},
+                setInterval() { return 1; }, clearInterval() {}};
+            const root = createRoot({nodeType:1, tagName:'DIV', addEventListener(){},
+                ownerDocument:{nodeType:9, defaultView:window, addEventListener(){}}});
+            let hook;
+            function AppProbe() { hook = useStudyDraft(); return null; }
+            const visit = () => act(async () => { root.render(createElement(AppProbe, {})); });
+            const markup = () => renderToStaticMarkup(createElement(StudyDraft, {draft:hook}));
+            const change = callback => act(async () => { await callback(); });
+            await visit();
+            await change(() => {
+                hook.changePath('main', main);
+                hook.changePath('overlap', overlap);
+                hook.changePath('work', work);
+                hook.changePath('output', output);
+            });
+            await change(() => hook.inspect('open'));
+            assert.equal(hook.ready, false);
+            assert.equal(hook.localReady, true);
+            assert.match(hook.reason, /超限/);
+            assert.match(markup(), /云端已停机 · 本地编排草稿/);
+            assert.match(markup(), /云端已协调 5 \/ 8 批/);
+            assert.match(markup(), /隔离 2 条主张/);
+            assert.match(markup(), /本地编排 7 个主题、12 个概念/);
+            assert.match(markup(), /本轮请求用量已超限/);
+            assert.match(markup(), /仍需人工复核/);
+            assert.match(markup(), /导出不会恢复云端发送或解除停机/);
+            assert.match(markup(), /导出本地编排草稿/);
+            assert.match(markup(), /复验导出/);
+            const beforeStart = actions().length;
+            await change(() => hook.start());
+            assert.equal(actions().length, beforeStart);
+            assert.equal(hook.busy, null);
+
+            failStatus = true;
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.stale, true);
+            assert.equal(hook.localReady, false);
+            assert.doesNotMatch(markup(), /云端已停机 · 本地编排草稿/);
+            assert.doesNotMatch(markup(), /导出本地编排草稿/);
+            const beforeStalePublish = actions().length;
+            await change(() => hook.publish('export'));
+            assert.equal(actions().length, beforeStalePublish);
+            failStatus = false;
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.stale, false);
+            assert.equal(hook.localReady, true);
+
+            snapshot = {...snapshot, local_outline:{...snapshot.local_outline, digest:digest.toUpperCase()}};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, false);
+            assert.doesNotMatch(markup(), /云端已停机 · 本地编排草稿/);
+            snapshot = {...snapshot, local_outline:{...snapshot.local_outline, digest, topics:0}};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, false);
+            snapshot = {...snapshot, local_outline:{...snapshot.local_outline, topics:7},
+                support_review:{completed:2,total:3}};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, false);
+            snapshot = {...snapshot, support_review:{completed:0,total:0}};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, false);
+
+            snapshot = {...localAudit, revision:8};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, true);
+            await change(() => hook.publish('export'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'export', output}});
+            assert.equal(hook.publication.check.revision, 8);
+            await change(() => hook.publish('verify'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'verify', output}});
+
+            snapshot = {...localAudit, stage:'ready', revision:24,
+                blocked:false, local_outline:null, sections:null, topics:6, reviewed_batches:22,
+                support_review:{completed:3,total:3},
+                budget:{...localAudit.budget, remaining_calls:48, remaining_tokens:500000,
+                    available_tokens:500000, cumulative_remaining_tokens:600000, request_overrun:false}};
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.ready, true);
+            assert.equal(hook.localReady, false);
+            assert.match(markup(), /导出主题草稿/);
+            assert.doesNotMatch(markup(), /云端已停机 · 本地编排草稿/);
+            assert.doesNotMatch(markup(), /导出本地编排草稿/);
+            await change(() => hook.publish('export'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'export', output}});
+            await change(() => root.unmount());
+        """], check=True, cwd=ROOT, timeout=30)
