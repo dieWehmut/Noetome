@@ -160,17 +160,56 @@ fn finish_block(note: &mut String, state: &State, key: usize) -> Result<()> {
     Ok(())
 }
 
-fn limits(item: &Candidate) -> String {
-    let mut limits = String::new();
-    if !item.conditions.is_empty() {
-        limits.push_str(" **限定** ");
-        limits.push_str(&plain(&item.conditions.join("；")));
+fn known_quantity(item: &Candidate) -> Option<(&str, &str)> {
+    let measure = item.measure.as_object()?;
+    if measure.len() != 4 || measure.get("value_status")?.as_str()? != "known" {
+        return None;
     }
+    let value = measure.get("value")?.as_str()?;
+    let unit = measure.get("unit")?.as_str()?;
+    let conditions = measure.get("conditions")?.as_array()?;
+    let visible = |s: &str| s.chars().map(display).any(|ch| !ch.is_whitespace());
+    let included = |term: &str| visible(term) && item.conditions.iter().any(|v| v == term);
+    if !visible(value) || !included(unit) {
+        return None;
+    }
+    for condition in conditions {
+        if !included(condition.as_str()?) {
+            return None;
+        }
+    }
+    Some((value, unit))
+}
+
+fn qualifiers(item: &Candidate) -> String {
+    let mut qualifiers = String::new();
+    if !item.conditions.is_empty() {
+        qualifiers.push_str(" **限定** ");
+        qualifiers.push_str(&plain(&item.conditions.join("；")));
+    }
+    qualifiers
+}
+
+fn limits(item: &Candidate) -> String {
+    let mut limits = qualifiers(item);
     if !item.measure.is_null() {
         limits.push_str(" **量值** ");
         limits.push_str(&plain(&item.measure.to_string()));
     }
     limits
+}
+
+fn risk_limits(item: &Candidate, by_page: bool) -> String {
+    if by_page && let Some((value, unit)) = known_quantity(item) {
+        let mut limits = qualifiers(item);
+        limits.push_str(" **待核量值** ");
+        limits.push_str(&plain(value));
+        limits.push(' ');
+        limits.push_str(&plain(unit));
+        limits
+    } else {
+        limits(item)
+    }
 }
 
 fn lessons(state: &State, plan: &Plan, notes: &mut Notes, home: &mut String) -> Result<Placements> {

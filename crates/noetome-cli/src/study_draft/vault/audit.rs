@@ -86,16 +86,33 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    fn limits(&mut self, item: &Candidate) -> Result<()> {
+    fn qualifiers(&mut self, item: &Candidate) -> Result<()> {
         for (index, condition) in item.conditions.iter().enumerate() {
             self.take(if index == 0 { " **限定** " } else { "；" })?;
             self.field(condition)?;
         }
+        Ok(())
+    }
+
+    fn limits(&mut self, item: &Candidate) -> Result<()> {
+        self.qualifiers(item)?;
         if !item.measure.is_null() {
             self.take(" **量值** ")?;
             self.field(&item.measure.to_string())?;
         }
         Ok(())
+    }
+
+    fn risk_limits(&mut self, item: &Candidate, by_page: bool) -> Result<()> {
+        if by_page && let Some((value, unit)) = known_quantity(item) {
+            self.qualifiers(item)?;
+            self.take(" **待核量值** ")?;
+            self.field(value)?;
+            self.take(" ")?;
+            self.field(unit)
+        } else {
+            self.limits(item)
+        }
     }
 
     fn citations(&mut self, state: &State, key: usize) -> Result<()> {

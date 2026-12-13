@@ -84,7 +84,9 @@ pub(super) fn check_all(
         if by_page {
             risk.take("## 第 ")?;
             check(risk.number()? == n, "风险页次序不符")?;
-            risk.take(" 页\n\n隔离主张 ")?;
+            risk.take(" 页")?;
+            risk.block(&format!("p-{n}"))?;
+            risk.take("隔离主张 ")?;
             check(risk.number()? == expected.claims.len(), "逐页隔离数不符")?;
             risk.take(" 条 · 历史失败 ")?;
             check(risk.number()? == expected.failed.len(), "逐页失败数不符")?;
@@ -93,8 +95,7 @@ pub(super) fn check_all(
                 risk.number()? == expected.rejected.len(),
                 "逐页未入库数不符",
             )?;
-            risk.take(" 条")?;
-            risk.block(&format!("p-{n}"))?;
+            risk.take(" 条\n\n")?;
         }
         for (key, reason) in expected.claims {
             let item = state.item(key);
@@ -102,7 +103,7 @@ pub(super) fn check_all(
             risk.field(&item.name)?;
             risk.take(" · ")?;
             risk.field(&item.text)?;
-            risk.limits(item)?;
+            risk.risk_limits(item, by_page)?;
             risk.take(" **原因** ")?;
             risk.field(reason)?;
             risk.take(" ")?;

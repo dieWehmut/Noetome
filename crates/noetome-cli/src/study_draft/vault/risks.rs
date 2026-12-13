@@ -45,6 +45,7 @@ impl Index {
         reason: &str,
     ) -> Result<()> {
         let item = state.item(key);
+        let limits = risk_limits(item, self.by_page);
         let section = self.section(item.page);
         section.claims += 1;
         write!(
@@ -52,7 +53,7 @@ impl Index {
             "**隔离 {key}** {} · {}{} **原因** {} [[来源索引#^a-{number}|原主张]]",
             plain(&item.name),
             plain(&item.text),
-            limits(item),
+            limits,
             plain(reason)
         )?;
         finish_block(&mut section.text, state, key)
@@ -98,7 +99,7 @@ impl Index {
             if by_page {
                 writeln!(
                     note,
-                    "## 第 {n} 页\n\n隔离主张 {} 条 · 历史失败 {} 次 · 未入库候选 {} 条 ^p-{n}\n",
+                    "## 第 {n} 页 ^p-{n}\n\n隔离主张 {} 条 · 历史失败 {} 次 · 未入库候选 {} 条\n",
                     section.claims, section.failed, section.rejected
                 )?;
             }
