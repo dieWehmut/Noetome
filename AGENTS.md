@@ -13,7 +13,7 @@
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$task | wsl.exe -d Ubuntu-22.04 -u lyinn -e bash -lc 'set -e; cd "$(git rev-parse --show-toplevel)"; cli=$(type -P codex); [[ "$cli" == /* && "$cli" != /mnt/* ]]; exec "$cli" exec --disable multi_agent --disable multi_agent_v2 --sandbox read-only -'
+$task | wsl.exe -d Ubuntu-22.04 -u lyinn -e bash -lc 'set -e; cd "$(git rev-parse --show-toplevel)"; cli=$(type -P codex); [[ "$cli" == /* && "$cli" != /mnt/* ]]; exec "$cli" exec -c web_search=disabled --disable multi_agent --disable multi_agent_v2 --sandbox read-only -'
 ```
 
 - 默认只读。仅指定文件的实现任务使用 `workspace-write`。各会话独立收集退出码和报告。禁止向开发代理提供凭据、未经授权的私人材料或生产作业原文。真实教材外发和正式预算操作由主代理按授权控制。
