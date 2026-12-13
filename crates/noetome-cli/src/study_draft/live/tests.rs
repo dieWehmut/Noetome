@@ -3,6 +3,7 @@ use crate::production_budget::{BudgetAttemptState, BudgetAuthority};
 use import::{Candidate, Evidence};
 
 mod local_outline;
+mod local_paths;
 mod parallel_flow;
 mod quality;
 mod receipt_gap;

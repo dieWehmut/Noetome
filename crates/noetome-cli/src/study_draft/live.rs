@@ -24,7 +24,7 @@ fn work_root(work: &Path) -> Result<PathBuf> {
     for ancestor in root.ancestors() {
         for name in [".noetome-compile", ".noetome-corpus", ".obsidian"] {
             check(
-                !ancestor.join(name).try_exists()?,
+                files::absent(&ancestor.join(name))?,
                 "不能在项目或 Vault 内执行",
             )?;
         }
@@ -90,6 +90,7 @@ fn authorize(
 fn local_path(path: &Path) -> Result<()> {
     check(
         path.is_absolute()
+            && path.file_name().is_some()
             && matches!(path.components().next(), Some(std::path::Component::Prefix(prefix))
         if matches!(prefix.kind(), std::path::Prefix::Disk(_))),
         "需要本机绝对路径",
@@ -130,6 +131,7 @@ pub fn local_vault(
     expected: &str,
     verify: bool,
 ) -> Result<Value> {
+    local_path(output)?;
     let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
     let audit = audit::load(&root, &initial, &mut budget)?;
     let state = audit.local_edition(&root)?;
@@ -318,6 +320,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value> {
     match (action.to_str(), rest) {
         (Some("local-export" | "local-verify"), [work, main, overlap, output, digest]) => {
             let work = Path::new(work);
+            // The CLI acquires its own lock. Reject nonlocal paths before
+            // opening the work directory or creating live.lock.
+            for path in [work, Path::new(main), Path::new(overlap), Path::new(output)] {
+                local_path(path)?;
+            }
             let _lock = lock(&work_root(work)?)?;
             local_vault(
                 work,
