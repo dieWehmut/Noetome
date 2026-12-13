@@ -1,0 +1,303 @@
+use super::*;
+use crate::extraction_api_transport::{TransportResult, send_with_start};
+use crate::production_budget::{
+    BudgetAttemptKey, BudgetRequest, BudgetUsage, DRAFT_CALLS, DRAFT_RUN, DraftBudget,
+};
+use crate::project::ProjectError;
+use std::time::Duration;
+
+mod audit;
+#[cfg(test)]
+mod tests;
+mod wire;
+
+type Start<'a> = dyn FnMut(
+        &dyn Fn() -> std::result::Result<(), ProjectError>,
+    ) -> std::result::Result<(), ProjectError>
+    + 'a;
+
+fn work_root(work: &Path) -> Result<PathBuf> {
+    let root = files::directory(&crate::project::check_components(work)?)?;
+    for ancestor in root.ancestors() {
+        for name in [".noetome-compile", ".noetome-corpus", ".obsidian"] {
+            check(
+                !ancestor.join(name).try_exists()?,
+                "不能在项目或 Vault 内执行",
+            )?;
+        }
+    }
+    crate::compile_identity::sqlite_identity(&root.join("draft.sqlite"))?;
+    Ok(root)
+}
+
+fn lock(work: &Path) -> Result<fs::File> {
+    let path = work.join("live.lock");
+    let file = match fs::File::create_new(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            crate::compile_identity::identity(&path)?;
+            fs::File::open(path)?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    file.try_lock().map_err(|_| "本工作目录已有执行者")?;
+    Ok(file)
+}
+
+fn paused(work: &Path) -> Result<bool> {
+    Ok(store::pause_state(work)?.paused)
+}
+
+pub fn pause(work: &Path) -> Result<Value> {
+    let root = work_root(work)?;
+    let state = store::open(&root)?;
+    let revision = store::change_pause(&root, &state.job, None)?;
+    Ok(json!({"job":state.job,"pause_requested":true,"pause_revision":revision}))
+}
+
+enum Intent {
+    Run,
+    Resume(Option<i64>),
+}
+
+fn authorize(
+    root: &Path,
+    intent: Intent,
+    sources: impl FnOnce() -> Result<Snapshot>,
+) -> Result<(State, Option<i64>)> {
+    let observed = match intent {
+        Intent::Run => None,
+        Intent::Resume(expected) => {
+            let control = store::pause_state(root)?;
+            check(
+                expected.is_none_or(|revision| revision == control.revision),
+                "暂停版本已变化，请重新确认",
+            )?;
+            Some(control)
+        }
+    };
+    let state = store::authorized(root, sources()?)?;
+    check(
+        observed.as_ref().is_none_or(|pause| pause.job == state.job),
+        "暂停作业已变化",
+    )?;
+    Ok((state, observed.map(|pause| pause.revision)))
+}
+
+fn local_path(path: &Path) -> Result<()> {
+    check(
+        path.is_absolute()
+            && matches!(path.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::Disk(_))),
+        "需要本机绝对路径",
+    )?;
+    crate::project::check_components(path)?;
+    Ok(())
+}
+
+fn approve(
+    work: &Path,
+    main: &Path,
+    overlap: &Path,
+    intent: Intent,
+) -> Result<(PathBuf, State, DraftBudget, Option<i64>)> {
+    check(cfg!(windows) && !cfg!(test), "仅允许 Windows 原生生产通道")?;
+    local_path(work)?;
+    let root = work_root(work)?;
+    let (state, resume) = authorize(&root, intent, || {
+        local_path(main)?;
+        local_path(overlap)?;
+        Snapshot::approved(main, overlap)
+    })?;
+    Ok((root, state, DraftBudget::open()?, resume))
+}
+
+pub fn status(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
+    let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
+    audit::load(&root, &initial, &mut budget)?.report(&root)
+}
+
+fn recover(work: &Path, initial: &State, budget: &mut DraftBudget) -> Result<Value> {
+    let _lock = lock(work)?;
+    let audit = audit::load(work, initial, budget)?;
+    if let Some((head, bytes)) = audit.missing {
+        store::append_at(work, "apply", &bytes, Some(&head))?;
+        return audit::load(work, initial, budget)?.report(work);
+    }
+    audit.report(work)
+}
+
+pub fn recheck(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
+    let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
+    recover(&root, &initial, &mut budget)
+}
+
+fn drive(
+    work: &Path,
+    initial: &State,
+    budget: &mut DraftBudget,
+    limit: u32,
+    resume: Option<i64>,
+    credential: &str,
+    mut send: impl FnMut(&[u8], &mut Start<'_>) -> std::result::Result<TransportResult, ProjectError>,
+) -> Result<Value> {
+    check(
+        (1..=DRAFT_CALLS).contains(&limit),
+        "次数必须在 1 至 48 之间",
+    )?;
+    check(
+        !credential.is_empty()
+            && credential.len() <= 8192
+            && credential.bytes().all(|byte| byte.is_ascii_graphic()),
+        "凭据不可用",
+    )?;
+    let _lock = lock(work)?;
+    let mut audit = audit::load(work, initial, budget)?;
+    check(audit.missing.is_none(), "正式响应待恢复，请先 recheck")?;
+    check(!audit.window.request_overrun, "本轮已有请求用量超限，停止")?;
+    check(!audit.trial_required || limit == 1, "首次只允许一次试发")?;
+    if let Some(revision) = resume {
+        store::change_pause(work, &initial.job, Some(revision))?;
+    } else {
+        check(!audit.retry, "上次尝试未通过，确认后方可 resume")?;
+        check(!paused(work)?, "已暂停，请明确 resume")?;
+    }
+    for _ in 0..limit {
+        if paused(work)? || audit.state.plan.is_some() {
+            break;
+        }
+        let state = &audit.state;
+        let prepared = wire::prepare(
+            work,
+            state,
+            audit.attempts.len() as u32 + 1,
+            &uuid::Uuid::new_v4().to_string(),
+        )?;
+        check(
+            audit.window.remaining_calls > 0
+                && prepared.request.reserved_tokens <= audit.window.available_tokens,
+            "本轮次数、Token 或原余额不足，停止",
+        )?;
+        let directory = audit::start(work, &prepared, credential)?;
+        if paused(work)? {
+            break;
+        }
+        budget.reserve(&prepared.request)?;
+        let response = send(&prepared.body, &mut |deadline| {
+            if !store::open(work).is_ok_and(|current| current.head == state.head)
+                || files::pinned(
+                    &directory.join("request-body.json"),
+                    &prepared.request.request_sha256,
+                )
+                .is_err()
+            {
+                return Err(ProjectError::new("DRAFT_CHANGED", 3, "发送前检查不符。"));
+            }
+            let recheck = || {
+                if paused(work).unwrap_or(true) {
+                    return Err(ProjectError::new("DRAFT_PAUSED", 3, "暂停，未发送。"));
+                }
+                deadline()
+            };
+            budget.sent(&prepared.request.key, recheck)?;
+            recheck()
+        })?;
+        let decision = audit::finish(state, budget, &prepared, &directory, response, credential)?;
+        let Some(bytes) = decision.envelope else {
+            return Err(
+                format!("本次未通过：{}。已停止，详见 live status。", decision.code).into(),
+            );
+        };
+        store::append_at(work, "apply", &bytes, Some(&state.head))?;
+        audit = audit::load(work, initial, budget)?;
+        check(
+            !audit.retry && audit.missing.is_none(),
+            "检查点未确认，已停止",
+        )?;
+    }
+    audit.report(work)
+}
+
+pub fn run(work: &Path, main: &Path, overlap: &Path, limit: u32, resume: bool) -> Result<Value> {
+    let intent = if resume {
+        Intent::Resume(None)
+    } else {
+        Intent::Run
+    };
+    run_live(work, main, overlap, limit, intent)
+}
+
+fn run_live(work: &Path, main: &Path, overlap: &Path, limit: u32, intent: Intent) -> Result<Value> {
+    let (root, initial, mut budget, resume) = approve(work, main, overlap, intent)?;
+    let credential = std::env::var("NOETOME_DIESW_API_KEY").map_err(|_| "受控子进程凭据缺失")?;
+    let result = drive(
+        &root,
+        &initial,
+        &mut budget,
+        limit,
+        resume,
+        &credential,
+        |body, start| {
+            send_with_start(
+                wire::ENDPOINT,
+                &credential,
+                body,
+                Duration::from_secs(60),
+                wire::RESPONSE_LIMIT,
+                &|_| Ok(()),
+                start,
+            )
+        },
+    );
+    let output = match &result {
+        Ok(value) => value.to_string(),
+        Err(error) => error.to_string(),
+    };
+    check(
+        !crate::extraction_api::credential_echo(output.as_bytes(), &credential),
+        "输出已阻止",
+    )?;
+    result
+}
+
+pub(super) fn execute(args: &[OsString]) -> Result<Value> {
+    let Some((action, rest)) = args.split_first() else {
+        return Err(HELP.into());
+    };
+    match (action.to_str(), rest) {
+        (Some("pause"), [work]) => pause(Path::new(work)),
+        (Some("status"), [work, main, overlap]) => {
+            status(Path::new(work), Path::new(main), Path::new(overlap))
+        }
+        (Some("recheck"), [work, main, overlap]) => {
+            recheck(Path::new(work), Path::new(main), Path::new(overlap))
+        }
+        (Some("run" | "resume"), [work, limit, main, overlap, options @ ..]) => {
+            let intent = match (action.to_str(), options) {
+                (Some("run"), []) => Intent::Run,
+                (Some("resume"), []) => Intent::Resume(None),
+                (Some("resume"), [flag, revision]) if flag == "--pause-revision" => {
+                    let revision = revision
+                        .to_str()
+                        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+                        .and_then(|text| text.parse::<i64>().ok())
+                        .ok_or("暂停版本无效")?;
+                    Intent::Resume(Some(revision))
+                }
+                _ => return Err(HELP.into()),
+            };
+            let limit = limit
+                .to_str()
+                .and_then(|text| text.parse().ok())
+                .ok_or("次数无效")?;
+            run_live(
+                Path::new(work),
+                Path::new(main),
+                Path::new(overlap),
+                limit,
+                intent,
+            )
+        }
+        _ => Err(HELP.into()),
+    }
+}

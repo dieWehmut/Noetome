@@ -123,6 +123,7 @@ mod source_schema;
 mod source_write;
 mod structure_model;
 pub mod structure_store;
+pub mod study_draft;
 mod template_model;
 pub mod template_store;
 pub mod text;
@@ -137,6 +138,7 @@ pub const INVALID_ARGUMENT: &str = "CLI_INVALID_ARGUMENT：参数无效或缺少
 pub const HELP: &str = "Noetome — 个人学科学习知识编译器
 
 用法：noetome [选项]
+      noetome draft --help  （离线证据核对与待审学习草稿）
       noetome compile --help  （真实来源持久编译与知识笔记）
       noetome corpus --help  （真实整书PDF资料库）
       noetome project <init|inspect> <路径>
@@ -387,6 +389,7 @@ fake以UTF8字节计量，价格及真实模型用量未知，网络和付费调
 
 #[derive(Debug)]
 pub enum CliCommand {
+    Draft(Vec<OsString>),
     Compile(production_compile::command::Command),
     Corpus(corpus::command::Command),
     Help,
@@ -831,6 +834,9 @@ pub enum CliCommand {
 
 /// Parse without touching the filesystem. Paths remain native OS arguments.
 pub fn parse(args: &[OsString]) -> Result<CliCommand, &'static str> {
+    if args.first().is_some_and(|arg| arg == "draft") {
+        return Ok(CliCommand::Draft(args[1..].to_vec()));
+    }
     if args.first().is_some_and(|arg| arg == "compile") {
         return production_compile::command::parse(&args[1..]).map(CliCommand::Compile);
     }

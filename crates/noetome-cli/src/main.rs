@@ -23,6 +23,13 @@ fn main() -> ExitCode {
 
     let mut result_code = 0;
     let output = match command {
+        CliCommand::Draft(args) => match noetome_cli::study_draft::execute(&args) {
+            Ok(output) => output,
+            Err(error) => {
+                let _ = writeln!(io::stderr().lock(), "DRAFT: {error}");
+                return ExitCode::from(3);
+            }
+        },
         CliCommand::Compile(command) => {
             let running = matches!(
                 &command,
