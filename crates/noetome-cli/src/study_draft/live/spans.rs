@@ -29,7 +29,7 @@ pub(super) fn encode(rows: &mut Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn resolve(state: &State, reply: &mut Value) -> Result<usize> {
+pub(super) fn resolve(state: &State, reply: &mut Value, line_refs: bool) -> Result<usize> {
     let batch = state.batches.get(state.reviewed).ok_or("没有待核对批次")?;
     let items = reply["items"].as_array_mut().ok_or("核对列表无效")?;
     check(items.len() == batch.rows.len(), "核对列表不完整")?;
@@ -58,6 +58,11 @@ pub(super) fn resolve(state: &State, reply: &mut Value) -> Result<usize> {
             else {
                 continue;
             };
+            if line_refs && !map_lines(claim, &lines, ok) {
+                bad = true;
+                rejected |= !ok;
+                continue;
+            }
             let refs = claim.get(5).and_then(refs);
 
             if ok {
@@ -138,6 +143,37 @@ fn candidate_lines(candidate: &Candidate) -> Vec<Line<'_>> {
     lines
 }
 
+// V4 has a single numbering system on the wire. A selection can include
+// multiple lines of the same evidence; the projection keeps the evidence once.
+fn map_lines(claim: &mut [Value], lines: &[Line<'_>], ok: bool) -> bool {
+    let Some(numbers) = claim.get(5).and_then(Value::as_array) else {
+        return false;
+    };
+    if ok && claim.get(6).is_none_or(|key| !numbers.contains(key)) {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut evidence = BTreeSet::new();
+    for number in numbers {
+        let Some(index) = number
+            .as_u64()
+            .and_then(|id| usize::try_from(id).ok())
+            .and_then(|id| id.checked_sub(1))
+        else {
+            return false;
+        };
+        let Some(line) = lines.get(index) else {
+            return false;
+        };
+        if !seen.insert(index) {
+            return false;
+        }
+        evidence.insert(line.evidence);
+    }
+    claim[5] = json!(evidence);
+    true
+}
+
 fn refs(value: &Value) -> Option<BTreeSet<usize>> {
     value
         .as_array()?
@@ -189,6 +225,10 @@ fn invalid_candidate() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve(state: &State, reply: &mut Value) -> Result<usize> {
+        super::resolve(state, reply, false)
+    }
     use crate::study_draft::import::{Evidence, Snapshot};
     use crate::study_draft::{Batch, State};
 
@@ -533,5 +573,27 @@ mod tests {
         resolve(&state, &mut reply).unwrap();
         assert_eq!(reply["items"][0][1][0][6], json!("First support line\n"));
         assert_eq!(reply["items"][1][1][0][6], json!("Third supporting line\n"));
+    }
+
+    #[test]
+    fn v4_maps_three_lines_to_two_original_sources_and_requires_the_key_line() {
+        let fixture = state(vec![candidate(&[
+            ("supports", "First support line.\nSecond support line."),
+            ("supports", "Third support line."),
+        ])]);
+        let mut valid = replies(&[(1, vec![claim("ok", json!([1, 2, 3]), json!(2))])]);
+        assert_eq!(super::resolve(&fixture, &mut valid, true).unwrap(), 0);
+        assert_eq!(valid["items"][0][1][0][5], json!([1, 2]));
+        assert_eq!(valid["items"][0][1][0][6], "Second support line.");
+        for bad in [
+            json!([1, 3]),
+            json!([2, 2]),
+            json!([2, 4]),
+            json!([0, 2]),
+            json!([2, "1"]),
+        ] {
+            let mut invalid = replies(&[(1, vec![claim("ok", bad, json!(2))])]);
+            assert!(super::resolve(&fixture, &mut invalid, true).is_err());
+        }
     }
 }

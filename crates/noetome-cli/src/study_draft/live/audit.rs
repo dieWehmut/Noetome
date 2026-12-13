@@ -234,6 +234,14 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
             &attempt.request.key.request_id,
         )?;
         if prepared.numbered && prepared.request.request_sha256 != attempt.request.request_sha256 {
+            prepared = wire::numbered_legacy(
+                work,
+                &state,
+                index as u32 + 1,
+                &attempt.request.key.request_id,
+            )?;
+        }
+        if prepared.numbered && prepared.request.request_sha256 != attempt.request.request_sha256 {
             prepared = wire::quoted(
                 work,
                 &state,

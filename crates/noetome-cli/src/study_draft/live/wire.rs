@@ -19,15 +19,23 @@ const NUMBERED_REVIEW: &str = r#"独立核对教材。输入每行[候选编号,
 ok先选原主张内各连续2至6字作为对象和宾语，关系用简短动词。面向学生写35到65字自然中文，至少20个汉字，逐字包含所选对象和宾语。保留原有且有据的术语、缩写和所有限定；不得新造英文、虚构因果，不写审核过程。疑点留空。
 格式例：原主张为“月光是月球表面反射的太阳光。”证据为[["supports",[[1,"Moonlight is sunlight "],[2,"reflected from the lunar surface."]]]]。输出单项[7,[["ok","月光","来自","太阳光","太阳光照到月球表面后被反射，反射出来的太阳光就是月光。",[1],2,""]]]。"#;
 
+const LINE_REVIEW: &str = r#"逐条对照教材英文原文核对中文候选。每行[候选ID,物理页,概念,原主张,限定,量值,证据组]。每组形如[关系,[[行号,原文],...]]。只使用行号，跨组连续，每个候选重新计数。将本候选的原文按顺序连读，不能凭常识补缺。
+只答紧凑JSON {"ticket":"照抄","items":[[候选ID,[[裁决,对象,关系,宾语,中文详解,[引用行号],关键行号,疑点]]]]}。每个候选恰一次，1至3条主张，单条也要双层数组。引用行号写出所依据的各行，不重复，合计覆盖所有证据组。关键行号为引用的supports行之一，选直接支持主张且至少8字符的英文行。不要输出英文引文。
+原主张和详解的全部事实都获原文完整支持才可用ok。数字、量值或单位用number，公式电荷用formula，依赖图表用visual，无关用unrelated，冲突用conflict，有遗漏、仅部分支持或不确定用weak。非ok写具体中文疑点，其他字段可空，引用填[]，关键行填0。
+ok要选原主张中连续2至6字作为对象和宾语，不要改字。关系为短谓语。写自然、明确、不重复的中文解释，至少20个汉字，逐字包含对象和宾语，保留限定、条件、否定、例外与有依据的原缩写。禁止添加外部知识、自创缩写、重复同义句或写审查说明。
+格式例：原主张“月光是月球表面反射的太阳光。”证据组[["supports",[[1,"Moonlight is sunlight "],[2,"reflected from the lunar surface."]]]]。单项[7,[["ok","月光","来自","太阳光","太阳光照到月球表面后被反射，反射出来的太阳光就是月光。",[1,2],2,""]]]。"#;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     Legacy,
     Quoted,
     Numbered,
+    Lines,
 }
 
 pub(super) struct Prepared {
     pub numbered: bool,
+    line_refs: bool,
     pub request: BudgetRequest,
     pub body: Vec<u8>,
     pub stage: &'static str,
@@ -41,14 +49,22 @@ pub(super) fn prepare(work: &Path, state: &State, number: u32, id: &str) -> Resu
         .get(state.reviewed)
         .is_some_and(Batch::needs_lines)
     {
-        Format::Numbered
+        Format::Lines
     } else {
         Format::Quoted
     };
     build(work, state, number, id, format)
 }
 
-// V2 remains replayable only when its entire recorded request matches.
+// Earlier formats can only be used during a byte-identical replay.
+pub(super) fn numbered_legacy(
+    work: &Path,
+    state: &State,
+    number: u32,
+    id: &str,
+) -> Result<Prepared> {
+    build(work, state, number, id, Format::Numbered)
+}
 pub(super) fn quoted(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
     build(work, state, number, id, Format::Quoted)
 }
@@ -63,7 +79,7 @@ pub(super) fn legacy_trial(work: &Path, state: &State, id: &str) -> Result<Prepa
 
 fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> Result<Prepared> {
     let legacy = format == Format::Legacy;
-    let numbered = format == Format::Numbered;
+    let numbered = matches!(format, Format::Numbered | Format::Lines);
     let request = state.next()?.ok_or("作业已完成")?;
     let instruction = request.body["messages"][0]["content"]
         .as_str()
@@ -72,6 +88,7 @@ fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> R
         "review" if legacy => {
             "每个编号形如[编号,[[...]]]，即使只有一条主张也不能少一层数组。短引选连续原文，不改大小写、标点或空格。存在量值、公式、电荷、图示或证据不确实时直接写非ok与具体疑点。"
         }
+        "review" if format == Format::Lines => LINE_REVIEW,
         "review" if numbered => NUMBERED_REVIEW,
         "review" => REVIEW,
         "coordinate" if state.checking_support() => "",
@@ -120,6 +137,7 @@ fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> R
     )?;
     Ok(Prepared {
         numbered,
+        line_refs: format == Format::Lines,
         request: BudgetRequest {
             key: BudgetAttemptKey {
                 run_id: DRAFT_RUN.to_owned(),
@@ -170,7 +188,7 @@ fn normalize(state: &State, prepared: &Prepared, mut reply: Value) -> Result<(Ve
     reply["ticket"] = json!(echoed.split_once('.').ok_or("缺少尝试号")?.0);
     let isolated = if prepared.stage == "review" {
         let invalid_lines = if prepared.numbered {
-            spans::resolve(state, &mut reply)?
+            spans::resolve(state, &mut reply, prepared.line_refs)?
         } else {
             0
         };

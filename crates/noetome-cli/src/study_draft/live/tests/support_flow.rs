@@ -109,12 +109,24 @@ fn second_pass_checks_exact_ids_and_does_not_retry_or_accept_incomplete_receipts
 
 #[test]
 fn historical_quoted_receipt_with_newlines_is_not_regenerated_or_upgraded() {
+    for numbered in [false, true] {
+        replay_previous_receipt(numbered);
+    }
+}
+
+fn replay_previous_receipt(numbered: bool) {
     let fixture = numbered_fixture();
     let state = &fixture.initial;
     let id = uuid::Uuid::new_v4().to_string();
-    let old = wire::quoted(&fixture.work, state, 1, &id).unwrap();
+    let old = if numbered {
+        wire::numbered_legacy(&fixture.work, state, 1, &id)
+    } else {
+        wire::quoted(&fixture.work, state, 1, &id)
+    }
+    .unwrap();
     let now = wire::prepare(&fixture.work, state, 1, &id).unwrap();
-    assert!(now.numbered && !old.numbered);
+    assert!(now.numbered);
+    assert_eq!(old.numbered, numbered);
     assert_ne!(now.request.request_sha256, old.request.request_sha256);
     let directory = audit::start(&fixture.work, &old, SYNTHETIC).unwrap();
     let mut budget = fixture.budget();
@@ -124,7 +136,15 @@ fn historical_quoted_receipt_with_newlines_is_not_regenerated_or_upgraded() {
     let input: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     let mut reply = review(&input);
-    reply["items"][0][1][0][6] = json!("Moonlight comes from sunlight.");
+    if numbered {
+        for row in reply["items"].as_array_mut().unwrap() {
+            row[1][0][6] = json!(1);
+        }
+        // V3 key line 2 is part of evidence 1. V4 would reject [1] with key 2.
+        reply["items"][0][1][0][6] = json!(2);
+    } else {
+        reply["items"][0][1][0][6] = json!("Moonlight comes from sunlight.");
+    }
     let decision = audit::finish(
         state,
         &mut budget,
@@ -140,7 +160,8 @@ fn historical_quoted_receipt_with_newlines_is_not_regenerated_or_upgraded() {
     let replay = fixture.audit().unwrap();
     assert_eq!(replay.state.head, first["head"]);
     assert_eq!(replay.attempts.len(), 1);
-    assert!(!replay.state.checking_support());
+    assert!(replay.state.risks.is_empty());
+    assert_eq!(replay.state.checking_support(), numbered);
     assert_eq!(
         fs::read(directory.join("request-body.json")).unwrap(),
         old.body
