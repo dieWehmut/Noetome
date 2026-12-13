@@ -1,10 +1,17 @@
 # Launch one persisted production run. Rust owns requests, deadlines and budget transactions.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Compile')]
 param(
-    [Parameter(Mandatory=$true)][string]$Binary,
-    [Parameter(Mandatory=$true)][string]$Project,
-    [Parameter(Mandatory=$true)][string]$RunId,
-    [Parameter(Mandatory=$true)][string]$CredentialFile
+    [Parameter(Mandatory=$true,Position=0)][string]$Binary,
+    [Parameter(Mandatory=$true,ParameterSetName='Compile',Position=1)][string]$Project,
+    [Parameter(Mandatory=$true,ParameterSetName='Compile',Position=2)][string]$RunId,
+    [Parameter(Mandatory=$true,ParameterSetName='Compile',Position=3)]
+    [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$CredentialFile,
+    [Parameter(Mandatory=$true,ParameterSetName='Draft')][ValidateSet('run','resume')][string]$DraftLive,
+    [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$Work,
+    [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$MainProject,
+    [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$OverlapProject,
+    [Parameter(Mandatory=$true,ParameterSetName='Draft')][ValidateRange(1,48)][int]$Limit,
+    [Parameter(ParameterSetName='Draft')][string]$PauseRevision
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -117,10 +124,26 @@ $stdout=$null; $stderr=$null; $diagnostic='operation-failed'; $exitCode=2
 try {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { $diagnostic='windows-required'; throw 'stop' }
     $diagnostic='scope-invalid'
-    if ($RunId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$') { throw 'stop' }
+    $draftMode=$PSCmdlet.ParameterSetName -eq 'Draft'
+    if (-not $draftMode -and $RunId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$') { throw 'stop' }
     $binaryGuard=Open-Selected $Binary
-    $selectedProject=Selected-Path $Project
+    if ($draftMode) {
+        $selectedProject=Selected-Path $Work -External
+        $main=Selected-Path $MainProject
+        $overlap=Selected-Path $OverlapProject
+        $guards.Add([Noetome.TextInvokeNative]::DirectoryGuard($main))
+        $guards.Add([Noetome.TextInvokeNative]::DirectoryGuard($overlap))
+        $commandArgs=@($Binary,'draft','live',$DraftLive.ToLowerInvariant(),$selectedProject,[string]$Limit,$main,$overlap)
+        if ($PSBoundParameters.ContainsKey('PauseRevision')) {
+            if ($DraftLive -ne 'resume' -or $PauseRevision -cnotmatch '\A[0-9]{1,19}\z') { throw 'stop' }
+            $commandArgs+=@('--pause-revision',[string][long]$PauseRevision)
+        }
+    } else {
+        $selectedProject=Selected-Path $Project
+        $commandArgs=@($Binary,'compile','run',$selectedProject,$RunId)
+    }
     $guards.Add([Noetome.TextInvokeNative]::DirectoryGuard($selectedProject))
+    $arguments=($commandArgs | ForEach-Object { Native-Argument $_ }) -join ' '
     $diagnostic='credential-unavailable'
     if (-not (Test-Path -LiteralPath $CredentialFile)) { $diagnostic='credential-missing'; throw 'stop' }
     $credentialGuard=Open-Selected $CredentialFile -External
@@ -132,7 +155,6 @@ try {
         if ($character -lt 33 -or $character -gt 126) { throw 'stop' }
     }
     $plaintext=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-    $arguments=((@($Binary,'compile','run',$selectedProject,$RunId)) | ForEach-Object { Native-Argument $_ }) -join ' '
     $diagnostic='child-launch-failed'
     $job=New-Object Noetome.TextInvokeJob
     $diagnostic='child-containment-failed'
