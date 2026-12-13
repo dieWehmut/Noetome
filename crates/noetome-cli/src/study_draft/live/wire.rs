@@ -13,7 +13,21 @@ const REVIEW: &str = r#"独立核对教材。每行[编号,物理页,概念,原�
 ok先选短词，再写句子。对象、宾语优先各照抄原主张中连续2至6字，不改字，不拼接。对象限概念或原主张连续2至18字，宾语限原主张或所引supports连续2至20字。关系用简短谓语。详解面向学生，直接用自然中文讲清知识，逐字包含所选对象和宾语，至少20个汉字，建议35至65个汉字。沿用原主张和原文术语，保留限定、例外、否定和已有且有据的缩写。禁止审核说明、“对象为”“宾语为”“与原文一致”等元话语。禁止编造英文或取首字母造缩写，例如原主张有GPS且原文也有才照抄GPS，没有就不写。证据序号从1起不重复，合计覆盖每条证据。短引连续照抄所引supports中能支持主张的原文，至少8字符，保留大小写、空格和标点。疑点填空串。
 无关句法例，勿照搬。原主张“月光是月球表面反射的太阳光。”，单项为[7,[["ok","月光","是反射的","太阳光","太阳光照到月球表面后被反射，反射出来的太阳光就是月光。",[1],"Moonlight is sunlight reflected from the lunar surface.",""]]]。"#;
 
+const NUMBERED_REVIEW: &str = r#"独立核对教材。输入每行[候选编号,物理页,概念,原主张,限定,量值,证据数组]。一条证据是[关系,[[行号,原文],...]]。每个候选独立编号，证据序号是证据在本候选数组中的顺序，从1开始。行号是原文左侧给出的整数，与证据序号不同。逐条读完原文，必要时把同一候选的各行连读，绝不补写原文。
+仅返回紧凑JSON {"ticket":"照抄","items":[[候选编号,[[裁决,对象,关系,宾语,中文详解,[证据序号],关键行号,疑点]]]]}。每个候选都要有1至3条主张，各编号恰一次。不要照抄英文段落。关键行号只能选所引supports中能够直接支持解释、原文至少8字符的一行。证据序号涵盖全部相关证据，跨行也只选一个关键行号。
+所有原主张信息及详解都获原文完整支持才用ok。特别检查对象、条件、例外、限定、否定、缩写。与原文无关用unrelated，部分支持、缺字或只能靠推断用weak，数字单位用number，电荷公式用formula，依赖图表用visual，矛盾用conflict。非ok写具体疑点，其他字段可空，行号填0。
+ok先选原主张内各连续2至6字作为对象和宾语，关系用简短动词。面向学生写35到65字自然中文，至少20个汉字，逐字包含所选对象和宾语。保留原有且有据的术语、缩写和所有限定；不得新造英文、虚构因果，不写审核过程。疑点留空。
+格式例：原主张为“月光是月球表面反射的太阳光。”证据为[["supports",[[1,"Moonlight is sunlight "],[2,"reflected from the lunar surface."]]]]。输出单项[7,[["ok","月光","来自","太阳光","太阳光照到月球表面后被反射，反射出来的太阳光就是月光。",[1],2,""]]]。"#;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Legacy,
+    Quoted,
+    Numbered,
+}
+
 pub(super) struct Prepared {
+    pub numbered: bool,
     pub request: BudgetRequest,
     pub body: Vec<u8>,
     pub stage: &'static str,
@@ -22,7 +36,21 @@ pub(super) struct Prepared {
 }
 
 pub(super) fn prepare(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
-    build(work, state, number, id, false)
+    let format = if state
+        .batches
+        .get(state.reviewed)
+        .is_some_and(Batch::needs_lines)
+    {
+        Format::Numbered
+    } else {
+        Format::Quoted
+    };
+    build(work, state, number, id, format)
+}
+
+// V2 remains replayable only when its entire recorded request matches.
+pub(super) fn quoted(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
+    build(work, state, number, id, Format::Quoted)
 }
 
 pub(super) fn legacy_trial(work: &Path, state: &State, id: &str) -> Result<Prepared> {
@@ -30,10 +58,12 @@ pub(super) fn legacy_trial(work: &Path, state: &State, id: &str) -> Result<Prepa
         state.revision == 0 && state.reviewed == 0,
         "旧提示仅限首发回放",
     )?;
-    build(work, state, 1, id, true)
+    build(work, state, 1, id, Format::Legacy)
 }
 
-fn build(work: &Path, state: &State, number: u32, id: &str, legacy: bool) -> Result<Prepared> {
+fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> Result<Prepared> {
+    let legacy = format == Format::Legacy;
+    let numbered = format == Format::Numbered;
     let request = state.next()?.ok_or("作业已完成")?;
     let instruction = request.body["messages"][0]["content"]
         .as_str()
@@ -42,9 +72,11 @@ fn build(work: &Path, state: &State, number: u32, id: &str, legacy: bool) -> Res
         "review" if legacy => {
             "每个编号形如[编号,[[...]]]，即使只有一条主张也不能少一层数组。短引选连续原文，不改大小写、标点或空格。存在量值、公式、电荷、图示或证据不确实时直接写非ok与具体疑点。"
         }
+        "review" if numbered => NUMBERED_REVIEW,
         "review" => REVIEW,
+        "coordinate" if state.checking_support() => "",
         "coordinate" => {
-            r#"只用各行首列的整数ID。每组一个根和至少一个其他成员，根不列入成员，所有根与成员全局互斥，不串组。形如[7,[[9,"condition","同一过程适用条件有别"]]]。依据用6至24个汉字。仅原主张、对象、关系、宾语和全部限定完全相同才能用duplicate。摘要可能截断，同题异义不要合并，同对象的不同事实保留为complement，条件有别用condition。无法确认同一身份就独立，无组返回groups空数组。"#
+            r#"只用各行首列的整数ID。每组一个根和至少一个其他成员，根不列入成员，所有根与成员全局互斥，不串组。形如[7,[[9,"condition","同一过程适用条件有别"]]]。依据用6至24个汉字。等价类相同且非零的多个来源，即使名称和谓语表述不同，也请逐一确认是否同一事实，重复的用duplicate并选其中一个为根。不同类和零号绝不可用duplicate。摘要可能截断，同题异义不要合并，同对象的不同事实保留为complement，条件有别用condition。无法确认同一身份就独立，无组返回groups空数组。"#
         }
         "plan" => {
             "仅首列整数是规范ID，可能不连续，页码和组内数量均非ID。第二项数组合计恰好覆盖所有输入ID各一次，每组含自己的代表，不能补回已归并成员。第一组前置为空，其余仅列1至6个不同的更早主题代表，不能引用自身或普通成员。形如[[7,[7,9],[]],[12,[11,12],[7]]]。按前提和条件组织，检查末组不落单。"
@@ -70,6 +102,10 @@ fn build(work: &Path, state: &State, number: u32, id: &str, legacy: bool) -> Res
             .as_str()
             .ok_or("缺少投影输入")?,
     )?;
+    if numbered {
+        check(request.stage == "review", "编号证据只可用于核对")?;
+        spans::encode(&mut input["rows"])?;
+    }
     input["ticket"] = json!(ticket);
     payload["messages"][1]["content"] = json!(input.to_string());
     payload["messages"][0]["content"] = json!(system);
@@ -83,6 +119,7 @@ fn build(work: &Path, state: &State, number: u32, id: &str, legacy: bool) -> Res
         "本轮请求超限",
     )?;
     Ok(Prepared {
+        numbered,
         request: BudgetRequest {
             key: BudgetAttemptKey {
                 run_id: DRAFT_RUN.to_owned(),
@@ -132,7 +169,17 @@ fn normalize(state: &State, prepared: &Prepared, mut reply: Value) -> Result<(Ve
     check(echoed == prepared.ticket, "尝试票据不符")?;
     reply["ticket"] = json!(echoed.split_once('.').ok_or("缺少尝试号")?.0);
     let isolated = if prepared.stage == "review" {
-        Review::isolate_invalid(state, &mut reply)?
+        let invalid_lines = if prepared.numbered {
+            spans::resolve(state, &mut reply)?
+        } else {
+            0
+        };
+        let total = invalid_lines + Review::isolate_invalid(state, &mut reply)?;
+        check(
+            total < state.batches[state.reviewed].rows.len(),
+            "整批没有有效回包",
+        )?;
+        total
     } else {
         0
     };

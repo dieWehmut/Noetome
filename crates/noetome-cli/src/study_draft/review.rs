@@ -1,5 +1,6 @@
 use super::*;
 use import::Candidate;
+mod recovery;
 
 pub(super) const INSTRUCTION: &str = r#"独立核对。输入[编号,物理页,概念,原主张,限定,量值,证据数组]，证据为[关系,英文原文]。逐条穷尽拆分1至3个主张，只据所列原文核实对象、关系、条件、单位、电荷、否定、例外及必要英文；定位合法不等于支持，错列、漏字、无关或靠图猜测均不可通过。只答JSON {"ticket":"照抄","items":[[编号,[[裁决,对象,关系,宾语,中文详解,[证据序号],逐字短引,疑点]]]]}。各编号恰一次。裁决ok/number/formula/conflict/visual/weak/unrelated；仅完全支持且无风险用ok。ok时对象取概念或主张中连续2至18字，宾语取主张或原文连续2至20字；详解含对象、宾语和原主张英文缩写，30至80字，保留限制，不添加原文外知识；证据从1起，覆盖每条，短引逐字取自所引supports，至少8字符。非ok可用空串和空数组但必须写疑点。无疑点用空串。"#;
 
@@ -65,17 +66,91 @@ pub(super) struct Review {
 pub(super) struct Batch {
     pub start: usize,
     pub rows: Vec<Value>,
+    pub supplement: bool,
 }
+
+impl Batch {
+    pub(super) fn includes(&self, id: usize) -> bool {
+        id != 0
+            && self
+                .rows
+                .iter()
+                .any(|row| row[0].as_u64() == Some(id as u64))
+    }
+
+    pub(super) fn needs_lines(&self) -> bool {
+        self.supplement
+            || self.rows.iter().any(|row| {
+                row[6].as_array().is_some_and(|proofs| {
+                    proofs.len() != 1
+                        || proofs[0][1]
+                            .as_str()
+                            .is_some_and(|q| q.contains('\n') || q.len() > 320)
+                })
+            })
+    }
+}
+
+pub(super) const SUPPLEMENT: &str = "supplement";
 
 pub(super) const REVISIT: &str = "revisit";
 
 impl State {
     pub(super) fn apply_action(&self) -> &'static str {
-        if self.reviewed == 1 && self.batches.get(1).is_some_and(|batch| batch.start == 0) {
+        if self.checking_support() {
+            support::ACTION
+        } else if self
+            .batches
+            .get(self.reviewed)
+            .is_some_and(|batch| batch.supplement)
+        {
+            SUPPLEMENT
+        } else if self.reviewed == 1 && self.batches.get(1).is_some_and(|batch| batch.start == 0) {
             REVISIT
         } else {
             "apply"
         }
+    }
+
+    // Recompute the same disjoint groups from the committed base reviews.
+    // Never derive a new queue from the results of a previous supplement.
+    pub(super) fn queue_supplements(&mut self) -> Result<()> {
+        if self.reviewed != self.batches.len()
+            || self.coordination.is_some()
+            || self.batches.iter().any(|batch| batch.supplement)
+        {
+            return Ok(());
+        }
+        let mut extra: Vec<Batch> = Vec::new();
+        let mut bytes = 0;
+        for row in batches(&self.input)?
+            .into_iter()
+            .flat_map(|batch| batch.rows)
+        {
+            let id = row[0].as_u64().ok_or("候选编号无效")? as usize;
+            if !recovery::eligible(self, id) {
+                continue;
+            }
+            let size = row.to_string().len() + 1;
+            if extra
+                .last()
+                .is_none_or(|batch| batch.rows.len() >= 18 || bytes + size > 11_500)
+            {
+                if extra.len() == 8 {
+                    break;
+                }
+                extra.push(Batch {
+                    start: id - 1,
+                    rows: Vec::new(),
+                    supplement: true,
+                });
+                bytes = 0;
+            }
+            extra.last_mut().ok_or("缺少补核批次")?.rows.push(row);
+            bytes += size;
+        }
+        self.batches.extend(extra);
+        Ok(())
     }
 
     pub(super) fn queue_revisit(&mut self) -> bool {
@@ -114,7 +189,11 @@ pub(super) fn batches(input: &Snapshot) -> Result<Vec<Batch>> {
         check(bytes <= 11500, "单一候选超过核对窗口")?;
         if rows.len() == 21 || size + bytes > 11500 || item.page >= input.candidates[start].page + 3
         {
-            result.push(Batch { start, rows });
+            result.push(Batch {
+                start,
+                rows,
+                supplement: false,
+            });
             rows = Vec::new();
             size = 0;
             start = index;
@@ -123,7 +202,11 @@ pub(super) fn batches(input: &Snapshot) -> Result<Vec<Batch>> {
         rows.push(row);
     }
     if !rows.is_empty() {
-        result.push(Batch { start, rows });
+        result.push(Batch {
+            start,
+            rows,
+            supplement: false,
+        });
     }
     Ok(result)
 }
@@ -239,7 +322,7 @@ impl Claim {
             })
     }
 
-    fn assess(&self, item: &Candidate) -> Result<Option<String>> {
+    pub(super) fn assess(&self, item: &Candidate) -> Result<Option<String>> {
         check(
             self.subject.len() <= 128
                 && self.object.len() <= 160
@@ -394,10 +477,7 @@ impl Review {
         let mut seen = BTreeSet::new();
         for pair in items.iter_mut() {
             let (id, raw): (usize, Value) = serde_json::from_value(pair.clone())?;
-            check(
-                id > batch.start && id <= batch.start + batch.rows.len() && seen.insert(id),
-                "核对编号不符",
-            )?;
+            check(batch.includes(id) && seen.insert(id), "核对编号不符")?;
             let valid = serde_json::from_value::<Vec<Claim>>(raw).is_ok_and(|claims| {
                 let mut unique = BTreeSet::new();
                 (1..=3).contains(&claims.len())
@@ -433,12 +513,14 @@ impl Review {
         let mut seen = BTreeSet::new();
         for (id, claims) in self.items {
             check(
-                id > batch.start
-                    && id <= batch.start + batch.rows.len()
-                    && seen.insert(id)
-                    && (1..=3).contains(&claims.len()),
+                batch.includes(id) && seen.insert(id) && (1..=3).contains(&claims.len()),
                 "候选遗漏、越界、重复或空主张",
             )?;
+            if batch.supplement {
+                check(recovery::eligible(state, id), "不可替换已通过或高风险主张")?;
+                state.risks.remove(&id);
+                state.claims.remove(&id);
+            }
             let item = &state.input.candidates[id - 1];
             let mut reasons = BTreeSet::new();
             let mut cited = BTreeSet::new();

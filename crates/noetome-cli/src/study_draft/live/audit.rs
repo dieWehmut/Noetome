@@ -223,6 +223,7 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
     let current = store::open(work)?;
     let mut state = initial.clone();
     let mut attempts = Vec::new();
+    let mut numbered_review = false;
     let mut retry = false;
     let mut missing = None;
     for (index, attempt) in history.iter().enumerate() {
@@ -232,6 +233,14 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
             index as u32 + 1,
             &attempt.request.key.request_id,
         )?;
+        if prepared.numbered && prepared.request.request_sha256 != attempt.request.request_sha256 {
+            prepared = wire::quoted(
+                work,
+                &state,
+                index as u32 + 1,
+                &attempt.request.key.request_id,
+            )?;
+        }
         let legacy =
             index == 0 && prepared.request.request_sha256 != attempt.request.request_sha256;
         if legacy {
@@ -247,6 +256,11 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
             state.process(action, &bytes)?;
             if legacy {
                 state.queue_revisit();
+            }
+            numbered_review |= prepared.numbered;
+            if numbered_review && prepared.stage == "review" {
+                state.queue_supplements()?;
+                state.queue_support()?;
             }
         } else if state.apply_action() == review::REVISIT {
             state.batches.remove(state.reviewed);

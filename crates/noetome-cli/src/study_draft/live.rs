@@ -7,6 +7,7 @@ use crate::project::ProjectError;
 use std::time::Duration;
 
 mod audit;
+mod spans;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -208,12 +209,25 @@ fn drive(
                 format!("本次未通过：{}。已停止，详见 live status。", decision.code).into(),
             );
         };
+        let before = (
+            state.apply_action() == review::SUPPLEMENT,
+            state.checking_support(),
+        );
         store::append_at(work, state.apply_action(), &bytes, Some(&state.head))?;
         audit = audit::load(work, initial, budget)?;
         check(
             !audit.retry && audit.missing.is_none(),
             "检查点未确认，已停止",
         )?;
+        // Crossing into or out of supplemental review needs a fresh click.
+        if before
+            != (
+                audit.state.apply_action() == review::SUPPLEMENT,
+                audit.state.checking_support(),
+            )
+        {
+            break;
+        }
     }
     audit.report(work)
 }

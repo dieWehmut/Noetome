@@ -14,6 +14,7 @@ pub mod live;
 mod organize;
 mod review;
 mod store;
+mod support;
 #[cfg(test)]
 mod tests;
 mod vault;
@@ -78,6 +79,7 @@ struct State {
     revision: u32,
     batches: Vec<Batch>,
     reviewed: usize,
+    support: support::Support,
     claims: BTreeMap<usize, Claim>,
     risks: BTreeMap<usize, String>,
     coordination: Option<Coordination>,
@@ -126,6 +128,9 @@ impl State {
         if let Some(batch) = self.batches.get(self.reviewed) {
             return Ok(Some(self.review_request(batch)?));
         }
+        if self.checking_support() {
+            return Ok(Some(self.support_request()?));
+        }
         if self.plan.is_some() {
             return Ok(None);
         }
@@ -167,7 +172,7 @@ impl State {
         };
         Ok(
             json!({"version":1,"mode":"offline_unverified","human_review":"pending","job":self.job,"revision":self.revision,"head":self.head,"stage":stage,
-            "runs":self.input.counts(),"reviewed_batches":self.reviewed,"claims":self.claims.len(),"isolated":self.risks.len()+self.holds.len(),"concepts":self.roots.len(),
+            "support_review":self.support_status(),"supplement":self.apply_action()==review::SUPPLEMENT,"runs":self.input.counts(),"reviewed_batches":self.reviewed,"claims":self.claims.len(),"isolated":self.risks.len()+self.holds.len(),"concepts":self.roots.len(),
             "topics":self.plan.as_ref().map_or(0,|plan|plan.topics.len()),
             "forecast":{"review_batches":self.batches.len(),"review_request_bytes":bytes,"peak_review_bytes":peak,"requests":self.batches.len()+2,"reserve":reserve}}),
         )
@@ -201,6 +206,14 @@ impl State {
                 .push(self.coordination.take().ok_or("尚未完成协调")?);
             self.coordinate(serde_json::from_str(raw)?, "manual")?;
         } else {
+            if action == support::ACTION {
+                self.queue_support()?;
+                check(self.checking_support(), "解释复核阶段不符")?;
+            }
+            if action == review::SUPPLEMENT {
+                self.queue_supplements()?;
+                check(self.apply_action() == review::SUPPLEMENT, "无对应补核批次")?;
+            }
             if action == review::REVISIT {
                 check(self.queue_revisit(), "无可替换的首批核对")?;
                 self.claims.clear();
@@ -211,6 +224,9 @@ impl State {
             check(request.digest == envelope.digest, "批次摘要不符")?;
             match request.stage {
                 "review" => serde_json::from_str::<Review>(raw)?.apply(self, &request.ticket)?,
+                "coordinate" if action == support::ACTION => {
+                    self.apply_support(raw, &request.ticket)?
+                }
                 "coordinate" => self.coordinate(serde_json::from_str(raw)?, &request.ticket)?,
                 "plan" => self.organize(serde_json::from_str(raw)?, &request.ticket)?,
                 _ => return Err("未知阶段".into()),

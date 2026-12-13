@@ -3,6 +3,8 @@ use crate::production_budget::{BudgetAttemptState, BudgetAuthority};
 use import::{Candidate, Evidence};
 
 mod quality;
+mod recovery_flow;
+mod support_flow;
 
 const SYNTHETIC: &str = "synthetic-only-placeholder";
 
