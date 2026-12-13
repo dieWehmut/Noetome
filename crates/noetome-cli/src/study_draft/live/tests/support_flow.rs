@@ -212,6 +212,15 @@ fn equivalent_whole_statements_need_positive_evidence_and_an_explicit_merge() {
         .unwrap();
     let current = fixture.audit().unwrap().state;
     assert!(current.coordination.is_none());
+    let mut opposite = current.clone();
+    let claim = opposite.claims.get_mut(&2).unwrap();
+    claim.relation = "不属于".into();
+    claim.detail = "学习材料不属于样例类别。".into();
+    assert!(
+        opposite
+            .coordinate(serde_json::from_value(group.clone()).unwrap(), "demo")
+            .is_err()
+    );
     let mut different = current.clone();
     different.input.candidates[1]
         .conditions

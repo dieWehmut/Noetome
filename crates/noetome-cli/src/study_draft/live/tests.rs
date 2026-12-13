@@ -2,6 +2,7 @@ use super::*;
 use crate::production_budget::{BudgetAttemptState, BudgetAuthority};
 use import::{Candidate, Evidence};
 
+mod local_outline;
 mod parallel_flow;
 mod quality;
 mod recovery_flow;

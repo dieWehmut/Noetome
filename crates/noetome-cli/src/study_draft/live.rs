@@ -118,6 +118,33 @@ pub fn status(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
     audit::load(&root, &initial, &mut budget)?.report(&root)
 }
 
+/// Called with the work lock held by the desktop session or the CLI.
+/// Recheck the exact receipts and bind to the previously displayed edition.
+pub fn local_vault(
+    work: &Path,
+    main: &Path,
+    overlap: &Path,
+    output: &Path,
+    expected: &str,
+    verify: bool,
+) -> Result<Value> {
+    let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
+    let audit = audit::load(&root, &initial, &mut budget)?;
+    let state = audit.local_edition(&root)?;
+    check(
+        state
+            .edition
+            .as_ref()
+            .is_some_and(|ed| ed.digest == expected),
+        "本地编排在确认后发生变化",
+    )?;
+    if verify {
+        vault::verify(&state, output)
+    } else {
+        vault::export(&state, &root, output)
+    }
+}
+
 fn recover(work: &Path, initial: &State, budget: &mut DraftBudget) -> Result<Value> {
     let _lock = lock(work)?;
     let audit = audit::load(work, initial, budget)?;
@@ -280,6 +307,18 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value> {
         return Err(HELP.into());
     };
     match (action.to_str(), rest) {
+        (Some("local-export" | "local-verify"), [work, main, overlap, output, digest]) => {
+            let work = Path::new(work);
+            let _lock = lock(&work_root(work)?)?;
+            local_vault(
+                work,
+                Path::new(main),
+                Path::new(overlap),
+                Path::new(output),
+                digest.to_str().ok_or("本地编排摘要无效")?,
+                action == "local-verify",
+            )
+        }
         (Some("pause"), [work]) => pause(Path::new(work)),
         (Some("status"), [work, main, overlap]) => {
             status(Path::new(work), Path::new(main), Path::new(overlap))

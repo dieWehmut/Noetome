@@ -68,6 +68,9 @@ fn name(state: &State, key: usize) -> String {
 }
 
 fn title(state: &State, key: usize) -> String {
+    if state.edition.is_some() {
+        return name(state, key);
+    }
     let claim = &state.claims[&key];
     format!(
         "{} · {} {}",
@@ -83,7 +86,12 @@ pub(super) fn topic(state: &State, head: usize) -> String {
         .as_ref()
         .and_then(|plan| plan.topics.iter().position(|topic| topic.0 == head))
         .map_or(head, |index| index + 1);
-    let slug = name(state, head)
+    let slug = state
+        .edition
+        .as_ref()
+        .and_then(|ed| ed.titles.get(&head))
+        .cloned()
+        .unwrap_or_else(|| name(state, head))
         .chars()
         .filter(|letter| {
             letter.is_ascii_alphanumeric() || ('\u{3400}'..='\u{9fff}').contains(letter)
@@ -100,8 +108,17 @@ fn page(heading: &str) -> String {
     format!("# {heading}\n\n> **{NOTICE}** {BOUNDARY}\n\n")
 }
 
+fn lesson_title(state: &State, head: usize) -> String {
+    state
+        .edition
+        .as_ref()
+        .and_then(|ed| ed.titles.get(&head))
+        .cloned()
+        .unwrap_or_else(|| title(state, head))
+}
+
 fn lesson(state: &State, head: usize) -> String {
-    format!("[[{}|{}]]", topic(state, head), title(state, head))
+    format!("[[{}|{}]]", topic(state, head), lesson_title(state, head))
 }
 
 fn concept(state: &State, head: usize, key: usize) -> String {
@@ -160,7 +177,7 @@ fn lessons(state: &State, plan: &Plan, notes: &mut Notes, home: &mut String) -> 
     let mut details = BTreeSet::new();
     for (index, &(head, ref ids, ref after)) in plan.topics.iter().enumerate() {
         writeln!(home, "{}. {}", index + 1, lesson(state, head))?;
-        let mut note = page(&title(state, head));
+        let mut note = page(&lesson_title(state, head));
         writeln!(note, "[[首页|学习路径]]\n")?;
         if !after.is_empty() {
             let prerequisites = after
@@ -180,6 +197,16 @@ fn lessons(state: &State, plan: &Plan, notes: &mut Notes, home: &mut String) -> 
                     "正文重复归属",
                 )?;
                 if let Some(kind) = kind {
+                    if state.parallel(key) {
+                        write!(
+                            note,
+                            "**同段对读** {}{}",
+                            plain(&state.item(key).name),
+                            limits(state.item(key))
+                        )?;
+                        finish_block(&mut note, state, key)?;
+                        continue;
+                    }
                     write!(
                         note,
                         "**{}** {}",
@@ -259,6 +286,13 @@ fn sources(state: &State, placements: &Placements) -> Result<String> {
         let mut links = Vec::new();
         for slot in 0..3 {
             let key = number + slot * state.input.candidates.len();
+            if state.parallel(key) {
+                writeln!(
+                    note,
+                    "**同段另一表述** {}\n",
+                    plain(&state.claims[&key].detail)
+                )?;
+            }
             if let Some(&(head, root)) = placements.get(&key) {
                 links.push(concept(state, head, root));
             } else if state.claims.contains_key(&key) {
@@ -288,6 +322,27 @@ fn render(state: &State) -> Result<Notes> {
     let mut notes = Notes::new();
     let mut home = page("学习路径");
     writeln!(home, "{GUIDE}\n")?;
+    if let Some(ed) = &state.edition {
+        writeln!(
+            home,
+            "> **本地编排** · 云端已复核拟入正文的解释，协调完成 {} / {} 批后因单次用量超限停机。其余协调与学习顺序取自本地提纲，未经人工签署。\n",
+            ed.confirmed_packets, ed.total_packets
+        )?;
+    }
+    if let Some(ed) = &state.edition
+        && !ed.missing_pages.is_empty()
+    {
+        let pages = ed
+            .missing_pages
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("、");
+        writeln!(
+            home,
+            "> **阅读缺口** · 物理页 {pages} 尚无正文。请结合原书和[[风险清单]]阅读。\n"
+        )?;
+    }
     let placements = lessons(state, plan, &mut notes, &mut home)?;
     let mut risk = page("风险清单");
     writeln!(risk, "[[首页]] · {RISK_GUIDE}\n")?;
@@ -382,8 +437,11 @@ fn render(state: &State) -> Result<Notes> {
         .iter()
         .map(|(name, body)| (name, hash(body.as_bytes())))
         .collect::<BTreeMap<_, _>>();
-    let manifest = json!({"notice":NOTICE,"scope":BOUNDARY,"status":state.status()?,"files":hashes,"input":state.input,"claims":ledger,
+    let mut manifest = json!({"notice":NOTICE,"scope":BOUNDARY,"status":state.status()?,"files":hashes,"input":state.input,"claims":ledger,
         "covered":covered.len(),"partial":partial,"coordination":state.coordination,"plan":plan});
+    if let Some(ed) = &state.edition {
+        manifest["local_outline"] = json!(ed);
+    }
     notes.insert("对账.json".into(), manifest.to_string());
     Ok(notes)
 }

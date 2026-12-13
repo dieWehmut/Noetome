@@ -16,6 +16,9 @@ pub(super) struct Sections {
 }
 
 impl Sections {
+    pub(super) fn checkpoint(&self) -> (Vec<Group>, usize, usize) {
+        (self.groups.clone(), self.cursor, self.packets.len())
+    }
     fn current(&self) -> &[Value] {
         &self.packets[self.cursor]
     }
@@ -227,9 +230,14 @@ impl State {
             )?;
             // Prevent committing a packet that can never pass export. A
             // repeated explanation needs an explicit duplicate decision.
+            let processed: BTreeSet<_> = parts.packets[..=parts.cursor]
+                .iter()
+                .flatten()
+                .map(row_id)
+                .collect();
             let mut texts = BTreeSet::new();
             for (&root, members) in &candidate.roots {
-                if !allowed.contains(&root) {
+                if !processed.contains(&root) {
                     continue;
                 }
                 for id in std::iter::once(root).chain(

@@ -108,7 +108,7 @@ impl<'a> Reader<'a> {
     }
 
     fn lesson(&mut self, state: &State, head: usize) -> Result<()> {
-        self.link(&topic(state, head), None, Some(&title(state, head)))
+        self.link(&topic(state, head), None, Some(&lesson_title(state, head)))
     }
 
     fn concept(&mut self, state: &State, head: usize, root: usize) -> Result<()> {
@@ -137,7 +137,7 @@ fn read_lessons(
         home.take(". ")?;
         home.lesson(state, *head)?;
         home.take("\n")?;
-        let mut note = Reader::open(notes, &topic(state, *head), &title(state, *head))?;
+        let mut note = Reader::open(notes, &topic(state, *head), &lesson_title(state, *head))?;
         note.link("首页", None, Some("学习路径"))?;
         note.take("\n\n")?;
         for (position, key) in after.iter().enumerate() {
@@ -168,6 +168,13 @@ fn read_lessons(
                 )?;
                 let item = state.item(key);
                 if position > 0 {
+                    if state.parallel(key) {
+                        note.take("**同段对读** ")?;
+                        note.field(&item.name)?;
+                        note.limits(item)?;
+                        note.citations(state, key)?;
+                        continue;
+                    }
                     let kind = members[position - 1].1;
                     note.take(&format!("**{}** ", kind.label()))?;
                     note.field(&item.name)?;
@@ -243,6 +250,14 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
         index.take(" · ")?;
         index.field(&item.run)?;
         index.block(&format!("a-{number}"))?;
+        for slot in 0..3 {
+            let key = number + slot * total;
+            if state.parallel(key) {
+                index.take("**同段另一表述** ")?;
+                index.field(&state.claims[&key].detail)?;
+                index.take("\n\n")?;
+            }
+        }
         check(state.claims.contains_key(&number), "候选没有去向")?;
         for key in (number..=total * 3)
             .step_by(total)
@@ -390,7 +405,39 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
     check(notes.len() == plan.topics.len() + 5, "笔记数量不符")?;
     let mut home = Reader::open(notes, "首页", "学习路径")?;
     home.take(&format!("{GUIDE}\n\n"))?;
+    if let Some(ed) = &state.edition {
+        home.take(&format!("> **本地编排** · 云端已复核拟入正文的解释，协调完成 {} / {} 批后因单次用量超限停机。其余协调与学习顺序取自本地提纲，未经人工签署。\n\n",ed.confirmed_packets,ed.total_packets))?;
+    }
+    let mut gaps: BTreeSet<_> = state
+        .input
+        .units
+        .iter()
+        .filter_map(|u| u["page"].as_u64())
+        .collect();
+    if let Some(ed) = &state.edition
+        && !ed.missing_pages.is_empty()
+    {
+        home.take("> **阅读缺口** · 物理页 ")?;
+        for (i, &page) in ed.missing_pages.iter().enumerate() {
+            if i > 0 {
+                home.take("、")?;
+            }
+            check(home.number()? == page, "阅读缺口页号不符")?;
+        }
+        home.take(" 尚无正文。请结合原书和[[风险清单]]阅读。\n\n")?;
+    }
     let found = read_lessons(state, notes, plan, &mut home)?;
+    if let Some(ed) = &state.edition {
+        for &id in found.keys() {
+            gaps.remove(&(state.item(id).page as u64));
+        }
+        check(
+            gaps.iter()
+                .copied()
+                .eq(ed.missing_pages.iter().map(|p| *p as u64)),
+            "缺页对账不符",
+        )?;
+    }
     let evidence = read_sources(state, notes, &found)?;
     let manifest: Value = serde_json::from_str(notes.get("对账.json").ok_or("缺对账清单")?)?;
     read_dispositions(state, notes, &found, &manifest)?;
@@ -420,6 +467,7 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
             && manifest["input"] == serde_json::to_value(&state.input)?
             && manifest["plan"] == serde_json::to_value(plan)?
             && manifest["coordination"] == serde_json::to_value(&state.coordination)?
+            && manifest["local_outline"] == json!(state.edition)
             && manifest["status"] == state.status()?,
         "投影对账不符",
     )?;

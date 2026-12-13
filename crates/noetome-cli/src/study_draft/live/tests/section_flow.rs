@@ -1,6 +1,6 @@
 use super::*;
 
-fn prepared_chapter() -> Fixture {
+pub(super) fn prepared_chapter() -> Fixture {
     let fixture = Fixture::custom(|input| {
         let sample = input.candidates[0].clone();
         input.candidates = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥甲"
@@ -50,7 +50,7 @@ fn prepared_chapter() -> Fixture {
     fixture
 }
 
-fn coordinate_packet(q: Value) -> TransportResult {
+pub(super) fn coordinate_packet(q: Value) -> TransportResult {
     let rows = q["rows"].as_array().unwrap();
     let groups = if rows[0][0] == 1 {
         assert!(rows.iter().any(|r| r[0] == 23));
@@ -252,4 +252,78 @@ fn unsplittable_three_row_plan_timeout_stops_even_with_limit_48() {
     let resumed = fixture.drive(1, true, plan_packet).unwrap();
     assert_eq!(resumed["sections"]["completed"], 1);
     assert_eq!(resumed["budget"]["unknown_tokens"], unknown);
+}
+
+#[test]
+fn overrun_only_exposes_a_bound_local_edition_and_never_unlocks_the_budget() {
+    let f = prepared_chapter();
+    f.drive(1, false, coordinate_packet).unwrap();
+    let audit = f.audit().unwrap();
+    let bytes = serde_json::to_vec(&json!({
+        "version":1,"job":audit.state.job,"head":audit.state.head,
+        "groups":[],"hold":[[22,"需要对照图表重新核实"]],
+        "topics":[[1,"分类总览",(1..=21).collect::<Vec<_>>(),[]]]
+    }))
+    .unwrap();
+    let path = f.work.join(local::FILE);
+    files::write(&path, &bytes).unwrap();
+    assert!(audit.local_edition(&f.work).is_err());
+    assert!(audit.report(&f.work).unwrap()["local_outline"].is_null());
+    assert!(
+        f.drive(48, false, |q| {
+            let mut body = chat(&json!({"ticket":q["ticket"],"groups":[]}).to_string());
+            body["usage"] =
+                json!({"prompt_tokens":489,"completion_tokens":8526,"total_tokens":9015});
+            transport(body)
+        })
+        .is_err()
+    );
+    let stopped = f.audit().unwrap();
+    assert!(stopped.window.request_overrun && stopped.retry);
+    let report = stopped.report(&f.work).unwrap();
+    assert_eq!(report["local_outline"]["digest"], hash(&bytes));
+    assert_eq!(report["blocked"], true);
+    let edition = stopped.local_edition(&f.work).unwrap();
+    assert!(edition.risks.contains_key(&22));
+    let out = f.root.join("local-output");
+    vault::export(&edition, &f.work, &out).unwrap();
+    vault::verify(&edition, &out).unwrap();
+    assert!(f.drive(1, true, |_| panic!("不得解锁外发")).is_err());
+    let after = f.audit().unwrap();
+    assert_eq!(after.window.known_tokens, stopped.window.known_tokens);
+    assert_eq!(after.state.head, audit.state.head);
+    assert!(after.state.plan.is_none());
+    fs::write(path, b"{}").unwrap();
+    let stale = after.report(&f.work).unwrap();
+    assert_eq!(stale["blocked"], true);
+    assert_eq!(stale["local_outline_invalid"], true);
+    assert!(stale["local_outline"].is_null());
+}
+
+#[test]
+fn parallel_formulations_need_an_explicit_member_and_the_same_source_passage() {
+    let f = prepared_chapter();
+    f.drive(1, false, coordinate_packet).unwrap();
+    let mut state = f.audit().unwrap().state;
+    let outline = serde_json::to_vec(&json!({
+        "version":1,"job":state.job,"head":state.head,
+        "groups":[[16,[[22,"condition","同页同段限定表达保留"]]]],"parallel":[22],
+        "topics":[[1,"模拟章节",(1..=21).collect::<Vec<_>>(),[]]]
+    }))
+    .unwrap();
+    assert!(local::project(&state, &outline).is_err());
+    state.input.candidates[21].run = "overlapping".into();
+    assert!(local::project(&state, &outline).is_err());
+    state.input.candidates[21].page = state.item(16).page;
+    let projected = local::project(&state, &outline).unwrap();
+    let out = f.root.join("alternate");
+    vault::export(&projected, &f.work, &out).unwrap();
+    vault::verify(&projected, &out).unwrap();
+    assert!(
+        fs::read_to_string(out.join("来源索引.md"))
+            .unwrap()
+            .contains("同段另一表述")
+    );
+    state.input.candidates[21].evidence[0].quote = "Unrelated statement".into();
+    assert!(local::project(&state, &outline).is_err());
 }

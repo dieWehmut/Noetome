@@ -204,6 +204,7 @@ mod tests {
             reviewed: 0,
             support: Default::default(),
             sections: None,
+            edition: None,
 
             claims,
             risks,

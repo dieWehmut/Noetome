@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 mod files;
 mod import;
 pub mod live;
+mod local;
 mod organize;
 mod review;
 mod sections;
@@ -82,6 +83,7 @@ struct State {
     reviewed: usize,
     support: support::Support,
     sections: Option<sections::Sections>,
+    edition: Option<local::Edition>,
     claims: BTreeMap<usize, Claim>,
     risks: BTreeMap<usize, String>,
     coordination: Option<Coordination>,
@@ -303,7 +305,7 @@ pub fn verify(work: &Path, output: &Path) -> Result<Value> {
     vault::verify(&store::open(work)?, output)
 }
 
-const HELP: &str = "noetome draft init <新工作目录> <原项目> <run> [<重叠项目> <run>]\nnoetome draft status|next|identities <工作目录>\nnoetome draft apply|correct <工作目录> <响应.json>\nnoetome draft undo <工作目录> <head>\nnoetome draft export|verify <工作目录> <隔离 Vault>\nnoetome draft live run|resume <工作目录> <次数> <主项目> <重叠项目>\nnoetome draft live status|recheck <工作目录> <主项目> <重叠项目>\nnoetome draft live pause <工作目录>\n仅 Windows live run/resume 调用模型。均待人工复核。";
+const HELP: &str = "noetome draft init <新工作目录> <原项目> <run> [<重叠项目> <run>]\nnoetome draft status|next|identities <工作目录>\nnoetome draft apply|correct <工作目录> <响应.json>\nnoetome draft undo <工作目录> <head>\nnoetome draft export|verify <工作目录> <隔离 Vault>\nnoetome draft live run|resume <工作目录> <次数> <主项目> <重叠项目>\nnoetome draft live status|recheck <工作目录> <主项目> <重叠项目>\nnoetome draft live pause <工作目录>\nnoetome draft live local-export|local-verify <工作目录> <主项目> <重叠项目> <隔离 Vault> <编排摘要>\n仅 Windows live run/resume 调用模型。均待人工复核。";
 
 pub fn execute(args: &[OsString]) -> Result<String> {
     let Some((verb, rest)) = args.split_first() else {

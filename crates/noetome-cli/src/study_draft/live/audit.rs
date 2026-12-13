@@ -13,6 +13,17 @@ pub(super) struct Audit {
 }
 
 impl Audit {
+    pub(super) fn local_edition(&self, work: &Path) -> Result<State> {
+        check(
+            self.window.request_overrun
+                && !self.trial_required
+                && self.missing.is_none()
+                && self.window.pending_calls == 0,
+            "本地编排要求已停机且已完整结算的检查点",
+        )?;
+        local::read(work, &self.state)
+    }
+
     pub fn report(&self, work: &Path) -> Result<Value> {
         let mut report = self.state.status()?;
         let next = self.state.next().and_then(|request| {
@@ -42,6 +53,12 @@ impl Audit {
                     reservation.is_some_and(|tokens| self.window.available_tokens < tokens)
                 })
         );
+        if self.window.request_overrun && work.join(local::FILE).try_exists()? {
+            match self.local_edition(work) {
+                Ok(edition) => report["local_outline"] = edition.edition_summary(),
+                Err(_) => report["local_outline_invalid"] = json!(true),
+            }
+        }
         let control = store::pause_state(work)?;
         check(control.job == self.state.job, "暂停作业已变化")?;
         report["paused"] = json!(control.paused);

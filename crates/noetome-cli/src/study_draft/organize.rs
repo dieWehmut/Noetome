@@ -151,13 +151,21 @@ impl State {
                 if *kind == Kind::Duplicate {
                     let primary = &self.claims[root];
                     let member = &self.claims[key];
-                    let same_triple = primary.subject == member.subject
-                        && primary.relation == member.relation
-                        && primary.object == member.object;
+                    // A positive second pass is not sufficient to equate two
+                    // different predicates. Require the same endpoints and
+                    // the same reviewed wording or the complete source claim.
+                    let whole = self.item(*root).text.trim().trim_end_matches(['。', '.']);
+                    let shared = primary.detail == member.detail
+                        || (!whole.is_empty()
+                            && primary.detail.contains(whole)
+                            && member.detail.contains(whole));
                     check(
                         facts.contains_key(root)
                             && facts.get(root) == facts.get(key)
-                            && (same_triple || self.support.complete()),
+                            && primary.subject == member.subject
+                            && primary.object == member.object
+                            && (primary.relation == member.relation
+                                || (self.support.complete() && shared)),
                         "完整原主张或限定不同、已拆分或尚未复核，不能判为重复",
                     )?;
                 }
