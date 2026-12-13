@@ -1,176 +1,197 @@
 use super::*;
+use import::Candidate;
 use organize::Kind;
 use std::fmt::Write;
 
-const BANNER: &str = "> **待人工复核 · 离线输入，未验证真实模型或科学正确性。**\n\n";
+mod audit;
+#[cfg(test)]
+mod tests;
+
+const NOTICE: &str = "学习草稿 · 待人工复核";
+const BOUNDARY: &str =
+    "科学质量未验。输入可能来自模型或离线记录。导出仅核验本地投影，模型回执请在正式作业中查验。";
+const GUIDE: &str = "从第一节开始，按“下一节”顺读。点〔编号〕查看原文与页码。";
+const SOURCE_GUIDE: &str =
+    "按物理页定位，原页 UTF-8 字节范围左闭右开。换行等控制字符显示为空格，逐字原文见对账文件。";
+const RISK_GUIDE: &str =
+    "以下内容仅供定位，不能作为正文依据。图表、公式、版面及缺字须对照原书核验。";
 type Notes = BTreeMap<String, String>;
+type Placements = BTreeMap<usize, (usize, usize)>;
+
+fn display(letter: char) -> char {
+    match letter {
+        '\u{061c}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{feff}' => ' ',
+        value if value.is_control() => ' ',
+        value => value,
+    }
+}
 
 fn plain(text: &str) -> String {
     let mut result = String::new();
-    for letter in text.chars() {
-        match letter {
-            '\n' | '\r' | '\t' => result.push(' '),
-            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' => {
-                result.push(' ')
-            }
-            value if value.is_control() => result.push(' '),
-            value
-                if value.is_ascii_punctuation()
-                    && !matches!(value, ',' | ';' | '?' | '(' | ')' | '-') =>
-            {
-                write!(result, "&#{};", value as u32).expect("string write");
-            }
-            value => result.push(value),
+    for letter in text.chars().map(display) {
+        if (letter.is_ascii_punctuation() && !matches!(letter, ',' | ';' | '?'))
+            || (result.is_empty() && letter == ' ')
+        {
+            write!(result, "&#{};", letter as u32).expect("string write");
+        } else {
+            result.push(letter);
         }
     }
     result
 }
 
-fn proof_id(id: &str) -> String {
-    format!("e-{}", &hash(id.as_bytes())[..24])
+fn label(text: &str) -> String {
+    let safe = text.chars().map(display).map(|letter| {
+        if letter.is_ascii_punctuation() && !matches!(letter, '-' | '(' | ')' | ',') {
+            char::from_u32(letter as u32 + 0xfee0).expect("fullwidth punctuation")
+        } else {
+            letter
+        }
+    });
+    safe.collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn name(state: &State, key: usize) -> String {
+    let claim = &state.claims[&key];
+    [&state.item(key).name, &claim.subject, &claim.object]
+        .into_iter()
+        .map(|word| label(word))
+        .find(|word| !matches!(word.as_str(), "" | "我们" | "有些生物" | "核对"))
+        .unwrap_or_else(|| format!("概念 {key}"))
+}
+
+fn title(state: &State, key: usize) -> String {
+    let claim = &state.claims[&key];
+    format!(
+        "{} · {} {}",
+        name(state, key),
+        label(&claim.relation),
+        label(&claim.object)
+    )
 }
 
 pub(super) fn topic(state: &State, head: usize) -> String {
-    let title = state.claims[&head]
-        .subject
+    let number = state
+        .plan
+        .as_ref()
+        .and_then(|plan| plan.topics.iter().position(|topic| topic.0 == head))
+        .map_or(head, |index| index + 1);
+    let slug = name(state, head)
         .chars()
-        .filter(|letter| letter.is_alphanumeric())
+        .filter(|letter| {
+            letter.is_ascii_alphanumeric() || ('\u{3400}'..='\u{9fff}').contains(letter)
+        })
         .take(14)
         .collect::<String>();
-    format!("主题-{title}-{}", state.stable_id(head))
+    format!(
+        "{number:02}-{}",
+        if slug.is_empty() { "主题" } else { &slug }
+    )
 }
 
-fn link(state: &State, head: usize, key: usize) -> String {
+fn page(heading: &str) -> String {
+    format!("# {heading}\n\n> **{NOTICE}** {BOUNDARY}\n\n")
+}
+
+fn lesson(state: &State, head: usize) -> String {
+    format!("[[{}|{}]]", topic(state, head), title(state, head))
+}
+
+fn concept(state: &State, head: usize, key: usize) -> String {
     format!(
         "[[{}#^{}|{}]]",
         topic(state, head),
         state.stable_id(key),
-        plain(&state.claims[&key].subject)
+        title(state, key)
     )
 }
 
-fn citations(state: &State, key: usize) -> String {
-    let item = state.item(key);
-    item.evidence
-        .iter()
-        .enumerate()
-        .map(|(index, proof)| {
-            format!(
-                "[[来源索引#^{}|第{}页·{}]]",
-                proof_id(&proof.id),
-                item.page,
-                index + 1
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("、")
+fn proof_id(item: &Candidate, slot: usize) -> String {
+    let proof = &item.evidence[slot - 1];
+    let digest = hash(format!("{}:{}:{}:{slot}", item.run, item.atom, proof.id).as_bytes());
+    format!("e-{}", &digest[..24])
 }
 
-fn explain(state: &State, key: usize) -> String {
-    let claim = &state.claims[&key];
-    let item = state.item(key);
-    let limits = if item.conditions.is_empty() {
-        String::new()
+fn citation_number(number: usize, item: &Candidate, slot: usize) -> String {
+    if item.evidence.len() == 1 {
+        format!("〔{number}〕")
     } else {
-        format!(" **限定**：{}。", plain(&item.conditions.join("；")))
-    };
-    format!(
-        "{}{} {}",
-        plain(&claim.detail),
-        limits,
-        citations(state, key)
-    )
+        format!("〔{number}·{slot}〕")
+    }
 }
 
-fn render(state: &State) -> Result<Notes> {
-    let plan = state.plan.as_ref().ok_or("尚未完整编排")?;
-    let mut notes = Notes::new();
-    let mut home = format!(
-        "# 学习路径\n\n{BANNER}按下列次序学习。每个主题从核心对象出发，列出前提、互补解释和可回查的物理页。\n\n"
-    );
-    let mut sources = format!(
-        "# 来源索引\n\n{BANNER}[[首页]] · 原页 UTF-8 字节范围为左闭右开；换行在阅读视图中折为空格，逐字原文见对账文件。\n\n"
-    );
-    for source in &state.input.sources {
-        writeln!(
-            sources,
-            "- {} · {} · {}",
-            plain(source["scope"]["display_name"].as_str().ok_or("缺来源名")?),
-            source["scope"]["source_sha256"],
-            source["run"]
+fn finish_block(note: &mut String, state: &State, key: usize) -> Result<()> {
+    let item = state.item(key);
+    let number = (key - 1) % state.input.candidates.len() + 1;
+    for &slot in &state.claims[&key].refs {
+        write!(
+            note,
+            " [[来源索引#^{}|{}]]",
+            proof_id(item, slot),
+            citation_number(number, item, slot)
         )?;
     }
-    let mut risk = format!(
-        "# 风险清单\n\n{BANNER}[[首页]] · 仅定位，不作正文依据。图表、公式、版面及缺字须对照原书核验。\n\n"
-    );
-    let mut placements = BTreeMap::new();
+    writeln!(note, " ^{}\n", state.stable_id(key))?;
+    Ok(())
+}
+
+fn limits(item: &Candidate) -> String {
+    let mut limits = String::new();
+    if !item.conditions.is_empty() {
+        limits.push_str(" **限定** ");
+        limits.push_str(&plain(&item.conditions.join("；")));
+    }
+    if !item.measure.is_null() {
+        limits.push_str(" **量值** ");
+        limits.push_str(&plain(&item.measure.to_string()));
+    }
+    limits
+}
+
+fn lessons(state: &State, plan: &Plan, notes: &mut Notes, home: &mut String) -> Result<Placements> {
+    let mut placements = Placements::new();
     let mut details = BTreeSet::new();
-    for (index, (head, ids, after)) in plan.topics.iter().enumerate() {
-        let title = plain(&state.claims[head].subject);
-        let map = ids
-            .iter()
-            .map(|key| link(state, *head, *key))
-            .collect::<Vec<_>>()
-            .join("、");
-        writeln!(
-            home,
-            "{}. {} · {} 个核心对象\n",
-            index + 1,
-            link(state, *head, *head),
-            ids.len()
-        )?;
-        let mut note = format!("# {title}\n\n{BANNER}[[首页|学习路径]] · [[风险清单]]\n\n");
+    for (index, &(head, ref ids, ref after)) in plan.topics.iter().enumerate() {
+        writeln!(home, "{}. {}", index + 1, lesson(state, head))?;
+        let mut note = page(&title(state, head));
+        writeln!(note, "[[首页|学习路径]]\n")?;
         if !after.is_empty() {
             let prerequisites = after
                 .iter()
-                .map(|key| link(state, *key, *key))
-                .collect::<Vec<_>>()
-                .join("、");
-            writeln!(note, "先掌握：{prerequisites}\n")?;
+                .map(|&key| lesson(state, key))
+                .collect::<Vec<_>>();
+            writeln!(note, "先掌握 {}\n", prerequisites.join(" · "))?;
         }
-        writeln!(note, "本节：{map}\n")?;
         for &root in ids {
-            let members = &state.roots[&root];
-            let subject = &state.claims[&root].subject;
-            writeln!(note, "## {}\n", plain(subject))?;
-            let aliases = std::iter::once(root)
-                .chain(members.iter().map(|member| member.0))
-                .map(|key| &state.item(key).name)
-                .filter(|name| *name != subject)
-                .collect::<BTreeSet<_>>();
-            if !aliases.is_empty() {
-                writeln!(
-                    note,
-                    "原概念名：{}\n",
-                    aliases
-                        .into_iter()
-                        .map(|name| plain(name))
-                        .collect::<Vec<_>>()
-                        .join("、")
+            writeln!(note, "## {}\n", title(state, root))?;
+            let members = state.roots[&root]
+                .iter()
+                .map(|&(key, kind, _)| (key, Some(kind)));
+            for (key, kind) in std::iter::once((root, None)).chain(members) {
+                check(
+                    placements.insert(key, (head, root)).is_none(),
+                    "正文重复归属",
                 )?;
-            }
-            writeln!(
-                note,
-                "{} ^{}\n",
-                explain(state, root),
-                state.stable_id(root)
-            )?;
-            placements.insert(root, (*head, root));
-            for &(key, kind, _) in members {
-                placements.insert(key, (*head, root));
-                let content = if kind == Kind::Duplicate {
-                    citations(state, key)
-                } else {
-                    explain(state, key)
-                };
-                writeln!(note, "**{}**：{}\n", kind.label(), content)?;
-            }
-            for key in std::iter::once(root).chain(
-                members
-                    .iter()
-                    .filter(|member| member.1 != Kind::Duplicate)
-                    .map(|member| member.0),
-            ) {
+                if let Some(kind) = kind {
+                    write!(
+                        note,
+                        "**{}** {}",
+                        kind.label(),
+                        plain(&state.item(key).name)
+                    )?;
+                    if kind == Kind::Duplicate {
+                        finish_block(&mut note, state, key)?;
+                        continue;
+                    }
+                    note.push_str("　");
+                }
                 let detail = &state.claims[&key].detail;
                 let normalized = detail
                     .chars()
@@ -180,19 +201,105 @@ fn render(state: &State) -> Result<Notes> {
                     review::chinese(detail) >= 20 && details.insert(normalized),
                     "重复规范详解或正文空洞，需重新协调",
                 )?;
+                write!(note, "{}{}", plain(detail), limits(state.item(key)))?;
+                finish_block(&mut note, state, key)?;
             }
         }
-        if let Some((next, _, _)) = plan.topics.get(index + 1) {
-            writeln!(note, "下一节：{}", link(state, *next, *next))?;
+        let map = ids
+            .iter()
+            .map(|&key| concept(state, head, key))
+            .collect::<Vec<_>>();
+        writeln!(note, "本节回看 {}\n", map.join(" · "))?;
+        if index > 0 {
+            writeln!(note, "上一节 {}\n", lesson(state, plan.topics[index - 1].0))?;
         }
-        notes.insert(format!("{}.md", topic(state, *head)), note);
+        if let Some(&(next, _, _)) = plan.topics.get(index + 1) {
+            writeln!(note, "下一节 {}\n", lesson(state, next))?;
+        }
+        notes.insert(format!("{}.md", topic(state, head)), note);
     }
+    check(
+        details.len() >= state.input.candidates.len().div_ceil(20),
+        "正文实质覆盖不足",
+    )?;
+    Ok(placements)
+}
+
+fn sources(state: &State, placements: &Placements) -> Result<String> {
+    let mut note = page("来源索引");
+    writeln!(note, "[[首页]] · {SOURCE_GUIDE}\n")?;
+    for source in &state.input.sources {
+        writeln!(
+            note,
+            "{} · {} · {}\n",
+            plain(source["scope"]["display_name"].as_str().ok_or("缺来源名")?),
+            plain(
+                source["scope"]["source_sha256"]
+                    .as_str()
+                    .ok_or("缺来源指纹")?
+            ),
+            plain(source["run"].as_str().ok_or("缺来源运行")?),
+        )?;
+    }
+    for (index, item) in state.input.candidates.iter().enumerate() {
+        let number = index + 1;
+        writeln!(
+            note,
+            "## {number} · 第 {} 页 · {}\n",
+            item.page,
+            plain(&item.name)
+        )?;
+        writeln!(
+            note,
+            "**原主张** {}{} · {} ^a-{number}\n",
+            plain(&item.text),
+            limits(item),
+            plain(&item.run)
+        )?;
+        let mut links = Vec::new();
+        for slot in 0..3 {
+            let key = number + slot * state.input.candidates.len();
+            if let Some(&(head, root)) = placements.get(&key) {
+                links.push(concept(state, head, root));
+            } else if state.claims.contains_key(&key) {
+                links.push(format!("[[风险清单#^{}|隔离 {key}]]", state.stable_id(key)));
+            }
+        }
+        writeln!(note, "去向 {}\n", links.join(" · "))?;
+        for (slot, proof) in item.evidence.iter().enumerate() {
+            writeln!(
+                note,
+                "{} 第 {} 页 · 字节 {} 至 {} · {}：{} ^{}\n",
+                citation_number(number, item, slot + 1),
+                item.page,
+                proof.start,
+                proof.end,
+                plain(&proof.relation),
+                plain(&proof.quote),
+                proof_id(item, slot + 1),
+            )?;
+        }
+    }
+    Ok(note)
+}
+
+fn render(state: &State) -> Result<Notes> {
+    let plan = state.plan.as_ref().ok_or("尚未完整编排")?;
+    let mut notes = Notes::new();
+    let mut home = page("学习路径");
+    writeln!(home, "{GUIDE}\n")?;
+    let placements = lessons(state, plan, &mut notes, &mut home)?;
+    let mut risk = page("风险清单");
+    writeln!(risk, "[[首页]] · {RISK_GUIDE}\n")?;
     let mut covered = BTreeSet::new();
+    let mut isolated = BTreeSet::new();
     let mut ledger = Vec::new();
+    let total = state.input.candidates.len();
     for (&key, claim) in &state.claims {
         let item = state.item(key);
+        let number = (key - 1) % total + 1;
         let disposition = if let Some(&(head, root)) = placements.get(&key) {
-            covered.insert(&item.atom);
+            covered.insert(number);
             json!({"note":topic(state,head),"canonical":state.stable_id(root)})
         } else {
             let reason = if state.holds.contains(&key) {
@@ -200,79 +307,49 @@ fn render(state: &State) -> Result<Notes> {
             } else {
                 state.risks.get(&key).ok_or("遗漏核对结果")?
             };
-            writeln!(
+            isolated.insert(number);
+            write!(
                 risk,
-                "- **{}** · {}：{} {}",
-                plain(reason),
+                "**隔离 {key}** {} · {}{} **原因** {} [[来源索引#^a-{number}|原主张]]",
                 plain(&item.name),
                 plain(&item.text),
-                citations(state, key)
+                limits(item),
+                plain(reason)
             )?;
+            finish_block(&mut risk, state, key)?;
             json!({"risk":reason})
         };
         ledger.push(json!({"claim":key,"stable_id":state.stable_id(key),"atom":item.atom,"review":claim,"result":disposition}));
     }
+    let partial = covered.intersection(&isolated).count();
     check(
-        !covered.is_empty()
-            && covered.len() * 10 >= state.input.candidates.len()
-            && details.len() >= state.input.candidates.len().div_ceil(20),
+        !covered.is_empty() && covered.len() * 10 >= total,
         "正文实质覆盖不足",
     )?;
-    for (index, item) in state.input.candidates.iter().enumerate() {
-        let mut links = BTreeSet::new();
-        for slot in 0..3 {
-            let key = index + 1 + slot * state.input.candidates.len();
-            if let Some(&(head, root)) = placements.get(&key) {
-                links.insert(link(state, head, root));
-            }
-        }
-        if links.is_empty() {
-            links.insert("[[风险清单]]".into());
-        }
-        writeln!(
-            sources,
-            "\n### 第 {} 页 · {}\n\n{}\n\n原主张（未签署）：{}\n",
-            item.page,
-            plain(&item.name),
-            links.into_iter().collect::<Vec<_>>().join("、"),
-            plain(&item.text)
-        )?;
-        for proof in &item.evidence {
-            writeln!(
-                sources,
-                "第 {} 页 · 字节 {} 至 {} · {}：{} ^{}\n",
-                item.page,
-                proof.start,
-                proof.end,
-                plain(&proof.relation),
-                plain(&proof.quote),
-                proof_id(&proof.id)
-            )?;
-        }
-    }
-    writeln!(risk, "\n## 原始失败、缺回执和未入库候选\n")?;
+    writeln!(risk, "## 原始失败、缺回执和未入库候选\n")?;
     for item in state
         .input
         .attempts
         .iter()
         .filter(|item| item["state"] == "failed")
-        .chain(state.input.rejected.iter())
+        .chain(&state.input.rejected)
     {
-        let name = item["atom"]["concept"].as_str().unwrap_or("历史请求");
         writeln!(
             risk,
-            "- 第 {} 页 · {} · {} · {}",
-            item["page"],
-            plain(name),
+            "第 {} 页 · {} · {} · {}\n",
+            item["page"].as_u64().ok_or("缺历史页码")?,
+            plain(item["atom"]["concept"].as_str().unwrap_or("历史请求")),
             plain(item["reason"].as_str().unwrap_or("未解析")),
-            item["request"]
+            plain(item["request"].as_str().ok_or("缺历史请求")?),
         )?;
     }
-    let mut account = format!("# 导入与核对对账\n\n{BANNER}[[首页]] · [[风险清单]]\n\n");
+    let mut account = page("导入与核对对账");
+    writeln!(account, "[[首页]] · [[风险清单]]\n")?;
     for run in state.input.counts().as_array().ok_or("缺少对账")? {
         writeln!(
             account,
-            "- {} 页，{} 单元：成功 {}，失败 {}。{} 次尝试，缺回执 {}，不可解析或缺失 {}。可解析候选 {}，入库 {}，未入库 {}，证据 {}。",
+            "{} · {} 页，{} 单元：成功 {}，失败 {}。{} 次尝试，缺回执 {}，不可解析或缺失 {}。可解析候选 {}，入库 {}，未入库 {}，证据 {}。\n",
+            plain(run["run"].as_str().ok_or("缺来源运行")?),
             run["pages"],
             run["units"],
             run["confirmed"],
@@ -286,99 +363,29 @@ fn render(state: &State) -> Result<Notes> {
             run["evidence"]
         )?;
     }
+    let summary = format!(
+        "正文涉及 {} / {total} 个已存候选，其中 {partial} 个仅部分收录。共 {} 条主张，隔离 {} 条。",
+        covered.len(),
+        state.claims.len(),
+        state.claims.len() - placements.len()
+    );
+    writeln!(account, "{summary}\n")?;
     writeln!(
         home,
-        "\n正文覆盖 {} / {} 个已存候选，{} 条主张隔离。\n\n[[来源索引]] · [[风险清单]] · [[对账]]",
-        covered.len(),
-        state.input.candidates.len(),
-        state.claims.len() - placements.len()
+        "\n{summary}\n\n[[来源索引]] · [[风险清单]] · [[对账]]\n"
     )?;
     notes.insert("首页.md".into(), home);
     notes.insert("风险清单.md".into(), risk);
-    notes.insert("来源索引.md".into(), sources);
+    notes.insert("来源索引.md".into(), sources(state, &placements)?);
     notes.insert("对账.md".into(), account);
     let hashes = notes
         .iter()
         .map(|(name, body)| (name, hash(body.as_bytes())))
         .collect::<BTreeMap<_, _>>();
-    let manifest = json!({"status":state.status()?,"files":hashes,"input":state.input,"claims":ledger,"covered":covered.len(),"coordination":state.coordination,"plan":plan});
+    let manifest = json!({"notice":NOTICE,"scope":BOUNDARY,"status":state.status()?,"files":hashes,"input":state.input,"claims":ledger,
+        "covered":covered.len(),"partial":partial,"coordination":state.coordination,"plan":plan});
     notes.insert("对账.json".into(), manifest.to_string());
     Ok(notes)
-}
-
-fn audit(state: &State, notes: &Notes) -> Result<Value> {
-    let mut blocks = BTreeMap::new();
-    let mut links = Vec::new();
-    for (name, body) in notes.iter().filter(|(name, _)| name.ends_with(".md")) {
-        check(body.contains(BANNER), "缺少待审声明")?;
-        for line in body.lines() {
-            if let Some((content, key)) = line.rsplit_once(" ^") {
-                check(
-                    !content.is_empty() && blocks.insert(key, (name, content)).is_none(),
-                    "空块或重复标识",
-                )?;
-            }
-            for part in line.split("[[").skip(1) {
-                let (link, _) = part.split_once("]]").ok_or("链接未闭合")?;
-                links.push(link.split('|').next().ok_or("空链接")?);
-            }
-        }
-    }
-    for link in &links {
-        let (target, block) = link
-            .split_once("#^")
-            .map_or((*link, None), |(name, key)| (name, Some(key)));
-        let path = format!("{target}.md");
-        check(
-            notes.contains_key(&path)
-                && block
-                    .is_none_or(|key| blocks.get(key).is_some_and(|(owner, _)| **owner == path)),
-            "链接未命中预期文件或块",
-        )?;
-    }
-    let mut count = 0;
-    for item in &state.input.candidates {
-        for proof in &item.evidence {
-            let (name, line) = blocks.get(proof_id(&proof.id).as_str()).ok_or("无来源块")?;
-            check(
-                *name == "来源索引.md"
-                    && line.contains(&plain(&proof.quote))
-                    && proof.end.checked_sub(proof.start) == Some(proof.quote.len()),
-                "证据原文不符",
-            )?;
-            count += 1;
-        }
-    }
-    check(
-        blocks.len() == state.roots.len() + count,
-        "规范说明或证据块分母不符",
-    )?;
-    for (head, ids, _) in &state.plan.as_ref().ok_or("缺少编排")?.topics {
-        let path = format!("{}.md", topic(state, *head));
-        let body = notes.get(&path).ok_or("缺主题正文")?;
-        for &key in ids {
-            let (owner, line) = blocks
-                .get(state.stable_id(key).as_str())
-                .ok_or("缺规范说明")?;
-            check(
-                **owner == path
-                    && line.contains(&plain(&state.claims[&key].detail))
-                    && line.contains(&citations(state, key)),
-                "规范说明或证据目标错位",
-            )?;
-            for &(member, kind, _) in &state.roots[&key] {
-                check(
-                    body.contains(&citations(state, member))
-                        && (kind == Kind::Duplicate
-                            || body.contains(&plain(&state.claims[&member].detail))),
-                    "遗漏多来源或互补说明",
-                )?;
-            }
-        }
-    }
-    Ok(
-        json!({"human_review":"pending","mode":"offline_unverified","files":notes.len(),"links":links.len(),"concepts":state.roots.len(),"evidence":count,"revision":state.revision}),
-    )
 }
 
 pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
@@ -390,11 +397,12 @@ pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
         let name = entry.file_name().into_string().map_err(|_| "文件名无效")?;
         let reference = expected.get(&name).ok_or("多余导出项")?;
         let body = String::from_utf8(files::read(&entry.path(), reference.len())?)?;
-        check(body == *reference, "正文、证据或清单已改变")?;
         actual.insert(name, body);
     }
     check(actual.len() == expected.len(), "导出缺文件")?;
-    audit(state, &actual)
+    let report = audit::check_notes(state, &actual)?;
+    check(actual == expected, "正文、证据或清单已改变")?;
+    Ok(report)
 }
 
 pub(super) fn export(state: &State, work: &Path, output: &Path) -> Result<Value> {

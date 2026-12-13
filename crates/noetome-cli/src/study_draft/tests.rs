@@ -460,3 +460,9 @@ fn fake_rejects_symlinks_protected_dirs_and_unpinned_libraries() {
     assert!(!fixture.work.join("draft.sqlite-wal").exists());
     assert!(!fixture.work.join("draft.sqlite-shm").exists());
 }
+
+pub(super) fn ready_state_for_vault_tests() -> State {
+    let fixture = Fixture::new();
+    fixture.ready();
+    store::open(&fixture.work).unwrap()
+}
