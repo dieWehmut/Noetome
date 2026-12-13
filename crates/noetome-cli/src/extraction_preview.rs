@@ -586,6 +586,7 @@ impl SavedApi {
             RequestStrategy::OpenAiStrict,
             RequestStrategy::TangmaoDeepseek,
             RequestStrategy::TangmaoChat,
+            RequestStrategy::TangmaoChatMax,
         ]
         .into_iter()
         .find(|s| request["request_strategy"] == s.version())

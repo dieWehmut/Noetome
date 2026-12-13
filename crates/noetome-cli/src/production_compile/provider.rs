@@ -153,12 +153,16 @@ fn response_format(config: &CompileConfig, schema: &serde_json::Value) -> serde_
 fn apply_reasoning_policy(config: &CompileConfig, payload: &mut Value) {
     let max_live =
         config.reasoning_effort.as_deref() == Some("max") && is_diesw_deepseek_flash_live(config);
+    if max_live {
+        crate::extraction_api_wire::enable_flash_max(payload);
+        return;
+    }
     if let Some(effort) = &config.reasoning_effort {
         payload["reasoning_effort"] = json!(effort);
     }
-    payload["thinking"]["type"] = json!(if max_live { "enabled" } else { "disabled" });
+    payload["thinking"]["type"] = json!("disabled");
     if config.transport_mode == "live" {
-        payload["enable_thinking"] = json!(max_live);
+        payload["enable_thinking"] = json!(false);
     }
 }
 

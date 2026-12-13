@@ -253,6 +253,21 @@ class ScanApiWireTests(unittest.TestCase):
         for edit in edits:
             b=V.strict_json(self.body); edit(b)
             with self.subTest(edit=edit),self.assertRaises(AssertionError): V.verify_body(json.dumps(b).encode(),self.config,self.crop)
+    def test_thinking_policy_is_complete_and_service_bound(self):
+        live=copy.deepcopy(self.config); live.update(transport_mode='live',endpoint=V.LIVE_ENDPOINT,model='DeepSeek-Flash')
+        flash = V.strict_json(self.body)
+        flash['model'] = live['model']
+        V.verify_body(json.dumps(flash).encode(), live, self.crop)
+        flash.update(reasoning_effort='max', thinking={'type':'enabled'}, enable_thinking=True)
+        V.verify_body(json.dumps(flash).encode(),live,self.crop)
+        for edit in (lambda b:b.pop('reasoning_effort'),lambda b:b.update(reasoning_effort='high'),lambda b:b.update(thinking={'type':'disabled'}),lambda b:b.update(enable_thinking=False),lambda b:b.update(enable_thinking=1),lambda b:b.update(unknown=True),lambda b:b.pop('enable_thinking')):
+            b=copy.deepcopy(flash); edit(b)
+            with self.subTest(edit=edit),self.assertRaises(AssertionError): V.verify_body(json.dumps(b).encode(),live,self.crop)
+        with self.assertRaises(AssertionError): V.verify_body(json.dumps(flash).encode(),self.config,self.crop)
+        with self.assertRaises(AssertionError): V.verify_body(self.body,live,self.crop)
+        for bad in (dict(live, transport_mode='local_http_test'), dict(live, endpoint='https://example.invalid')):
+            with self.assertRaises(AssertionError):
+                V.verify_body(json.dumps(flash).encode(), bad, self.crop)
     def test_normalized_recognition_null_requires_unknown_and_no_confidence(self):
         good=dict(schema_version=1,recognized_tex=None,uncertainties=[dict(kind='sign',description='Obscured mark.')]); V.recognition_schema(good)
         for edit in (lambda r:r.update(confidence=0.99),lambda r:r.update(uncertainties=[]),lambda r:r.update(schema_version=True),lambda r:r['uncertainties'][0].update(kind='pixel'),lambda r:r.pop('recognized_tex')):

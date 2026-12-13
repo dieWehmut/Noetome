@@ -278,6 +278,7 @@ pub(crate) enum RequestStrategy {
     OpenAiStrict,
     TangmaoDeepseek,
     TangmaoChat,
+    TangmaoChatMax,
 }
 impl RequestStrategy {
     pub(crate) fn version(self) -> &'static str {
@@ -285,6 +286,7 @@ impl RequestStrategy {
             Self::OpenAiStrict => "openai-responses-strict-json-schema-v1",
             Self::TangmaoDeepseek => "tangmao-deepseek-responses-inline-json-schema-v2",
             Self::TangmaoChat => "tangmao-deepseek-chat-positive-revision-v6",
+            Self::TangmaoChatMax => "diesw-deepseek-flash-max-v7",
         }
     }
 }
@@ -292,7 +294,14 @@ impl ApiConfig {
     // Called only after SelectedConfig validates the exact endpoint/model pair.
     pub(crate) fn request_strategy(&self) -> RequestStrategy {
         if self.provider == "openai_chat_completions" {
-            RequestStrategy::TangmaoChat
+            if self.transport_mode == "live"
+                && self.endpoint == SELECTED_CHAT_ENDPOINT
+                && self.model == "DeepSeek-Flash"
+            {
+                RequestStrategy::TangmaoChatMax
+            } else {
+                RequestStrategy::TangmaoChat
+            }
         } else if self.transport_mode == "live" && self.endpoint == SELECTED_GATEWAY_ENDPOINT {
             RequestStrategy::TangmaoDeepseek
         } else {

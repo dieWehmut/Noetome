@@ -10,6 +10,14 @@ use std::fmt;
 mod chat;
 pub(crate) use chat::chat_metadata;
 
+/// Only call after binding the exact configured Flash service. Historical
+/// requests are rebuilt by their original strategy instead.
+pub(crate) fn enable_flash_max(body: &mut Value) {
+    body["reasoning_effort"] = serde_json::json!("max");
+    body["thinking"] = serde_json::json!({"type":"enabled"});
+    body["enable_thinking"] = serde_json::json!(true);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApiCandidates {
@@ -41,7 +49,10 @@ pub(crate) fn response_metadata_with_strategy(
     body: &[u8],
     strategy: RequestStrategy,
 ) -> Result<ResponseMetadata, ProjectError> {
-    if matches!(strategy, RequestStrategy::TangmaoChat) {
+    if matches!(
+        strategy,
+        RequestStrategy::TangmaoChat | RequestStrategy::TangmaoChatMax
+    ) {
         chat::response_metadata(body)
     } else {
         response_metadata(body)
@@ -71,7 +82,10 @@ pub(crate) fn decode_with_strategy(
     body: &[u8],
     strategy: RequestStrategy,
 ) -> Result<ParsedResponse, ProjectError> {
-    if matches!(strategy, RequestStrategy::TangmaoChat) {
+    if matches!(
+        strategy,
+        RequestStrategy::TangmaoChat | RequestStrategy::TangmaoChatMax
+    ) {
         return chat::decode(body);
     }
     let value = envelope(body, strategy)?;

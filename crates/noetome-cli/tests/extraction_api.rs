@@ -472,7 +472,7 @@ fn ordinary_selected_gateway_rejects_other_authorities_models_and_paths() {
 }
 
 #[test]
-fn ordinary_chat_selected_zero_budget_keeps_source_and_disabled_thinking_request() {
+fn selected_flash_zero_budget_pins_max_reasoning_without_network() {
     let example = Example::new("http://127.0.0.1:1234/v1/responses", 0);
     let mut config: Value = serde_json::from_slice(&fs::read(&example.config).unwrap()).unwrap();
     config["provider"] = json!("openai_chat_completions");
@@ -494,7 +494,9 @@ fn ordinary_chat_selected_zero_budget_keeps_source_and_disabled_thinking_request
     let body: Value =
         serde_json::from_slice(&fs::read(example.output.join("request-body.json")).unwrap())
             .unwrap();
-    assert_eq!(body["thinking"], json!({"type":"disabled"}));
+    assert_eq!(body["thinking"], json!({"type":"enabled"}));
+    assert_eq!(body["reasoning_effort"], "max");
+    assert_eq!(body["enable_thinking"], true);
     assert_eq!(body["response_format"], json!({"type":"json_object"}));
     assert_eq!(body["max_tokens"], 2048);
     assert_eq!(body["stream"], false);
@@ -506,10 +508,7 @@ fn ordinary_chat_selected_zero_budget_keeps_source_and_disabled_thinking_request
     assert_eq!(user["response_schema"]["additionalProperties"], false);
     assert!(user["task"].as_str().unwrap().contains("plain JSON object"));
     assert_chat_atom_shape(&user);
-    assert_eq!(
-        report["request_strategy"],
-        "tangmao-deepseek-chat-positive-revision-v6"
-    );
+    assert_eq!(report["request_strategy"], "diesw-deepseek-flash-max-v7");
     assert!(!example.output.join("candidates.json").exists());
     example.unchanged();
 }

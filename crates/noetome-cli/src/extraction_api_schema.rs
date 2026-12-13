@@ -25,12 +25,17 @@ pub(crate) fn request_body(
     let schema = candidate_schema();
     let mut input_value = match strategy {
         RequestStrategy::OpenAiStrict => request,
-        RequestStrategy::TangmaoDeepseek | RequestStrategy::TangmaoChat => json!({
+        RequestStrategy::TangmaoDeepseek
+        | RequestStrategy::TangmaoChat
+        | RequestStrategy::TangmaoChatMax => json!({
             "task":format!("{instructions} Return exactly one plain JSON object; no Markdown, code fences, explanations or additional text."),
             "response_schema":schema,"request":request,
         }),
     };
-    if matches!(strategy, RequestStrategy::TangmaoChat) {
+    if matches!(
+        strategy,
+        RequestStrategy::TangmaoChat | RequestStrategy::TangmaoChatMax
+    ) {
         input_value["response_schema"]["properties"]["concepts"]["items"]["properties"]["revision"]
             ["minimum"] = json!(1);
         input_value["response_schema"]["properties"]["atoms"]["items"]["properties"]["atom"]["properties"]
@@ -57,9 +62,12 @@ pub(crate) fn request_body(
         RequestStrategy::TangmaoDeepseek => {
             body["reasoning"] = json!({"effort":"none"});
         }
-        RequestStrategy::TangmaoChat => {
+        RequestStrategy::TangmaoChat | RequestStrategy::TangmaoChatMax => {
             body = json!({"model":model,"messages":[{"role":"system","content":instructions},{"role":"user","content":input}],
                 "thinking":{"type":"disabled"},"response_format":{"type":"json_object"},"max_tokens":max_output_tokens,"stream":false});
+            if matches!(strategy, RequestStrategy::TangmaoChatMax) {
+                crate::extraction_api_wire::enable_flash_max(&mut body);
+            }
         }
     }
     let bytes = serde_json::to_vec(&body).map_err(|_| request_error())?;
@@ -292,6 +300,42 @@ mod tests {
             .unwrap();
             assert_eq!(old["text"]["format"]["schema"], schema);
         }
+    }
+    #[test]
+    fn flash_max_v7_reuses_v6_body_and_only_enables_max_thinking() {
+        let binding: SourceBinding = serde_json::from_value(json!({"project_id":"p","import_id":"i","source_id":"s","version_id":"v","content_sha256":"sha","normalized_sha256":null,"parse_id":null,"manifest_sha256":null})).unwrap();
+        let v6: Value = serde_json::from_slice(
+            &request_body(
+                RequestStrategy::TangmaoChat,
+                "DeepSeek-Flash",
+                "req",
+                &binding,
+                &[],
+                8192,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let v7: Value = serde_json::from_slice(
+            &request_body(
+                RequestStrategy::TangmaoChatMax,
+                "DeepSeek-Flash",
+                "req",
+                &binding,
+                &[],
+                8192,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v6["thinking"], json!({"type":"disabled"}));
+        assert!(v6.get("reasoning_effort").is_none());
+        assert!(v6.get("enable_thinking").is_none());
+        let mut expected = v6;
+        expected["reasoning_effort"] = json!("max");
+        expected["thinking"] = json!({"type":"enabled"});
+        expected["enable_thinking"] = json!(true);
+        assert_eq!(v7, expected);
     }
     #[test]
     fn inline_fix_selected_input_contains_task_schema_and_original_absolute_request() {

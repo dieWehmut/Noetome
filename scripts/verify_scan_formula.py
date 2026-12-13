@@ -384,11 +384,22 @@ def verify_api_profile_freeze():
 
 
 def verify_body(raw, config, crop):
-    body = strict_json(raw); fields(body, 'model messages response_format max_tokens stream thinking')
+    body = strict_json(raw)
+    flash_live = config.get('transport_mode') == 'live' and config.get('endpoint') == LIVE_ENDPOINT and config.get('model') == 'DeepSeek-Flash'
+    # Historical receipts bind the original disabled body. Neither shape
+    # permits partial or contradictory switches, even on the live route.
+    if flash_live and ('reasoning_effort' in body or 'enable_thinking' in body):
+        fields(body, 'model messages response_format max_tokens stream thinking reasoning_effort enable_thinking')
+        exact(body['thinking'],{'type':'enabled'},'declared thinking policy')
+        exact(body['reasoning_effort'],'max','maximum reasoning effort')
+        exact(body['enable_thinking'],True,'enabled thinking switch')
+    else:
+        fields(body, 'model messages response_format max_tokens stream thinking')
+        exact(body['thinking'],{'type':'disabled'},'declared thinking policy')
     exact(body['model'],config['model'],'actual configured request model')
     exact(body['response_format'],{'type':'json_object'},'plain JSON object output')
     exact(body['max_tokens'],config['limits']['max_output_tokens'],'actual output limit')
-    exact(body['stream'],False,'non-streaming request'); exact(body['thinking'],{'type':'disabled'},'declared thinking policy')
+    exact(body['stream'],False,'non-streaming request')
     assert type(body['messages']) is list and len(body['messages'])==2, 'one task and one selected image'
     system,user=body['messages']; fields(system,'role content'); fields(user,'role content')
     exact(system['role'],'system','fixed task role'); exact(user['role'],'user','selected image role')
