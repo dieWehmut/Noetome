@@ -310,10 +310,14 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
                 state.queue_support()?;
             }
         } else if prepared.thinking
-            && state.checking_support()
             && report["transfer"]["failure"] == "EXTRACT_TIMEOUT"
+            && (state.checking_support() || state.sections.is_some())
         {
-            state.support.narrow();
+            if state.checking_support() {
+                state.support.narrow();
+            } else {
+                state.narrow_sections();
+            }
         } else if state.apply_action() == review::REVISIT {
             state.batches.remove(state.reviewed);
         }

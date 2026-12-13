@@ -139,3 +139,64 @@ fn bad_packet_is_never_committed_and_cannot_borrow_a_future_id() {
         "ready"
     );
 }
+
+#[test]
+fn section_timeout_repartitions_only_unsettled_rows_and_replays_both_phases() {
+    let fixture = prepared_chapter();
+    let timeout = |_: Value| TransportResult {
+        body: Vec::new(),
+        status: None,
+        attempts: 1,
+        complete: false,
+        request_id: None,
+        failure: Some(ProjectError::new("EXTRACT_TIMEOUT", 3, "模拟超时。")),
+    };
+    assert!(fixture.drive(1, false, timeout).is_err());
+    let audit = fixture.audit().unwrap();
+    assert!(audit.retry);
+    assert_eq!(audit.window.unknown_calls, 1);
+    assert_eq!(audit.state.section_status()["completed"], 0);
+    assert!(fixture.drive(1, false, |_| panic!()).is_err());
+    let mut ids = Vec::new();
+    let report = fixture
+        .drive(12, true, |q| {
+            let rows = q["rows"].as_array().unwrap();
+            assert!(rows.len() < 14);
+            ids.extend(rows.iter().map(|r| r[0].as_u64().unwrap()));
+            coordinate_packet(q)
+        })
+        .unwrap();
+    ids.sort();
+    assert_eq!(ids, (1..=23).collect::<Vec<_>>());
+    assert_eq!(report["stage"], "plan");
+    fixture.drive(1, false, plan_packet).unwrap();
+    let head = store::open(&fixture.work).unwrap().head;
+    assert!(fixture.drive(1, false, timeout).is_err());
+    let audit = fixture.audit().unwrap();
+    assert_eq!(audit.window.unknown_calls, 2);
+    assert_eq!(audit.state.head, head);
+    assert_eq!(
+        audit.state.section_status(),
+        json!({"completed":1,"total":3})
+    );
+    let report = fixture
+        .drive(2, true, |q| {
+            let ids: Vec<_> = q["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r[0].clone())
+                .collect();
+            assert_eq!(ids.len(), 4);
+            transport(chat(
+                &json!({"ticket":q["ticket"],"topics":[[ids[0],ids,[q["prior"][0][0]]]]})
+                    .to_string(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(report["stage"], "ready");
+    assert_eq!(report["head"], store::open(&fixture.work).unwrap().head);
+    let out = fixture.root.join("adaptive");
+    export(&fixture.work, &out).unwrap();
+    verify(&fixture.work, &out).unwrap();
+}

@@ -134,6 +134,75 @@ impl State {
         true
     }
 
+    // Derive a smaller pending suffix only after a failed transfer. Equality
+    // and shared concept titles must survive packet boundaries. Split near the
+    // middle, preferring boundaries that also keep a common subject together.
+    fn split(&self, rows: &[Value], planning: bool) -> Option<usize> {
+        let minimum = if planning { 2 } else { 1 };
+        let n = rows.len();
+        if n < minimum * 2 {
+            return None;
+        }
+        (minimum..=n - minimum)
+            .filter_map(|at| {
+                let mut separates_subject = false;
+                if !planning {
+                    for left in &rows[..at] {
+                        let a = row_id(left);
+                        for right in &rows[at..] {
+                            let b = row_id(right);
+                            if (left[7] != 0 && left[7] == right[7])
+                                || self.item(a).name == self.item(b).name
+                            {
+                                return None;
+                            }
+                            separates_subject |= self.claims[&a].subject == self.claims[&b].subject;
+                        }
+                    }
+                }
+                Some((separates_subject, n.abs_diff(2 * at), at))
+            })
+            .min()
+            .map(|(_, _, at)| at)
+    }
+
+    pub(super) fn narrow_sections(&mut self) -> bool {
+        let Some(mut parts) = self.sections.take() else {
+            return false;
+        };
+        let planning = self.coordination.is_some();
+        let first = parts.current().len();
+        let Some(cut) = self.split(parts.current(), planning) else {
+            self.sections = Some(parts);
+            return false;
+        };
+        let pending = parts.packets.split_off(parts.cursor);
+        let mut pending = pending.into_iter();
+        let mut packet = pending.next().expect("active packet");
+        let tail = packet.split_off(cut);
+        parts.packets.extend([packet, tail]);
+        let width = if first > 7 {
+            7
+        } else {
+            first.div_ceil(2).max(3)
+        };
+        for packet in pending {
+            let mut stack = vec![packet];
+            while let Some(mut rows) = stack.pop() {
+                if rows.len() > width
+                    && let Some(at) = self.split(&rows, planning)
+                {
+                    stack.push(rows.split_off(at));
+                    stack.push(rows);
+                } else {
+                    parts.packets.push(rows);
+                }
+            }
+        }
+        self.sections = Some(parts);
+        true
+    }
+
     pub(super) fn accept_section(&mut self, raw: &str, ticket: &str) -> Result<()> {
         let mut parts = self.sections.take().ok_or("分批状态缺失")?;
         let allowed: BTreeSet<_> = parts.current().iter().map(row_id).collect();

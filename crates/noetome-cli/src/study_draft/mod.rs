@@ -242,8 +242,8 @@ impl State {
             // Offline event replay has no transport receipts. Reconstruct only
             // exact deterministic prefixes and require the full signed-off digest.
             while request.digest != envelope.digest
-                && self.checking_support()
-                && self.support.narrow()
+                && ((self.checking_support() && self.support.narrow())
+                    || (action == sections::ACTION && self.narrow_sections()))
             {
                 request = self.next()?.ok_or("缺少拆批后的请求")?;
             }
