@@ -493,7 +493,24 @@ class StudyDraftTests(unittest.TestCase):
             assert.equal(hook.stale, false);
             assert.equal(hook.localReady, true);
 
-            snapshot = {...snapshot, local_outline:{...snapshot.local_outline, digest:digest.toUpperCase()}};
+            for (const [delta, text] of [
+                [{local_outline:null}, /local-outline\.v1\.json/],
+                [{local_outline:null, local_outline_invalid:true}, /本地提纲无法通过核验/],
+                [{budget:{...localAudit.budget, pending_calls:1, pending_tokens:600}}, /仍有未结算的预留/],
+                [{support_review:{completed:2,total:3}}, /当前检查点不满足本地编排/],
+            ]) {
+                snapshot = {...localAudit, ...delta};
+                await change(() => hook.inspect('status'));
+                assert.equal(hook.localReady, false);
+                assert.match(markup(), text);
+                assert.doesNotMatch(markup(), /完成正式核对、协调与编排后才能导出/);
+                const count = calls.length;
+                await change(() => hook.start());
+                await change(() => hook.publish('export'));
+                await change(() => hook.publish('verify'));
+                assert.equal(calls.length, count);
+            }
+            snapshot = {...localAudit, local_outline:{...localAudit.local_outline, digest:digest.toUpperCase()}};
             await change(() => hook.inspect('status'));
             assert.equal(hook.localReady, false);
             assert.doesNotMatch(markup(), /云端已停机 · 本地编排草稿/);
@@ -523,6 +540,7 @@ class StudyDraftTests(unittest.TestCase):
             assert.equal(hook.ready, false);
             assert.equal(hook.localReady, false);
             assert.match(hook.reason, /尚未结算，预留仍占额度/);
+            assert.doesNotMatch(markup(), /local-outline\.v1\.json|完成正式核对、协调与编排后才能导出/);
             const localUnsealedCalls = calls.length;
             await change(() => hook.start());
             await change(() => hook.publish('export'));

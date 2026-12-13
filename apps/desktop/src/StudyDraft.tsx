@@ -105,8 +105,21 @@ function Review({ draft }: Props) {
   </section>;
 }
 
+function exportHint({ audit, stale, ready, localReady }: StudyDraftState) {
+  if (stale) return "状态未确认，旧校验结果已失效。请先点击“查看状态”重新核实。";
+  if (ready || localReady || audit?.unsealed_response || audit?.recheck_required) return "";
+  if (!audit?.budget.request_overrun) return "完成正式核对、协调与编排后才能导出。";
+  if (audit.budget.pending_calls > 0) return "仍有未结算的预留，暂不能导出。请保留工作目录并核查记录。";
+  const support = audit.support_review;
+  if (audit.stage !== "coordinate" || !support?.total || support.completed !== support.total || audit.trial_required) {
+    return "云端已停机，当前检查点不满足本地编排的导出条件。";
+  }
+  if (audit.local_outline_invalid || audit.local_outline) return "本地提纲无法通过核验。请确认版本、来源和编排内容，再查看状态。";
+  return "云端已停机。请将与此检查点匹配的 local-outline.v1.json 放入草稿工作目录，再点击“查看状态”。";
+}
+
 export default function StudyDraft({ draft }: Props) {
-  const { audit, busy, notice, error, selected, publication, paths, ready, localReady, stale } = draft;
+  const { audit, busy, notice, error, selected, publication, paths, ready, localReady } = draft;
   const canPublish = (ready || localReady) && !busy && !!paths.output.trim();
   const outline = localReady ? audit?.local_outline : null;
   return <div className="study-draft">
@@ -128,7 +141,6 @@ export default function StudyDraft({ draft }: Props) {
     {(busy || notice) && <p role="status">{busy ? operations[busy] : notice}</p>}
     {error && <p role="alert" className="draft-warning">{error}</p>}
     <Review draft={draft} />
-    {!stale && audit?.local_outline_invalid && <p className="draft-warning">本地提纲无法通过核验。请确认版本、来源和编排内容，再查看状态。</p>}
     {outline && <section className="draft-box" aria-labelledby="draft-local-outline-title">
       <h2 id="draft-local-outline-title">云端已停机 · 本地编排草稿</h2>
       <p className="draft-warning">本轮请求用量已超限。导出不会恢复云端发送或解除停机。草稿仍需人工复核。</p>
@@ -141,8 +153,7 @@ export default function StudyDraft({ draft }: Props) {
         <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.publish("export")}>{localReady ? "导出本地编排草稿" : "导出主题草稿"}</button>
         <button className="button button-secondary" disabled={!canPublish} onClick={() => void draft.publish("verify")}>复验导出</button>
       </div>
-      <p>{stale ? "状态未确认，旧校验结果已失效。请先点击“查看状态”重新核实。"
-        : !ready && !localReady && "完成正式核对、协调与编排后才能导出。"}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
+      <p>{exportHint(draft)}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
       {publication && <output>校验通过 · {publication.output} · 文件 {publication.check.files} · 链接 {publication.check.links} · 证据 {publication.check.evidence} · 待人工复核</output>}
     </section>
   </div>;

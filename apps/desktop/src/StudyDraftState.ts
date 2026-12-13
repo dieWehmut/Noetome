@@ -110,11 +110,12 @@ export function useStudyDraft() {
   const selected = !!(project && cleanPath(paths.work) && cleanPath(paths.overlap));
   const reason = stale ? "状态未确认，请重新查看状态。" : audit ? draftBlockReason(audit) : "请先初始化或打开草稿。";
   const ready = !!audit && !stale && audit.stage === "ready" && !audit.supplement
-    && !audit.blocked && !audit.recheck_required && !audit.trial_required && audit.unsealed_response !== true;
+    && !audit.blocked && !audit.budget.request_overrun && !audit.recheck_required
+    && !audit.trial_required && audit.unsealed_response !== true;
   const outline = audit?.local_outline;
   const localReady = !!audit && !stale && audit.mode === "live_audit" && audit.blocked
     && audit.budget.request_overrun && !audit.trial_required && !audit.recheck_required
-    && audit.unsealed_response !== true
+    && audit.unsealed_response !== true && audit.budget.pending_calls === 0
     && audit.stage === "coordinate" && !!audit.support_review && audit.support_review.total > 0
     && audit.support_review.completed === audit.support_review.total && !!outline && !audit.local_outline_invalid
     && /^[0-9a-f]{64}$/.test(outline.digest) && outline.topics > 0 && outline.concepts > 0;
