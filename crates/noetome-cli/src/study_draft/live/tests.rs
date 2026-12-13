@@ -8,6 +8,7 @@ mod quality;
 mod receipt_gap;
 mod recovery_flow;
 mod section_flow;
+mod single_send;
 mod support_flow;
 mod unsealed;
 
