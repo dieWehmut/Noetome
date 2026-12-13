@@ -1,6 +1,8 @@
 use super::*;
 use import::Candidate;
+mod parallel_text;
 mod recovery;
+pub(super) use parallel_text::alternatives;
 
 pub(super) const INSTRUCTION: &str = r#"独立核对。输入[编号,物理页,概念,原主张,限定,量值,证据数组]，证据为[关系,英文原文]。逐条穷尽拆分1至3个主张，只据所列原文核实对象、关系、条件、单位、电荷、否定、例外及必要英文；定位合法不等于支持，错列、漏字、无关或靠图猜测均不可通过。只答JSON {"ticket":"照抄","items":[[编号,[[裁决,对象,关系,宾语,中文详解,[证据序号],逐字短引,疑点]]]]}。各编号恰一次。裁决ok/number/formula/conflict/visual/weak/unrelated；仅完全支持且无风险用ok。ok时对象取概念或主张中连续2至18字，宾语取主张或原文连续2至20字；详解含对象、宾语和原主张英文缩写，30至80字，保留限制，不添加原文外知识；证据从1起，覆盖每条，短引逐字取自所引supports，至少8字符。非ok可用空串和空数组但必须写疑点。无疑点用空串。"#;
 
@@ -98,7 +100,7 @@ pub(super) const REVISIT: &str = "revisit";
 impl State {
     pub(super) fn apply_action(&self) -> &'static str {
         if self.checking_support() {
-            support::ACTION
+            self.support.action()
         } else if self
             .batches
             .get(self.reviewed)

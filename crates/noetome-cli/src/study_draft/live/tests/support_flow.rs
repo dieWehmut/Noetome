@@ -265,3 +265,48 @@ fn sparse_supplement_keeps_original_numbers_and_cannot_replace_an_accepted_claim
     assert_eq!(report["budget"]["calls"], 2);
     assert_eq!(fixture.audit().unwrap().state.claims[&2].detail, note);
 }
+
+#[test]
+fn a_max_timeout_splits_only_pending_rows_and_requires_explicit_resume() {
+    let fixture = numbered_fixture();
+    fixture.drive(1, false, numbered).unwrap();
+    let failure = |_: Value| TransportResult {
+        body: Vec::new(),
+        status: None,
+        attempts: 1,
+        complete: false,
+        request_id: None,
+        failure: Some(ProjectError::new("EXTRACT_TIMEOUT", 3, "模拟超时。")),
+    };
+    assert!(fixture.drive(1, false, failure).is_err());
+    let stopped = fixture.audit().unwrap();
+    assert_eq!(stopped.window.unknown_calls, 1);
+    assert!(stopped.retry && stopped.window.unknown_tokens > 0);
+    assert_eq!(
+        stopped.state.support_status(),
+        json!({"completed":0,"total":3})
+    );
+    assert!(fixture.drive(1, false, |_| panic!("不得自动恢复")).is_err());
+    let mut seen = Vec::new();
+    let result = fixture
+        .drive(6, true, |q| {
+            let rows = q["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            let id = rows[0][0].as_u64().unwrap();
+            seen.push(id);
+            transport(chat(
+                &json!({"ticket":q["ticket"],"checks":[[id,""]]}).to_string(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(seen, vec![1, 2, 3]);
+    assert_eq!(result["budget"]["calls"], 5);
+    assert_eq!(
+        result["budget"]["unknown_tokens"],
+        stopped.window.unknown_tokens
+    );
+    assert_eq!(result["support_review"], json!({"completed":3,"total":3}));
+    let replayed = store::open(&fixture.work).unwrap();
+    assert!(replayed.support.complete());
+    assert_eq!(fixture.audit().unwrap().state.head, replayed.head);
+}

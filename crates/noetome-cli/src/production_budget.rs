@@ -146,9 +146,9 @@ pub struct BudgetAuthority {
 }
 
 pub(crate) const DRAFT_RUN: &str = "B20-R02";
-pub(crate) const DRAFT_CALLS: u32 = 48;
+// Bounds one explicit worker invocation, not the campaign or any future resume.
+pub(crate) const DRAFT_BATCH_LIMIT: u32 = 48;
 pub(crate) const DRAFT_OUTPUT: u64 = 8192;
-const DRAFT_TOKENS: u64 = 500_000;
 const DRAFT_OPENING: u64 = 331;
 const DRAFT_OWNER: &str = "dc72ed67536b2061b3aa7563f7b1ec8c83cdf82e7a226426eb909387b0006d0e";
 
@@ -163,7 +163,8 @@ impl BudgetRequest {
 #[derive(Default, Serialize)]
 pub(crate) struct DraftWindow {
     pub calls: u32,
-    pub remaining_calls: u32,
+    /// None means no additional task-level limit. Per-request and ledger checks still apply.
+    pub remaining_calls: Option<u32>,
     pub reserved_tokens: u64,
     pub known_calls: u32,
     pub known_tokens: u64,
@@ -184,10 +185,10 @@ impl Projection {
             if attempt.request.key.run_id != DRAFT_RUN {
                 continue;
             }
-            if window.calls == DRAFT_CALLS {
-                return Err(invalid("本轮预留次数异常。"));
-            }
-            window.calls += 1;
+            window.calls = window
+                .calls
+                .checked_add(1)
+                .ok_or_else(|| invalid("调用记录数量超出可表示范围。"))?;
             let reserved = attempt.request.reserved_tokens;
             window.reserved_tokens = add(window.reserved_tokens, reserved)?;
             match attempt.state {
@@ -217,16 +218,12 @@ impl Projection {
                 "累计账本不在 B20-R02 核准窗口，禁止恢复或新增发送。",
             ));
         }
-        window.remaining_calls = DRAFT_CALLS - window.calls;
-        let held = add(window.pending_tokens, window.unknown_tokens)?;
-        let occupied = add(window.known_tokens, held)?;
-        if occupied > DRAFT_TOKENS && !window.request_overrun {
-            return Err(invalid("本轮消耗已超限。"));
-        }
-        window.remaining_tokens = DRAFT_TOKENS.saturating_sub(occupied);
+        // The authority's projection already deducts all known, pending and
+        // unknown usage. Do not subtract it again or reset the original ledger.
+        window.remaining_tokens = self.status.remaining_tokens;
         window.cumulative_remaining_tokens = self.status.remaining_tokens;
         if !window.request_overrun {
-            window.available_tokens = window.remaining_tokens.min(self.status.remaining_tokens);
+            window.available_tokens = self.status.remaining_tokens;
         }
         Ok(window)
     }
@@ -875,11 +872,11 @@ impl BudgetAuthority {
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
         if let Some(opening) = opening {
             let window = view.draft_window(opening)?;
-            if window.remaining_calls == 0 || request.reserved_tokens > window.available_tokens {
+            if request.reserved_tokens > window.available_tokens {
                 return Err(ProjectError::new(
                     "DRAFT_BUDGET_STOP",
                     3,
-                    "本轮次数、Token 或原累计余额不足，停止。",
+                    "原累计余额不足或单次用量超限，停止。",
                 ));
             }
             let prior = view

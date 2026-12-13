@@ -1,7 +1,7 @@
 use super::*;
 use crate::extraction_api_transport::{TransportResult, send_with_start};
 use crate::production_budget::{
-    BudgetAttemptKey, BudgetRequest, BudgetUsage, DRAFT_CALLS, DRAFT_RUN, DraftBudget,
+    BudgetAttemptKey, BudgetRequest, BudgetUsage, DRAFT_BATCH_LIMIT, DRAFT_RUN, DraftBudget,
 };
 use crate::project::ProjectError;
 use std::time::Duration;
@@ -143,8 +143,8 @@ fn drive(
     mut send: impl FnMut(&[u8], &mut Start<'_>) -> std::result::Result<TransportResult, ProjectError>,
 ) -> Result<Value> {
     check(
-        (1..=DRAFT_CALLS).contains(&limit),
-        "次数必须在 1 至 48 之间",
+        (1..=DRAFT_BATCH_LIMIT).contains(&limit),
+        "单次执行的批数必须在 1 至 48 之间",
     )?;
     check(
         !credential.is_empty()
@@ -175,9 +175,8 @@ fn drive(
             &uuid::Uuid::new_v4().to_string(),
         )?;
         check(
-            audit.window.remaining_calls > 0
-                && prepared.request.reserved_tokens <= audit.window.available_tokens,
-            "本轮次数、Token 或原余额不足，停止",
+            prepared.request.reserved_tokens <= audit.window.available_tokens,
+            "原累计余额不足或单次用量超限，停止",
         )?;
         let directory = audit::start(work, &prepared, credential)?;
         if paused(work)? {

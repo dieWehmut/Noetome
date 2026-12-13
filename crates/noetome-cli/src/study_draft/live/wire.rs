@@ -34,6 +34,7 @@ enum Format {
 }
 
 pub(super) struct Prepared {
+    pub thinking: bool,
     pub numbered: bool,
     line_refs: bool,
     pub request: BudgetRequest,
@@ -44,7 +45,15 @@ pub(super) struct Prepared {
 }
 
 pub(super) fn prepare(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
-    let format = if state
+    build(work, state, number, id, current_format(state), true)
+}
+
+pub(super) fn prior(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
+    build(work, state, number, id, current_format(state), false)
+}
+
+fn current_format(state: &State) -> Format {
+    if state
         .batches
         .get(state.reviewed)
         .is_some_and(Batch::needs_lines)
@@ -52,8 +61,7 @@ pub(super) fn prepare(work: &Path, state: &State, number: u32, id: &str) -> Resu
         Format::Lines
     } else {
         Format::Quoted
-    };
-    build(work, state, number, id, format)
+    }
 }
 
 // Earlier formats can only be used during a byte-identical replay.
@@ -63,10 +71,10 @@ pub(super) fn numbered_legacy(
     number: u32,
     id: &str,
 ) -> Result<Prepared> {
-    build(work, state, number, id, Format::Numbered)
+    build(work, state, number, id, Format::Numbered, false)
 }
 pub(super) fn quoted(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
-    build(work, state, number, id, Format::Quoted)
+    build(work, state, number, id, Format::Quoted, false)
 }
 
 pub(super) fn legacy_trial(work: &Path, state: &State, id: &str) -> Result<Prepared> {
@@ -74,10 +82,17 @@ pub(super) fn legacy_trial(work: &Path, state: &State, id: &str) -> Result<Prepa
         state.revision == 0 && state.reviewed == 0,
         "旧提示仅限首发回放",
     )?;
-    build(work, state, 1, id, Format::Legacy)
+    build(work, state, 1, id, Format::Legacy, false)
 }
 
-fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> Result<Prepared> {
+fn build(
+    work: &Path,
+    state: &State,
+    number: u32,
+    id: &str,
+    format: Format,
+    thinking: bool,
+) -> Result<Prepared> {
     let legacy = format == Format::Legacy;
     let numbered = matches!(format, Format::Numbered | Format::Lines);
     let request = state.next()?.ok_or("作业已完成")?;
@@ -91,6 +106,9 @@ fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> R
         "review" if format == Format::Lines => LINE_REVIEW,
         "review" if numbered => NUMBERED_REVIEW,
         "review" => REVIEW,
+        "coordinate" if state.checking_support() && thinking => {
+            "拒绝理由需有至少六个汉字，英文字母不计入汉字。原文不支持时写明缺失内容。请直接判读，不复述材料。"
+        }
         "coordinate" if state.checking_support() => "",
         "coordinate" => {
             r#"只用各行首列的整数ID。每组一个根和至少一个其他成员，根不列入成员，所有根与成员全局互斥，不串组。形如[7,[[9,"condition","同一过程适用条件有别"]]]。依据用6至24个汉字。等价类相同且非零的多个来源，即使名称和谓语表述不同，也请逐一确认是否同一事实，重复的用duplicate并选其中一个为根。不同类和零号绝不可用duplicate。摘要可能截断，同题异义不要合并，同对象的不同事实保留为complement，条件有别用condition。无法确认同一身份就独立，无组返回groups空数组。"#
@@ -127,8 +145,9 @@ fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> R
     payload["messages"][1]["content"] = json!(input.to_string());
     payload["messages"][0]["content"] = json!(system);
     payload["model"] = json!(MODEL);
-    payload["reasoning_effort"] = json!("none");
-    payload["enable_thinking"] = json!(false);
+    payload["reasoning_effort"] = json!(if thinking { "max" } else { "none" });
+    payload["thinking"]["type"] = json!(if thinking { "enabled" } else { "disabled" });
+    payload["enable_thinking"] = json!(thinking);
     payload["max_tokens"] = json!(DRAFT_OUTPUT);
     let body = serde_json::to_vec(&payload)?;
     check(
@@ -136,6 +155,7 @@ fn build(work: &Path, state: &State, number: u32, id: &str, format: Format) -> R
         "本轮请求超限",
     )?;
     Ok(Prepared {
+        thinking,
         numbered,
         line_refs: format == Format::Lines,
         request: BudgetRequest {

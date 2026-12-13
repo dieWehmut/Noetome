@@ -97,7 +97,7 @@ fn no_request() -> BudgetSettlement {
 
 #[test]
 fn draft_unknown_and_unfinished_hold_the_window_across_jobs_and_restarts() {
-    let fixture = Fixture::new(900_000, &[100], 250);
+    let fixture = Fixture::new(500_350, &[100], 250);
     let mut authority = fixture.migrate();
     let first = request(DRAFT_RUN, "first", 50_000);
     assert!(authority.reserve(&first).is_err());
@@ -156,7 +156,7 @@ fn draft_unknown_and_unfinished_hold_the_window_across_jobs_and_restarts() {
         ),
         (10_000, 100_000, 390_000)
     );
-    assert_eq!(window.cumulative_remaining_tokens, 399_650);
+    assert_eq!(window.cumulative_remaining_tokens, 0);
     fixture.assert_original();
 }
 
@@ -216,10 +216,7 @@ fn draft_original_balance_and_opening_are_also_binding() {
     assert!(budget.reserve(&request(DRAFT_RUN, "first", 651)).is_err());
     budget.reserve(&request(DRAFT_RUN, "first", 650)).unwrap();
     let (window, _) = budget.inspect("first").unwrap();
-    assert_eq!(
-        (window.remaining_tokens, window.available_tokens),
-        (499_350, 0)
-    );
+    assert_eq!((window.remaining_tokens, window.available_tokens), (0, 0));
     let other = Fixture::new(1_000, &[], 0);
     let mut budget = DraftBudget::artificial(other.migrate());
     budget
@@ -230,11 +227,11 @@ fn draft_original_balance_and_opening_are_also_binding() {
 }
 
 #[test]
-fn draft_concurrent_jobs_compete_for_the_last_of_48_attempts() {
-    let fixture = Fixture::new(1_000_000, &[], 0);
+fn draft_concurrent_jobs_compete_for_the_last_balance_beyond_the_old_caps() {
+    let fixture = Fixture::new(500_100, &[], 0);
     let mut budget = DraftBudget::artificial(fixture.migrate());
-    for number in 1..48 {
-        let mut next = request(DRAFT_RUN, "one-job", 100);
+    for number in 1..=50 {
+        let mut next = request(DRAFT_RUN, "one-job", 10_000);
         next.key.attempt_no = number;
         budget.reserve(&next).unwrap();
     }
@@ -260,7 +257,12 @@ fn draft_concurrent_jobs_compete_for_the_last_of_48_attempts() {
             .count(),
         1
     );
-    assert_eq!(budget.inspect("one-job").unwrap().0.remaining_calls, 0);
+    let (window, history) = budget.inspect("one-job").unwrap();
+    assert_eq!(history.len(), 50);
+    assert_eq!(window.calls, 51);
+    assert_eq!(window.remaining_calls, None);
+    assert_eq!(window.pending_tokens, 500_100);
+    assert_eq!(window.available_tokens, 0);
     assert!(budget.reserve(&request(DRAFT_RUN, "another", 1)).is_err());
 }
 

@@ -238,12 +238,13 @@ fn check_send(report: &Value, limit: u32, revision: Option<&str>) -> Result<(), 
     }
     if !(1..=48).contains(&limit)
         || (report["trial_required"] != false && limit != 1)
-        || u64::from(limit)
-            > report["budget"]["remaining_calls"]
-                .as_u64()
-                .unwrap_or_default()
+        || match report["budget"].get("remaining_calls") {
+            Some(Value::Null) => report["reasoning_effort"] != "max",
+            Some(remaining) => remaining.as_u64().is_none_or(|n| u64::from(limit) > n),
+            None => true,
+        }
     {
-        return Err("首发仅限 1 次，后续批数不能超过本轮剩余次数。".into());
+        return Err("首发仅限 1 次，每次执行至多 48 批，请核对最新用量和授权。".into());
     }
     if report["resume_required"] != revision.is_some()
         || revision.is_some_and(|value| {
@@ -601,6 +602,17 @@ mod tests {
         for limit in [0, 13, 49] {
             assert!(check_send(&view, limit, Some("1")).is_err());
         }
+        view["budget"]["remaining_calls"] = Value::Null;
+        assert!(check_send(&view, 1, Some("1")).is_err());
+        view["reasoning_effort"] = json!("max");
+        assert!(check_send(&view, 48, Some("1")).is_ok());
+        assert!(check_send(&view, 49, Some("1")).is_err());
+        view["budget"]
+            .as_object_mut()
+            .unwrap()
+            .remove("remaining_calls");
+        assert!(check_send(&view, 1, Some("1")).is_err());
+        view["budget"]["remaining_calls"] = Value::Null;
         for field in ["blocked", "recheck_required"] {
             let mut blocked = view.clone();
             blocked[field] = json!(true);

@@ -39,11 +39,11 @@ $worker = @{ Binary=$exe; CredentialFile=$dpapi; Work=$work; MainProject=$main; 
 - `draft.sqlite` 的独立 `live_control` 记录不改草稿事件、`head` 或内容 `revision`。无记录且无旧标记时版本为 0。`pause` 不等待 `live.lock`，每次提交都置暂停并递增版本，包括重复暂停。`resume` 先核对传入版本，取得执行锁并通过回放检查后，再在同一写事务内比对版本并仅清除匹配的暂停，清除也递增版本。版本变化就停止，不新增预留，须重新确认。清除后到达的暂停仍由预留前和发送许可前的检查拦截；已预留但未获许可的尝试保持未决。
 - 旧空文件 `live.pause` 在无控制记录时视作已暂停的版本 1，匹配恢复或再次暂停先提交控制记录，再移除旧标记。非空或异常标记拒绝处理；新旧记录并存时禁止继续，停用旧版后重新执行 `pause` 再核对。不要混用新旧执行器。
 - `status`、`recheck` 不取凭据、不调用模型。重开时按两组原始指纹重建快照，逐字比对工作库输入。464 个可解析候选中 454 个入库，22 批核对后仅对未隔离主张协调，再对规范索引编排。只从原件和生产账本绑定的回执重建 `next`，不接受外部请求体、伪造快照、离线事件或其他工作目录副本。目录身份参与尝试票据，勿搬移、替换、跨版本续跑。只允许一个执行者。
-- 本轮只 `BudgetAuthority::open` 本机 `%LOCALAPPDATA%/Noetome/model-services/tangmao-deepseek.usage.json`。核对已批准的 `SHA256(authority_id + ":" + baseline_sha256)` 与 331 条非本轮尝试，不迁移、不重置。固定 `run_id=B20-R02`，`unit_id=job`，`attempt_no` 为作业内递增尝试号。预留与原余额共用同一事务，各目录合计最多 48 次、500000 Token。每次按最终 UTF-8 字节数 + 1024 + 8192 预留。有效 usage 按实际计，内容不合格也记账；未知及未结算均保留整笔和次数。
+- 本轮只 `BudgetAuthority::open` 本机 `%LOCALAPPDATA%/Noetome/model-services/tangmao-deepseek.usage.json`。核对已批准的 `SHA256(authority_id + ":" + baseline_sha256)` 与 331 条非本轮尝试，不迁移、不重置。固定 `run_id=B20-R02`，`unit_id=job`，`attempt_no` 为作业内递增尝试号。预留与原余额共用同一事务，2026-12-13 所有者取消 Flash 的附加任务上限，统计从第 1 次延续。`remaining_calls=null` 表示没有额外总次数限制，`remaining_tokens` 取原账本余额。一次启动的 `Limit` 仍用于按批暂停。每次按最终 UTF-8 字节数 + 1024 + 8192 预留。有效 usage 按实际计，内容不合格也记账；未知及未结算均保留整笔和次数。
 - 本轮计量与内容验收分开。仅对无凭据回显、完整收到、各层无重复键的严格 JSON 核对顶级 `usage`。`prompt_tokens`、`completion_tokens`、`total_tokens` 必须是非负整数，前两项相加不得溢出且须等于第三项。HTTP 错误、缺 `id` 或 `model`、响应格式或内容不合格均不抹去有效计量，也不允许应用响应。截断、重复键或三项核对失败按未知占额；未超限但输入为零或用量明细校验失败也按未知占额。
 - 输入超过最终请求字节数 + 1024、输出超过 8192 或总量超过预留，任一成立即须按三项实耗结算，记录 `usage_overrun`，不应用响应。即使明细异常或输入为 0、输出为 8193 也不得降为未知或未结算。账本重放据此标记 `budget.request_overrun=true`，本轮所有作业 `blocked=true`、`available_tokens=0`，禁止新预留和发放已有预留的发送许可；重启、换作业或 `resume` 均不解除。
 - `budget.calls` 是本轮所有预留次数，包括未发完的尝试；`reserved_tokens` 是历次预留之和，不是实际占用。`known_tokens + unknown_tokens + pending_tokens` 为当前占用，`remaining_calls`、`remaining_tokens` 为本轮剩余；未超限时 `available_tokens` 取本轮余额和原累计余额 `cumulative_remaining_tokens` 的较小值。`next_reservation` 是下一次最终请求的保守预留，`forecast` 仍是离线估计，不作放行依据。`attempts` 只列当前作业的阶段、摘要、传输结果和计量。`resume_required` 表示暂停或上次失败；`recheck_required` 表示已正式结算而尚未提交最后一个投影事件，先 `recheck` 重验并补写，不重扣。`unsealed` 无正式回执，仅占额，不从本地文件补造结算。
-- 唯一出口 `https://ai-ext.diesw.tech/v1/chat/completions`，模型 `DeepSeek-Flash`，`reasoning_effort=none`、`enable_thinking=false`、`thinking.type=disabled`。复用受控单次传输，60 秒，禁代理、重定向、隐式重试。DPAPI 只注入子进程 `NOETOME_DIESW_API_KEY`。请求和回包过凭据回显检查；回显不保存响应、预留保持未知。工作目录 `live-<请求UUID>` 保存 `request-body.json`、`receipt.json`、可保存时的 `response.bin`。账本只绑定摘要、身份与用量。
+- 唯一出口 `https://ai-ext.diesw.tech/v1/chat/completions`，模型 `DeepSeek-Flash`，新请求使用 `reasoning_effort=max`、`enable_thinking=true`、`thinking.type=enabled`。这些字段描述请求意图，不能据此认定中转服务采用了该强度。历史请求按各自的完整指纹重建，旧的关闭思考选项仅用于重放。复用受控单次传输，60 秒，禁代理、重定向、隐式重试。DPAPI 只注入子进程 `NOETOME_DIESW_API_KEY`。请求和回包过凭据回显检查；回显不保存响应、预留保持未知。工作目录 `live-<请求UUID>` 保存 `request-body.json`、`receipt.json`、可保存时的 `response.bin`。账本只绑定摘要、身份与用量。
 - 正式响应必须是单选择、`finish_reason=stop`、有效计量及严格 JSON，须照抄包含独立尝试后缀的完整 ticket。允许仅包裹整个内容的 JSON 代码围栏及首部 BOM；不补票据、不补候选。核对编号完整时，局部结构或逐字证据错误可整条降为 `weak` 隔离；整批无有效结构、重复键、错票或不完整编排均停止。原始响应不改写。`ready` 后沿用 `draft export` 和 `draft verify`，仍须人工验收。
 
 ### 生产提示更新与旧首批补核
@@ -61,6 +61,10 @@ $worker = @{ Binary=$exe; CredentialFile=$dpapi; Work=$work; MainProject=$main; 
 普通核对后，只为技术性失败的单主张安排一次补核。最多八批，每批最多十八条，按原始编号取证。已收录、冲突、量值与其他高风险项不能自动补核。正式作业进入和离开补核时均停下等待再次启动。新事件追加到原作业，先前回执、失败计次和余额不变。
 
 使用编号证据的作业在协调前将拟入正文的解释与其支持证据逐一复核。每批最多三十六条，响应只能保留或隔离，不能增补正文。复核结束后再次启动才会协调。所有阶段均计入同一生产窗口，以正式状态中的实际预留和结算为准。全文、类型、量值、条件完全一致且未拆分的候选有相同等价类编号。归并仍需明确的协调结论和依据。自动复核不代表人工签署或正式科学验收。
+
+为保留同文异名来源，只有完整原主张、类型、条件和量值都相同，且对象和宾语一致的未拆分单主张，才可提议复用唯一的合格详解。接收方须为技术性隔离的原句短解释，已引用全部支持证据且没有其他风险。只替换拟议详解，按接收方自己的证据重新运行规则及语义复核。拒绝时保留原隔离原因，明确通过后才可参加身份协调。旧的 `support` 回执按原请求重放，新版提议使用 `support_alternatives` 事件。仅首个复核请求可按完整原请求的指纹选择旧协议。
+
+使用最高思考强度复核解释时，出现有正式回执的超时才缩小尚未完成的批次，先取当前条数的一半且至多六条，最小为一条。失败不触发自动重试。已完成的批次和所有未知用量保持原状。事件回放只能按这一确定性次序还原原批次的前缀，且必须匹配完整请求摘要。每一条都要经过语义复核。
 
 ## Windows 安装版桌面操作
 

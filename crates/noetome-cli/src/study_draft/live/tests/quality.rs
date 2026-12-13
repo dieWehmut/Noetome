@@ -81,7 +81,7 @@ fn legacy(fixture: &Fixture, change: impl FnOnce(&mut Value)) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     let state = &fixture.initial;
     let old = wire::legacy_trial(&fixture.work, state, &id).unwrap();
-    let new = wire::prepare(&fixture.work, state, 1, &id).unwrap();
+    let new = wire::prior(&fixture.work, state, 1, &id).unwrap();
     let mut body: Value = serde_json::from_slice(&old.body).unwrap();
     let system = &mut body["messages"][0]["content"];
     assert_eq!(
@@ -91,6 +91,11 @@ fn legacy(fixture: &Fixture, change: impl FnOnce(&mut Value)) -> String {
     let newer: Value = serde_json::from_slice(&new.body).unwrap();
     *system = newer["messages"][0]["content"].clone();
     assert_eq!(body, newer);
+    let max = wire::prepare(&fixture.work, state, 1, &id).unwrap();
+    body["thinking"]["type"] = json!("enabled");
+    body["reasoning_effort"] = json!("max");
+    body["enable_thinking"] = json!(true);
+    assert_eq!(body, serde_json::from_slice::<Value>(&max.body).unwrap());
     assert_eq!(old.digest, new.digest);
     assert_eq!(old.ticket, new.ticket);
     assert_ne!(old.request.request_sha256, new.request.request_sha256);
@@ -310,7 +315,7 @@ fn failed_or_unsealed_revisit_consumes_its_only_attempt_and_keeps_isolation() {
 }
 
 #[test]
-fn revisit_must_fit_both_shared_limits_with_the_new_prompt() {
+fn revisit_must_fit_the_shared_balance_even_after_many_attempts() {
     for exhaust_calls in [false, true] {
         let fixture = two_batches();
         legacy(&fixture, flawed);
@@ -323,13 +328,14 @@ fn revisit_must_fit_both_shared_limits_with_the_new_prompt() {
             .unwrap()
             .request;
         other.key.unit_id = "other-synthetic-job".into();
-        other.reserved_tokens = if exhaust_calls {
-            1
-        } else {
-            500_000 - 3376 - required + 1
-        };
         let mut budget = fixture.budget();
-        for number in 1..=if exhaust_calls { 47 } else { 1 } {
+        let attempts = if exhaust_calls { 50 } else { 1 };
+        for number in 1..=attempts {
+            other.reserved_tokens = if number == attempts {
+                first.window.available_tokens - required + 1 - u64::from(attempts - 1)
+            } else {
+                1
+            };
             other.key.attempt_no = number;
             other.key.request_id = uuid::Uuid::new_v4().to_string();
             budget.reserve(&other).unwrap();
@@ -337,11 +343,8 @@ fn revisit_must_fit_both_shared_limits_with_the_new_prompt() {
         drop(budget);
         let capped = fixture.audit().unwrap();
         assert_eq!(capped.report(&fixture.work).unwrap()["blocked"], true);
-        if exhaust_calls {
-            assert_eq!(capped.window.calls, 48);
-        } else {
-            assert_eq!(capped.window.available_tokens, required - 1);
-        }
+        assert_eq!(capped.window.calls, attempts + 1);
+        assert_eq!(capped.window.available_tokens, required - 1);
         assert!(fixture.drive(1, false, |_| panic!()).is_err());
         assert_eq!(fixture.audit().unwrap().attempts.len(), 1);
     }
@@ -489,4 +492,92 @@ fn compact_indexes_fit_a_synthetic_chapter_of_short_terms() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn an_existing_support_receipt_keeps_its_original_queue_and_isolation() {
+    let fixture = Fixture::custom(|input| {
+        input.candidates[1].name = "甲类".into();
+        input.candidates[1].text = input.candidates[0].text.clone();
+        let proof = &mut input.candidates[1].evidence[0];
+        proof.quote = "Example category\nAn independent mention.".into();
+        proof.end = proof.quote.len();
+    });
+    let short = |input: Value| {
+        let mut reply = review(&input);
+        for row in reply["items"].as_array_mut().unwrap() {
+            row[1][0][6] = json!(1);
+            if row[0] == 2 {
+                row[1][0][4] = json!("甲类属于样例类别。");
+                row[1][0][5] = json!([1, 2]);
+            }
+        }
+        transport(chat(&reply.to_string()))
+    };
+    assert_eq!(fixture.drive(1, false, short).unwrap()["supplement"], true);
+    fixture.drive(1, false, short).unwrap();
+    let new = fixture.audit().unwrap().state;
+    assert_eq!(new.apply_action(), support::ALTERNATES);
+    let req = new.next().unwrap().unwrap();
+    let proposed: Value =
+        serde_json::from_str(req.body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(proposed["rows"][1][0], 2);
+    assert_eq!(proposed["rows"][1][4], new.claims[&1].detail);
+    assert!(
+        proposed["rows"][1][5][0]
+            .as_str()
+            .unwrap()
+            .contains("independent mention")
+    );
+    for reject in [true, false] {
+        let mut cloned = new.clone();
+        let answer = json!({"ticket":req.ticket, "checks":[[1,""],[2,if reject {"没有直接支持依据"} else {""}],[3,""]]});
+        let blob = req.envelope(&answer.to_string()).unwrap();
+        cloned.process(support::ALTERNATES, &blob).unwrap();
+        assert_eq!(cloned.risks.contains_key(&2), reject);
+        assert_eq!(
+            cloned.claims[&2].detail == cloned.claims[&1].detail,
+            !reject
+        );
+        assert_eq!(cloned.claims[&2].excerpt, new.claims[&2].excerpt);
+        assert!(cloned.coordination.is_none());
+    }
+    let mut without_alternates = new.clone();
+    without_alternates.input.candidates[1].conditions = vec!["仅在特殊情况下".into()];
+    assert!(review::alternatives(&without_alternates).is_empty());
+    let mut ambiguous = new.clone();
+    let other = ambiguous.input.candidates[0].clone();
+    ambiguous.input.candidates[2] = other;
+    let mut different = ambiguous.claims[&1].clone();
+    different.detail.push_str("这里是另一份说明。");
+    ambiguous.claims.insert(3, different);
+    assert!(review::alternatives(&ambiguous).is_empty());
+    let mut split = new.clone();
+    split.claims.insert(4, split.claims[&1].clone());
+    assert!(review::alternatives(&split).is_empty());
+    // Simulate an already committed v1 support response. New versions must
+    // re-derive the old request and leave the short row in quarantine.
+    let mut old = store::open(&fixture.work).unwrap();
+    old.build_support(false).unwrap();
+    assert_eq!(old.apply_action(), support::ACTION);
+    let id = uuid::Uuid::new_v4().to_string();
+    let prepared = wire::prior(&fixture.work, &old, 3, &id).unwrap();
+    let previous: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert_eq!(previous["reasoning_effort"], "none");
+    assert_eq!(previous["enable_thinking"], false);
+    assert_eq!(previous["thinking"]["type"], "disabled");
+    assert_ne!(
+        prepared.body,
+        wire::prepare(&fixture.work, &new, 3, &id).unwrap().body
+    );
+    let bytes = seal(&fixture, &old, &prepared, |reply| {
+        *reply = json!({"ticket":reply["ticket"],"checks":[[1,""],[3,""]]});
+    });
+    assert!(new.clone().process(support::ALTERNATES, &bytes).is_err());
+    store::append(&fixture.work, support::ACTION, &bytes).unwrap();
+    let reread = fixture.audit().unwrap();
+    assert_eq!(reread.attempts.len(), 3);
+    assert!(reread.state.risks.contains_key(&2));
+    assert_eq!(reread.state.head, store::open(&fixture.work).unwrap().head);
+    assert_eq!(reread.state.claims[&2].detail, "甲类属于样例类别。");
 }

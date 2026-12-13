@@ -2,6 +2,7 @@ use super::*;
 use crate::production_budget::{BudgetAttemptState, BudgetAuthority};
 use import::{Candidate, Evidence};
 
+mod parallel_flow;
 mod quality;
 mod recovery_flow;
 mod support_flow;
@@ -91,9 +92,9 @@ impl Fixture {
                 start(&|| Ok(()))?;
                 let body: Value = serde_json::from_slice(bytes).unwrap();
                 assert_eq!(body["model"], "DeepSeek-Flash");
-                assert_eq!(body["thinking"]["type"], "disabled");
-                assert_eq!(body["enable_thinking"], false);
-                assert_eq!(body["reasoning_effort"], "none");
+                assert_eq!(body["thinking"]["type"], "enabled");
+                assert_eq!(body["enable_thinking"], true);
+                assert_eq!(body["reasoning_effort"], "max");
                 assert_eq!(body["stream"], false);
                 assert_eq!(body["max_tokens"], 8192);
                 assert_eq!(body["response_format"]["type"], "json_object");
@@ -917,7 +918,7 @@ fn approved_sources_offline_only() {
         batches.iter().map(|batch| batch.rows.len()).sum::<usize>(),
         454
     );
-    assert!(batches.len() + 2 <= DRAFT_CALLS as usize);
+    assert!(batches.len() + 2 <= DRAFT_BATCH_LIMIT as usize);
     println!(
         "pinned counts={} review_batches={}",
         snapshot.counts(),

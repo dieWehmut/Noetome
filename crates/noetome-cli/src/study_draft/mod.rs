@@ -206,8 +206,8 @@ impl State {
                 .push(self.coordination.take().ok_or("尚未完成协调")?);
             self.coordinate(serde_json::from_str(raw)?, "manual")?;
         } else {
-            if action == support::ACTION {
-                self.queue_support()?;
+            if matches!(action, support::ACTION | support::ALTERNATES) {
+                self.build_support(action == support::ALTERNATES)?;
                 check(self.checking_support(), "解释复核阶段不符")?;
             }
             if action == review::SUPPLEMENT {
@@ -220,11 +220,19 @@ impl State {
                 self.risks.clear();
             }
             check(action == self.apply_action(), "未知操作")?;
-            let request = self.next()?.ok_or("没有待处理请求")?;
+            let mut request = self.next()?.ok_or("没有待处理请求")?;
+            // Offline event replay has no transport receipts. Reconstruct only
+            // exact deterministic prefixes and require the full signed-off digest.
+            while request.digest != envelope.digest
+                && self.checking_support()
+                && self.support.narrow()
+            {
+                request = self.next()?.ok_or("缺少拆批后的请求")?;
+            }
             check(request.digest == envelope.digest, "批次摘要不符")?;
             match request.stage {
                 "review" => serde_json::from_str::<Review>(raw)?.apply(self, &request.ticket)?,
-                "coordinate" if action == support::ACTION => {
+                "coordinate" if self.checking_support() => {
                     self.apply_support(raw, &request.ticket)?
                 }
                 "coordinate" => self.coordinate(serde_json::from_str(raw)?, &request.ticket)?,

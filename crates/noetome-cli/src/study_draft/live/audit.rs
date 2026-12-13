@@ -29,6 +29,7 @@ impl Audit {
                 .transpose()
         });
         report["mode"] = json!("live_audit");
+        report["reasoning_effort"] = json!("max");
         report["budget"] = json!(self.window);
         report["attempts"] = json!(self.attempts);
         report["trial_required"] = json!(self.trial_required);
@@ -38,9 +39,7 @@ impl Audit {
                 || next.is_err()
                 || self.missing.is_some()
                 || next.is_ok_and(|reservation| {
-                    reservation.is_some_and(|tokens| {
-                        self.window.remaining_calls == 0 || self.window.available_tokens < tokens
-                    })
+                    reservation.is_some_and(|tokens| self.window.available_tokens < tokens)
                 })
         );
         let control = store::pause_state(work)?;
@@ -233,6 +232,28 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
             index as u32 + 1,
             &attempt.request.key.request_id,
         )?;
+        if prepared.request.request_sha256 != attempt.request.request_sha256 {
+            prepared = wire::prior(
+                work,
+                &state,
+                index as u32 + 1,
+                &attempt.request.key.request_id,
+            )?;
+        }
+        if state.support.can_replay_original()
+            && prepared.request.request_sha256 != attempt.request.request_sha256
+        {
+            // A historical support sequence is immutable, including its first
+            // failed request. replay_one still requires the original exact hash.
+            state.support = Default::default();
+            state.build_support(false)?;
+            prepared = wire::prior(
+                work,
+                &state,
+                index as u32 + 1,
+                &attempt.request.key.request_id,
+            )?;
+        }
         if prepared.numbered && prepared.request.request_sha256 != attempt.request.request_sha256 {
             prepared = wire::numbered_legacy(
                 work,
@@ -270,6 +291,11 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
                 state.queue_supplements()?;
                 state.queue_support()?;
             }
+        } else if prepared.thinking
+            && state.checking_support()
+            && report["transfer"]["failure"] == "EXTRACT_TIMEOUT"
+        {
+            state.support.narrow();
         } else if state.apply_action() == review::REVISIT {
             state.batches.remove(state.reviewed);
         }
