@@ -1,6 +1,6 @@
 use super::*;
 use crate::extraction_api::credential_echo;
-use crate::production_budget::{BudgetAttempt, BudgetAttemptState, BudgetSettlement, DraftWindow};
+use crate::production_budget::{BudgetAttempt, BudgetSettlement, DraftWindow};
 use wire::{Decision, Prepared, Transfer};
 
 pub(super) struct Audit {
@@ -246,7 +246,9 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
     let mut attempts = Vec::new();
     let mut numbered_review = false;
     let mut retry = false;
-    let mut unsealed_response = false;
+    // A send can leave no local files at all. Only the shared ledger can
+    // distinguish a reservation from permission already committed to send.
+    let unsealed_response = window.unsealed_send;
     let mut missing = None;
     for (index, attempt) in history.iter().enumerate() {
         // Pre-packet runs signed a chapter-wide index. Switch at a phase
@@ -317,18 +319,6 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
             prepared = wire::legacy_trial(work, &state, &attempt.request.key.request_id)?;
         }
         let (report, envelope) = replay_one(work, &state, &prepared, attempt)?;
-        // A crash between writing a response and settling could hide an overrun.
-        // Even a partial file is a stop signal, never an authority to settle.
-        if attempt.state == BudgetAttemptState::Sent && attempt.settlement.is_none() {
-            let root = directory(work, &prepared)?;
-            for name in ["response.bin", "receipt.json"] {
-                match std::fs::symlink_metadata(root.join(name)) {
-                    Ok(_) => unsealed_response = true,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
         retry = envelope.is_none();
         if let Some(bytes) = envelope {
             let action = state.apply_action();

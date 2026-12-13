@@ -172,6 +172,7 @@ class StudyDraftTests(unittest.TestCase):
             assert.equal(hook.localReady, false);
             assert.match(hook.reason, /尚未结算，预留仍占额度/);
             assert.match(markup(), /已停止发送和导出/);
+            assert.match(markup(), /即使没有响应文件，也请保留工作目录/);
             assert.match(markup(), /未补写检查点或发送请求/);
             snapshot = {...snapshot, recheck_required:false, blocked:false,
                 budget:{...snapshot.budget, request_overrun:false}};

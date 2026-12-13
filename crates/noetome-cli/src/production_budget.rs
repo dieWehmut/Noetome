@@ -176,6 +176,22 @@ pub(crate) struct DraftWindow {
     pub remaining_tokens: u64,
     pub cumulative_remaining_tokens: u64,
     pub available_tokens: u64,
+    // Derived from the full run. The live report exposes this separately,
+    // without changing stored events or the budget JSON.
+    #[serde(skip)]
+    pub unsealed_send: bool,
+}
+
+impl DraftWindow {
+    fn stop_reason(&self) -> Option<&'static str> {
+        if self.unsealed_send {
+            Some("本轮有已获发送许可但未结算的请求，停止所有作业的新预留和发送。")
+        } else if self.request_overrun {
+            Some("本轮已有请求用量超限，禁止继续发送。")
+        } else {
+            None
+        }
+    }
 }
 
 impl Projection {
@@ -207,6 +223,7 @@ impl Projection {
                     window.unknown_tokens = add(window.unknown_tokens, reserved)?;
                 }
                 BudgetAttemptState::Reserved | BudgetAttemptState::Sent => {
+                    window.unsealed_send |= attempt.state == BudgetAttemptState::Sent;
                     window.pending_calls += 1;
                     window.pending_tokens = add(window.pending_tokens, reserved)?;
                 }
@@ -222,8 +239,18 @@ impl Projection {
         // unknown usage. Do not subtract it again or reset the original ledger.
         window.remaining_tokens = self.status.remaining_tokens;
         window.cumulative_remaining_tokens = self.status.remaining_tokens;
-        if !window.request_overrun {
+        if window.stop_reason().is_none() {
             window.available_tokens = self.status.remaining_tokens;
+        }
+        Ok(window)
+    }
+
+    // Both callers hold an immediate transaction. A permit for an existing
+    // reservation needs no new tokens, but must honor the same run-wide stop.
+    fn draft_send_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
+        let window = self.draft_window(opening)?;
+        if let Some(reason) = window.stop_reason() {
+            return Err(ProjectError::new("DRAFT_BUDGET_STOP", 3, reason));
         }
         Ok(window)
     }
@@ -871,7 +898,7 @@ impl BudgetAuthority {
             .map_err(database)?;
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
         if let Some(opening) = opening {
-            let window = view.draft_window(opening)?;
+            let window = view.draft_send_window(opening)?;
             if request.reserved_tokens > window.available_tokens {
                 return Err(ProjectError::new(
                     "DRAFT_BUDGET_STOP",
@@ -973,14 +1000,8 @@ impl BudgetAuthority {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database)?;
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
-        if let Some(opening) = opening
-            && view.draft_window(opening)?.request_overrun
-        {
-            return Err(ProjectError::new(
-                "DRAFT_BUDGET_STOP",
-                3,
-                "本轮已有请求用量超限，禁止继续发送。",
-            ));
+        if let Some(opening) = opening {
+            view.draft_send_window(opening)?;
         }
         let previous = view
             .attempts

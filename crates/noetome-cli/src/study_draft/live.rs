@@ -190,7 +190,7 @@ fn drive(
     let mut audit = audit::load(work, initial, budget)?;
     check(
         !audit.unsealed_response,
-        "发现未结算的响应或回执，预留仍占额度。已停止发送，请核查原始记录",
+        "本轮有已获发送许可但未结算的请求，预留仍占额度。已停止发送，请核查原始记录",
     )?;
     check(audit.missing.is_none(), "正式响应待恢复，请先 recheck")?;
     check(!audit.window.request_overrun, "本轮已有请求用量超限，停止")?;

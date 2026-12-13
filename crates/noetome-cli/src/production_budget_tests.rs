@@ -126,7 +126,6 @@ fn draft_unknown_and_unfinished_hold_the_window_across_jobs_and_restarts() {
     budget.settle(&second.key, &unknown()).unwrap();
     let third = request(DRAFT_RUN, "third", 100_000);
     budget.reserve(&third).unwrap();
-    budget.sent(&third.key, || Ok(())).unwrap();
     drop(budget);
     let mut reopened = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
     assert!(
@@ -137,6 +136,7 @@ fn draft_unknown_and_unfinished_hold_the_window_across_jobs_and_restarts() {
     reopened
         .reserve(&request(DRAFT_RUN, "fourth", 290_000))
         .unwrap();
+    reopened.sent(&third.key, || Ok(())).unwrap();
     assert!(reopened.reserve(&request(DRAFT_RUN, "fifth", 1)).is_err());
     let (window, history) = reopened.inspect("second").unwrap();
     assert_eq!(history.len(), 1);
@@ -157,6 +157,7 @@ fn draft_unknown_and_unfinished_hold_the_window_across_jobs_and_restarts() {
         (10_000, 100_000, 390_000)
     );
     assert_eq!(window.cumulative_remaining_tokens, 0);
+    assert!(window.unsealed_send);
     fixture.assert_original();
 }
 
@@ -194,19 +195,130 @@ fn draft_usage_limits_are_inclusive_and_overrun_stops_all_jobs_after_reopen() {
         assert_eq!(window.pending_tokens, 10_000);
         assert_eq!(window.request_overrun, overrun);
         assert_eq!(window.available_tokens == 0, overrun);
+        assert!(!window.unsealed_send);
         let status = reopened.authority.status().unwrap();
         assert_eq!(status.accounted_tokens, 100 + total);
         assert_eq!(status.remaining_tokens, 889_650 - total);
         assert!(!status.stopped);
-        assert_eq!(reopened.sent(&pending.key, || Ok(())).is_err(), overrun);
         let next = request(DRAFT_RUN, "new-job", 10_000);
         assert_eq!(reopened.reserve(&next).is_err(), overrun);
+        assert_eq!(reopened.sent(&pending.key, || Ok(())).is_err(), overrun);
         reopened
             .authority
             .reserve(&request("other", "unit", 10_000))
             .unwrap();
         fixture.assert_original();
     }
+}
+
+#[test]
+fn draft_unsealed_send_blocks_other_jobs_until_original_settlement() {
+    let fixture = Fixture::new(200_000, &[], 0);
+    let mut budget = DraftBudget::artificial(fixture.migrate());
+    let first = request(DRAFT_RUN, "first", 50_000);
+    let pending = request(DRAFT_RUN, "second", 10_000);
+    budget.reserve(&first).unwrap();
+    budget.reserve(&pending).unwrap();
+    budget.sent(&first.key, || Ok(())).unwrap();
+    let (window, history) = budget.inspect("third").unwrap();
+    assert!(history.is_empty());
+    assert!(window.unsealed_send);
+    assert_eq!(window.available_tokens, 0);
+    assert_eq!(window.remaining_tokens, 140_000);
+    assert_eq!(window.pending_tokens, 60_000);
+    assert!(budget.reserve(&request(DRAFT_RUN, "third", 1)).is_err());
+    let mut permit_commits = 0u32;
+    assert!(
+        budget
+            .sent(&pending.key, || {
+                permit_commits += 1;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(permit_commits, 0);
+    drop(budget);
+    let mut reopened = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
+    let (window, _) = reopened.inspect("third").unwrap();
+    assert!(window.unsealed_send);
+    assert_eq!(window.available_tokens, 0);
+    assert_eq!(window.remaining_tokens, 140_000);
+    assert_eq!(window.pending_tokens, 60_000);
+    assert!(reopened.reserve(&request(DRAFT_RUN, "third", 1)).is_err());
+    assert!(
+        reopened
+            .sent(&pending.key, || {
+                permit_commits += 1;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(permit_commits, 0);
+    reopened.settle(&first.key, &known(10_000)).unwrap();
+    let (window, _) = reopened.inspect("third").unwrap();
+    assert!(!window.unsealed_send);
+    assert!(!window.request_overrun);
+    assert_eq!(window.pending_tokens, 10_000);
+    assert_eq!(window.available_tokens, 180_000);
+    let next = request(DRAFT_RUN, "third", 10_000);
+    reopened.reserve(&next).unwrap();
+    reopened
+        .sent(&pending.key, || {
+            permit_commits += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(permit_commits, 1);
+    fixture.assert_original();
+}
+
+#[test]
+fn draft_concurrent_preapproved_jobs_receive_only_one_send_permit() {
+    let fixture = Fixture::new(200_000, &[], 0);
+    let mut budget = DraftBudget::artificial(fixture.migrate());
+    let workers = ["left", "right"].map(|job| {
+        let item = request(DRAFT_RUN, job, 50_000);
+        budget.reserve(&item).unwrap();
+        let account = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
+        (item.key, account)
+    });
+    let gate = Barrier::new(2);
+    let results = thread::scope(|scope| {
+        workers
+            .map(|(key, mut account)| {
+                let gate = &gate;
+                scope.spawn(move || {
+                    let mut checks = 0;
+                    gate.wait();
+                    let permit = account.sent(&key, || {
+                        checks += 1;
+                        Ok(())
+                    });
+                    (key, checks, permit.map_err(|e| e.code().to_owned()))
+                })
+            })
+            .map(|h| h.join().unwrap())
+    });
+    assert_eq!(results.iter().filter(|(_, _, r)| r.is_ok()).count(), 1);
+    for (key, checks, permit) in results {
+        let (window, history) = budget.inspect(&key.unit_id).unwrap();
+        assert_eq!(window.calls, 2);
+        assert_eq!(window.remaining_tokens, 100_000);
+        assert_eq!(window.available_tokens, 0);
+        assert!(window.unsealed_send);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].request.key, key);
+        assert!(history[0].settlement.is_none());
+        if let Err(code) = permit {
+            assert_eq!(code, "DRAFT_BUDGET_STOP");
+            assert_eq!(checks, 0);
+            assert_eq!(history[0].state, BudgetAttemptState::Reserved);
+        } else {
+            assert_eq!(checks, 1);
+            assert_eq!(history[0].state, BudgetAttemptState::Sent);
+        }
+    }
+    fixture.assert_original();
 }
 
 #[test]

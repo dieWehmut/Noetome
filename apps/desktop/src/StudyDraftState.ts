@@ -80,7 +80,7 @@ function cleanPath(text: string) {
 
 export function draftBlockReason(audit: DraftAudit) {
   if (audit.mode !== "live_audit") return "尚未通过正式来源和回执核验。";
-  if (audit.unsealed_response) return "响应或回执尚未结算，预留仍占额度。已停止发送和导出，请保留工作目录并核查原始记录。";
+  if (audit.unsealed_response) return "本轮有已获发送许可的请求尚未结算，预留仍占额度。已停止发送和导出。如果仍在执行，请等待结束后刷新。即使没有响应文件，也请保留工作目录并核查原始记录。";
   if (audit.recheck_required) return "正式回执已结算，需复核检查点才能继续。补写不会重复扣费。";
   if (audit.budget.request_overrun) return "本轮用量超限，已停止所有作业的新请求。";
   if (audit.stage === "ready" && !audit.supplement) return "已完成核对、协调与编排，可导出待审草稿。";

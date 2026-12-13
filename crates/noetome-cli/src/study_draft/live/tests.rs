@@ -671,13 +671,26 @@ fn fake_live_lock_and_paused_before_permission_preserve_reservation() {
     assert_eq!(report["revision"], 0);
     assert_eq!(report["attempts"][0]["result"], "unsealed");
     assert_eq!(report["trial_required"], true);
+    assert_eq!(report["unsealed_response"], false);
+    let (pending, before) = budget.inspect(&fixture.initial.job).unwrap();
+    assert_eq!(before[0].state, BudgetAttemptState::Reserved);
     assert!(fixture.drive(5, true, |_| panic!()).is_err());
     assert!(paused(&fixture.work).unwrap());
     assert_eq!(fixture.audit().unwrap().window.calls, 1);
-    assert_eq!(
-        fixture.drive(1, true, success).unwrap()["budget"]["calls"],
-        2
+    // No permission was committed. Explicit resume may make a fresh
+    // reservation, but must neither release nor reuse the original one.
+    let resumed = fixture.drive(1, true, success).unwrap();
+    assert_eq!(resumed["budget"]["calls"], 2);
+    assert_eq!(resumed["trial_required"], false);
+    let (window, after) = budget.inspect(&fixture.initial.job).unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0], before[0]);
+    assert_ne!(
+        after[1].request.key.request_id,
+        after[0].request.key.request_id
     );
+    assert_eq!(window.pending_calls, 1);
+    assert_eq!(window.pending_tokens, pending.pending_tokens);
 }
 
 #[test]
@@ -729,16 +742,23 @@ fn fake_live_rechecks_pause_and_deadline_after_permission_commit() {
         assert!(before[0].settlement.is_none());
         assert_eq!(pending.pending_calls, 1);
         assert_eq!(pending.pending_tokens, before[0].request.reserved_tokens);
+        // In this test we saw zero sends. After restart the authority only
+        // knows that permission was committed and no settlement followed.
+        let report = audit.report(&fixture.work).unwrap();
+        assert_eq!(report["blocked"], true);
+        assert_eq!(report["unsealed_response"], true);
+        assert_eq!(report["budget"]["available_tokens"], 0);
         assert!(fixture.drive(2, true, |_| panic!()).is_err());
-        let resumed = fixture.drive(1, true, success).unwrap();
-        assert_eq!(resumed["trial_required"], false);
-        let (window, after) = fixture.budget().inspect(&fixture.initial.job).unwrap();
-        assert_eq!(after.len(), 2);
-        assert_eq!(after[0], before[0]);
-        assert_ne!(
-            after[1].request.key.request_id,
-            after[0].request.key.request_id
+        let error = fixture
+            .drive(1, true, |_| panic!("unexpected send"))
+            .unwrap_err();
+        assert!(error.to_string().contains("未结算"));
+        assert_eq!(
+            fixture.audit().unwrap().report(&fixture.work).unwrap(),
+            report
         );
+        let (window, after) = fixture.budget().inspect(&fixture.initial.job).unwrap();
+        assert_eq!(after, before);
         assert_eq!(window.pending_calls, 1);
         assert_eq!(window.pending_tokens, pending.pending_tokens);
     }
