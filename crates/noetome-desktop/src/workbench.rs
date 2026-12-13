@@ -878,9 +878,8 @@ fn compile_config(
         endpoint: ENDPOINT.into(),
         model: MODEL.into(),
         credential_mode: None,
-        // deepseek-flash otherwise spends the whole 8192-token budget on hidden
-        // reasoning and never emits the candidate JSON for content pages.
-        reasoning_effort: Some("none".into()),
+        // Only the exact diesw DeepSeek-Flash live model enables max reasoning.
+        reasoning_effort: Some("max".into()),
         credential_env: "NOETOME_DIESW_API_KEY".into(),
         transport_mode: "live".into(),
         usage_ledger: ledger,
@@ -1382,7 +1381,7 @@ mod tests {
         assert_eq!(current.model_attempts, None);
     }
     /// ① An absent model-provider.json must leave the live compile configuration
-    /// byte for byte as it was before the local provider existed.
+    /// byte for byte at the current default.
     #[test]
     fn absent_local_provider_config_keeps_live_compile_config_verbatim() {
         let root = TestRoot::new();
@@ -1395,7 +1394,7 @@ mod tests {
             "model": "DeepSeek-Flash",
             "credential_env": "NOETOME_DIESW_API_KEY",
             "credential_mode": null,
-            "reasoning_effort": "none",
+            "reasoning_effort": "max",
             "transport_mode": "live",
             "usage_ledger": ledger,
             "max_chunk_bytes": 6000,

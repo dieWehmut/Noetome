@@ -269,6 +269,9 @@ class StudyDraftTests(unittest.TestCase):
             assert.match(markup(), /正式记录中的证据需要再次核对/);
             assert.match(markup(), /不会自动外发/);
             assert.match(markup(), /仍共用本轮 48 次预留窗口/);
+            assert.match(markup(), /本轮预留次数/);
+            assert.match(markup(), /上限 500,000/);
+            assert.doesNotMatch(markup(), /请求最高思考/);
 
             await change(() => { void hook.start(); });
             assert.deepEqual(actions().slice(-1), ['run']);
@@ -323,5 +326,29 @@ class StudyDraftTests(unittest.TestCase):
             assert.equal(hook.publication, null);
             assert.equal(hook.ready, true);
             assert.doesNotMatch(markup(), /校验通过/);
+            snapshot = {...snapshot, job:'unlimited-job', session:'unlimited-session', mode:'live_audit',
+                stage:'review', revision:0, reviewed_batches:0, forecast:{review_batches:22}, attempts:[], runs:[],
+                pause_revision:'0', trial_required:false, resume_required:false, recheck_required:false,
+                paused:false, blocked:false, next_reservation:18000, reasoning_effort:'max',
+                budget:{calls:50, remaining_calls:null, known_calls:50, unknown_calls:0, pending_calls:0,
+                    reserved_tokens:900000, known_tokens:900000, pending_tokens:0, unknown_tokens:0,
+                    remaining_tokens:600000, available_tokens:600000, cumulative_remaining_tokens:600000,
+                    request_overrun:false}};
+            await change(() => hook.changePath('main', main + 'C'));
+            await change(() => hook.inspect('open'));
+            assert.equal(hook.maxLimit, 48);
+            assert.match(markup(), /本轮有回执的实发 50 次/);
+            assert.match(markup(), /已请求最高思考强度/);
+            assert.doesNotMatch(markup(), /关闭思考/);
+            assert.match(markup(), /沿用原账本余额/);
+            assert.doesNotMatch(markup(), /本轮预留次数/);
+            assert.doesNotMatch(markup(), /上限 500,000/);
+            await change(() => hook.setLimit(48));
+            await change(() => { void hook.start(); });
+            assert.deepEqual(calls.at(-1).action, {study_draft:'run', limit:48});
+            snapshot = {...snapshot, next_reservation:600001,
+                budget:{...snapshot.budget, available_tokens:600000}};
+            await change(() => worker.resolve({job:snapshot.job}));
+            assert.match(hook.reason, /余额不足/);
             await change(() => root.unmount());
         """], check=True, cwd=ROOT, timeout=30)

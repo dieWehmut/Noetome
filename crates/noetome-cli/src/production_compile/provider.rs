@@ -31,6 +31,13 @@ pub(super) struct Receipt {
     pub failure_code: Option<String>,
 }
 
+fn is_diesw_deepseek_flash_live(config: &CompileConfig) -> bool {
+    config.transport_mode == "live"
+        && config.endpoint == "https://ai-ext.diesw.tech/v1/chat/completions"
+        && config.model == "DeepSeek-Flash"
+        && config.credential_env == "NOETOME_DIESW_API_KEY"
+}
+
 pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError> {
     config.strategy_version()?;
     let url = reqwest::Url::parse(&config.endpoint)
@@ -90,16 +97,6 @@ pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError
             "云端及测试 provider 凭据模式必须为 env。",
         ));
     }
-    if config
-        .reasoning_effort
-        .as_deref()
-        .is_some_and(|v| !matches!(v, "none" | "low" | "medium" | "high"))
-    {
-        return Err(error(
-            "COMPILE_REASONING_EFFORT",
-            "reasoning_effort 支持 none/low/medium/high。",
-        ));
-    }
     let test = config.transport_mode == "local_http_test"
         && config.credential_env.starts_with("NOETOME_TEST_")
         && config.model.starts_with("noetome-test-")
@@ -113,10 +110,17 @@ pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError
         && url.fragment().is_none()
         && url.username().is_empty()
         && url.password().is_none();
-    let live = config.transport_mode == "live"
-        && config.endpoint == "https://ai-ext.diesw.tech/v1/chat/completions"
-        && config.model == "DeepSeek-Flash"
-        && config.credential_env == "NOETOME_DIESW_API_KEY";
+    let live = is_diesw_deepseek_flash_live(config);
+    if config
+        .reasoning_effort
+        .as_deref()
+        .is_some_and(|v| !matches!(v, "none" | "low" | "medium" | "high") && !(v == "max" && live))
+    {
+        return Err(error(
+            "COMPILE_REASONING_EFFORT",
+            "reasoning_effort 支持 none/low/medium/high；仅 diesw DeepSeek-Flash live 支持 max。",
+        ));
+    }
     if config.schema_version != 1
         || !(test || live || local)
         || !(256..=24000).contains(&config.max_chunk_bytes)
@@ -143,6 +147,18 @@ fn response_format(config: &CompileConfig, schema: &serde_json::Value) -> serde_
         json!({"type":"json_schema","json_schema":{"name":"noetome_candidates_v1","strict":true,"schema":schema.clone()}})
     } else {
         json!({"type":"json_object"})
+    }
+}
+
+fn apply_reasoning_policy(config: &CompileConfig, payload: &mut Value) {
+    let max_live =
+        config.reasoning_effort.as_deref() == Some("max") && is_diesw_deepseek_flash_live(config);
+    if let Some(effort) = &config.reasoning_effort {
+        payload["reasoning_effort"] = json!(effort);
+    }
+    payload["thinking"]["type"] = json!(if max_live { "enabled" } else { "disabled" });
+    if config.transport_mode == "live" {
+        payload["enable_thinking"] = json!(max_live);
     }
 }
 
@@ -282,15 +298,7 @@ fn prepare_request(
             {"role":"user","content":serde_json::to_string(&input).map_err(|_| error("COMPILE_ENCODING","请求编码失败。"))?}],
         "thinking":{"type":"disabled"},"response_format":response_format,
         "max_tokens":config.max_output_tokens,"stream":false});
-    if let Some(effort) = &config.reasoning_effort {
-        payload["reasoning_effort"] = json!(effort);
-    }
-    if config.transport_mode == "live" {
-        // Request disabled thinking as well as reasoning_effort. The live relay
-        // has still returned reasoning or truncated output with these flags;
-        // provider compliance is observed per receipt, never assumed.
-        payload["enable_thinking"] = json!(false);
-    }
+    apply_reasoning_policy(config, &mut payload);
     #[cfg(test)]
     super::replay_tests::apply_historical_policy(request_id, &mut payload);
     let body =
@@ -463,6 +471,50 @@ pub(super) fn usage(response: &[u8]) -> Option<crate::production_budget::BudgetU
 
 #[cfg(test)]
 mod local_tests {
+
+    #[test]
+    fn live_deepseek_flash_max_enables_exact_reasoning_fields() {
+        let mut c = CompileConfig {
+            schema_version: 1,
+            endpoint: "https://ai-ext.diesw.tech/v1/chat/completions".into(),
+            model: "DeepSeek-Flash".into(),
+            credential_env: "NOETOME_DIESW_API_KEY".into(),
+            credential_mode: Some("env".into()),
+            reasoning_effort: Some("max".into()),
+            transport_mode: "live".into(),
+            usage_ledger: "tangmao-deepseek.usage.json".into(),
+            max_chunk_bytes: 2048,
+            max_output_tokens: 8192,
+            request_timeout_ms: 60000,
+            request_strategy_version: None,
+        };
+        validate_config(&c).unwrap();
+        let mut payload = json!({"thinking":{"type":"disabled"}});
+        apply_reasoning_policy(&c, &mut payload);
+        assert_eq!(payload["reasoning_effort"], "max");
+        assert_eq!(payload["thinking"]["type"], "enabled");
+        assert_eq!(payload["enable_thinking"], true);
+
+        c.reasoning_effort = Some("none".into());
+        let mut payload = json!({"thinking":{"type":"disabled"}});
+        apply_reasoning_policy(&c, &mut payload);
+        assert_eq!(payload["reasoning_effort"], "none");
+        assert_eq!(payload["thinking"]["type"], "disabled");
+        assert_eq!(payload["enable_thinking"], false);
+
+        c.reasoning_effort = Some("max".into());
+        c.model = "other".into();
+        assert_eq!(
+            validate_config(&c).unwrap_err().code(),
+            "COMPILE_REASONING_EFFORT"
+        );
+        c.model = "DeepSeek-Flash".into();
+        c.transport_mode = "local_http_test".into();
+        assert_eq!(
+            validate_config(&c).unwrap_err().code(),
+            "COMPILE_REASONING_EFFORT"
+        );
+    }
 
     #[test]
     fn local_payload_uses_strict_json_schema() {

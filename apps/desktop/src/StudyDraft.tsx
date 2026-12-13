@@ -25,12 +25,15 @@ function DraftBudget({ audit }: { audit: DraftAudit }) {
   const { attempts, budget, runs } = audit;
   const sent = attempts.filter(item => item.sent).length;
   const last = attempts.at(-1);
+  const limited = typeof budget.remaining_calls === "number";
   return <>
     <div className="draft-metrics">
       <div><span>本作业有回执的实发</span><strong>{sent} 次</strong>已预留 {attempts.length} 次</div>
-      <div><span>本轮预留次数</span><strong>{budget.calls} / 48</strong>剩余 {budget.remaining_calls} 次</div>
       <div><span>本轮已知实耗 Token</span><strong>{count(budget.known_tokens)}</strong>累计预留 {count(budget.reserved_tokens)}</div>
-      <div><span>本轮剩余 Token</span><strong>{count(budget.remaining_tokens)}</strong>上限 500,000</div>
+      {limited ? <>
+        <div><span>本轮预留次数</span><strong>{budget.calls} / 48</strong>剩余 {budget.remaining_calls} 次</div>
+        <div><span>本轮剩余 Token</span><strong>{count(budget.remaining_tokens)}</strong>上限 500,000</div>
+      </> : <div><span>本轮已预留</span><strong>{budget.calls} 次</strong>沿用原账本余额，无额外总量上限</div>}
     </div>
     <p>本轮有回执的实发 {budget.known_calls + budget.unknown_calls} 次 · 未知用量占额 {count(budget.unknown_tokens)} · 未结算 {budget.pending_calls} 次，占额 {count(budget.pending_tokens)} Token</p>
     <p>原累计余额 {count(budget.cumulative_remaining_tokens)} · 实际可用 {count(budget.available_tokens)} Token</p>
@@ -71,9 +74,10 @@ function Review({ draft }: Props) {
       <p>已复核 {support.completed} / {support.total} 批解释。缺少支持的解释会移入风险清单，复核完成后需点击继续才能归并主题。</p>
     </> : <progress aria-label="已核对批次" value={progress.reviewed_batches} max={progress.forecast.review_batches} />}
     <p>主张 {progress.claims} · 风险隔离 {progress.isolated} · 规范概念 {progress.concepts} · 主题 {progress.topics}</p>
-    {supplement && <p className="draft-warning">部分正式记录中的证据需要再次核对。不会自动外发，点击“{button}”才会补核，仍共用本轮 48 次预留窗口。</p>}
+    {supplement && <p className="draft-warning">部分正式记录中的证据需要再次核对。不会自动外发，点击“{button}”才会补核，
+      {typeof audit.budget.remaining_calls === "number" ? "仍共用本轮 48 次预留窗口。" : "每次最多 48 批，不设额外总次数或 Token 上限。"}</p>}
     <div className="draft-row">
-      <strong>DeepSeek-Flash · 云端 · 关闭思考</strong>
+      <strong>DeepSeek-Flash · 云端 · {audit.reasoning_effort === "max" ? "已请求最高思考强度" : "关闭思考"}</strong>
       <span>{running ? "额度为执行前快照" : `暂停版本 ${audit.pause_revision}`}</span>
     </div>
     <DraftBudget audit={audit} />

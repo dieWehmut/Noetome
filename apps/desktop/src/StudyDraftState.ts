@@ -29,10 +29,11 @@ interface Progress {
 export interface DraftAudit extends Progress {
   session: string;
   mode: "live_audit";
+  reasoning_effort?: "max";
   runs: { stored: number; not_stored: number; failed: number; missing_receipts: number }[];
   attempts: { stage: Stage; sent: boolean; result: string; state: string; isolated_invalid: number | null }[];
   budget: {
-    calls: number; remaining_calls: number; known_calls: number; unknown_calls: number; pending_calls: number;
+    calls: number; remaining_calls: number | null; known_calls: number; unknown_calls: number; pending_calls: number;
     reserved_tokens: number; known_tokens: number;
     pending_tokens: number; unknown_tokens: number; remaining_tokens: number;
     available_tokens: number; cumulative_remaining_tokens: number; request_overrun: boolean;
@@ -70,7 +71,8 @@ export function draftBlockReason(audit: DraftAudit) {
   if (audit.recheck_required) return "正式回执已结算，需复核检查点才能继续。补写不会重复扣费。";
   if (audit.budget.request_overrun) return "本轮用量超限，已停止所有作业的新请求。";
   if (audit.stage === "ready" && !audit.supplement) return "已完成核对、协调与编排，可导出待审草稿。";
-  if (!audit.budget.remaining_calls) return "本轮预留次数已用尽。";
+  if (typeof audit.budget.remaining_calls === "number" && audit.budget.remaining_calls <= 0) return "本轮预留次数已用尽。";
+  if (audit.budget.remaining_calls === null && audit.reasoning_effort !== "max") return "未确认最高思考配置，请重新查看状态。";
   if (!audit.next_reservation) return "没有可用的下一批，需检查隔离风险或请求大小。";
   if (audit.next_reservation > audit.budget.available_tokens) return "本轮或累计余额不足以预留下一次请求。";
   return audit.blocked ? "当前作业受限，请重新查看状态。" : "";
@@ -96,7 +98,9 @@ export function useStudyDraft() {
   const reason = stale ? "状态未确认，请重新查看状态。" : audit ? draftBlockReason(audit) : "请先初始化或打开草稿。";
   const ready = !!audit && !stale && audit.stage === "ready" && !audit.supplement
     && !audit.blocked && !audit.recheck_required && !audit.trial_required;
-  const maxLimit = audit && !audit.trial_required ? Math.min(48, audit.budget.remaining_calls) : 1;
+  const maxLimit = audit && !audit.trial_required
+    ? typeof audit.budget.remaining_calls === "number" ? Math.min(48, audit.budget.remaining_calls) : 48
+    : 1;
 
   function changePath(key: keyof Paths, value: string) {
     if (lock.current) return;
