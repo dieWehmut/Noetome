@@ -31,6 +31,7 @@ export interface DraftAudit extends Progress {
   session: string;
   mode: "live_audit";
   reasoning_effort?: "max";
+  request_timeout_seconds?: number;
   runs: { stored: number; not_stored: number; failed: number; missing_receipts: number }[];
   attempts: { stage: Stage; sent: boolean; result: string; state: string; isolated_invalid: number | null }[];
   budget: {

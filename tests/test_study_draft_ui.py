@@ -93,7 +93,9 @@ class StudyDraftTests(unittest.TestCase):
             assert.equal(calls.length, 0);
             await change(() => hook.inspect('init'));
             assert.deepEqual(calls, [{project:main, runId:'B20-R02', action:{study_draft:'init', overlap, work}}]);
+            assert.equal(Object.hasOwn(hook.audit, 'request_timeout_seconds'), false);
             assert.match(markup(), /首发仅限 1 次/);
+            assert.match(markup(), /发送到 ai-ext\.diesw\.tech，可能计费。每次限时 60 秒，失败即停。/);
             await change(() => hook.setLimit(2));
             await change(() => hook.start());
             assert.deepEqual(actions(), ['init']);
@@ -136,9 +138,12 @@ class StudyDraftTests(unittest.TestCase):
             assert.deepEqual(actions().slice(-2), ['resume','status']);
             assert.match(markup(),/回执票据不符/);
             assert.match(hook.error,/核对失败/);
-            snapshot = {...snapshot,session:'session-continued',resume_required:false};
+            snapshot = {...snapshot,session:'session-continued',resume_required:false,request_timeout_seconds:300};
             await change(() => hook.inspect('status'));
             assert.match(markup(),/继续核对/);
+            assert.equal(hook.audit.request_timeout_seconds, 300);
+            assert.match(markup(), /发送到 ai-ext\.diesw\.tech，可能计费。每次限时 300 秒，失败即停。/);
+            assert.doesNotMatch(markup(), /每次限时 60 秒/);
             await change(() => hook.setLimit(3));
             await change(() => { void hook.start(); });
             assert.deepEqual(calls.at(-1).action,{study_draft:'run',limit:3});
@@ -440,12 +445,16 @@ class StudyDraftTests(unittest.TestCase):
             assert.match(markup(), /本地编排 7 个主题、12 个概念/);
             assert.match(markup(), /本轮请求用量已超限/);
             assert.match(markup(), /仍需人工复核/);
+            const sendButtons = [...markup().matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+                .filter(match => /^(开始核对|继续核对|恢复核对)$/.test(match[2].trim()));
+            assert.ok(sendButtons.every(match => /(?:^|\s)disabled(?:\s|=|$)/.test(match[1])));
             assert.match(markup(), /导出不会恢复云端发送或解除停机/);
             assert.match(markup(), /导出本地编排草稿/);
             assert.match(markup(), /复验导出/);
             const beforeStart = actions().length;
             await change(() => hook.start());
             assert.equal(actions().length, beforeStart);
+            assert.deepEqual(actions(), ['open']);
             assert.equal(hook.busy, null);
 
             failStatus = true;

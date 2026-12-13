@@ -12,6 +12,8 @@ mod spans;
 mod tests;
 mod wire;
 
+pub const REQUEST_TIMEOUT_SECONDS: u64 = 300;
+
 type Start<'a> = dyn FnMut(
         &dyn Fn() -> std::result::Result<(), ProjectError>,
     ) -> std::result::Result<(), ProjectError>
@@ -284,7 +286,7 @@ fn run_live(work: &Path, main: &Path, overlap: &Path, limit: u32, intent: Intent
                 wire::ENDPOINT,
                 &credential,
                 body,
-                Duration::from_secs(60),
+                Duration::from_secs(REQUEST_TIMEOUT_SECONDS),
                 wire::RESPONSE_LIMIT,
                 &|_| Ok(()),
                 start,

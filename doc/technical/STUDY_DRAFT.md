@@ -16,7 +16,7 @@ noetome draft export|verify <工作目录> <隔离Vault>
 
 `study_draft::live::{status, pause, recheck, run}` 与 `draft live` 共用；`run(work, main, overlap, limit, resume)` 仅供受控子进程执行。桌面应复用同一个私有工作目录和 CLI 凭据桥，不把凭据、模型响应或可编辑的请求体交给前端。不要用 `apply`、`correct`、`undo` 手改尚需继续外发的作业。原 `compile run` 参数集不变。
 
-Windows PowerShell 示例（**含付费操作**）。本轮授权已给出。主代理先核对离线结果及预算，再由受控入口试发。`$exe` 是可信原生 CLI，`$work` 为仓库和原项目外**新**目录，`$main`、`$overlap` 为两次已核准的原项目目录，`$dpapi` 为既有外部 DPAPI 文件路径；均用本机盘符绝对路径。只在首次执行 `init`，已初始化的作业直接查询状态。
+**本轮已停机。** 第 127 次请求输出超出 8192 Token，所有者选择保留停机并交付本地编排草稿。已有作业只需用 `draft live status` 查验，再按下文的本地导出流程操作。以下 PowerShell 示例记录停机前的操作，含付费命令，不能用来重启本轮作业。`$exe` 是可信原生 CLI，`$work` 为仓库和原项目外**新**目录，`$main`、`$overlap` 为两次已核准的原项目目录，`$dpapi` 为既有外部 DPAPI 文件路径；均用本机盘符绝对路径。只在首次执行 `init`，已初始化的作业直接查询状态。
 
 ```powershell
 & $exe draft init $work $main 210dde0b-2f51-4012-8ed5-d2ed64325b9b $overlap aeedb009-610b-41fc-b73c-7fbf6e133965
@@ -43,7 +43,7 @@ $worker = @{ Binary=$exe; CredentialFile=$dpapi; Work=$work; MainProject=$main; 
 - 本轮计量与内容验收分开。仅对无凭据回显、完整收到、各层无重复键的严格 JSON 核对顶级 `usage`。`prompt_tokens`、`completion_tokens`、`total_tokens` 必须是非负整数，前两项相加不得溢出且须等于第三项。HTTP 错误、缺 `id` 或 `model`、响应格式或内容不合格均不抹去有效计量，也不允许应用响应。截断、重复键或三项核对失败按未知占额；未超限但输入为零或用量明细校验失败也按未知占额。
 - 输入超过最终请求字节数 + 1024、输出超过 8192 或总量超过预留，任一成立即须按三项实耗结算，记录 `usage_overrun`，不应用响应。即使明细异常或输入为 0、输出为 8193 也不得降为未知或未结算。账本重放据此标记 `budget.request_overrun=true`，本轮所有作业 `blocked=true`、`available_tokens=0`，禁止新预留和发放已有预留的发送许可；重启、换作业或 `resume` 均不解除。
 - `budget.calls` 是本轮所有预留次数，包括未发完的尝试；`reserved_tokens` 是历次预留之和，不是实际占用。`known_tokens + unknown_tokens + pending_tokens` 为当前占用，`remaining_calls`、`remaining_tokens` 为本轮剩余；未超限时 `available_tokens` 取本轮余额和原累计余额 `cumulative_remaining_tokens` 的较小值。`next_reservation` 是下一次最终请求的保守预留，`forecast` 仍是离线估计，不作放行依据。`attempts` 只列当前作业的阶段、摘要、传输结果和计量。`resume_required` 表示暂停或上次失败；`recheck_required` 表示已正式结算而尚未提交最后一个投影事件，先 `recheck` 重验并补写，不重扣。`unsealed` 无正式回执，仅占额，不从本地文件补造结算。
-- 唯一出口 `https://ai-ext.diesw.tech/v1/chat/completions`，模型 `DeepSeek-Flash`，新请求使用 `reasoning_effort=max`、`enable_thinking=true`、`thinking.type=enabled`。这些字段描述请求意图，不能据此认定中转服务采用了该强度。历史请求按各自的完整指纹重建，旧的关闭思考选项仅用于重放。复用受控单次传输，60 秒，禁代理、重定向、隐式重试。DPAPI 只注入子进程 `NOETOME_DIESW_API_KEY`。请求和回包过凭据回显检查；回显不保存响应、预留保持未知。工作目录 `live-<请求UUID>` 保存 `request-body.json`、`receipt.json`、可保存时的 `response.bin`。账本只绑定摘要、身份与用量。
+- 唯一出口 `https://ai-ext.diesw.tech/v1/chat/completions`，模型 `DeepSeek-Flash`，新请求使用 `reasoning_effort=max`、`enable_thinking=true`、`thinking.type=enabled`。这些字段描述请求意图，不能据此认定中转服务采用了该强度。历史请求按各自的完整指纹重建，旧的关闭思考选项仅用于重放。正式传输的超时上限以 `live status` 中的 `request_timeout_seconds` 为准。历史请求使用 60 秒，今后获准的新请求最多等待 300 秒，输出仍限 8192 Token。该调整不重算原件、不解锁本轮。传输禁用代理、重定向及隐式重试。DPAPI 只注入子进程 `NOETOME_DIESW_API_KEY`。请求和回包过凭据回显检查；回显不保存响应、预留保持未知。工作目录 `live-<请求UUID>` 保存 `request-body.json`、`receipt.json`、可保存时的 `response.bin`。账本只绑定摘要、身份与用量。
 - 正式响应必须是单选择、`finish_reason=stop`、有效计量及严格 JSON，须照抄包含独立尝试后缀的完整 ticket。允许仅包裹整个内容的 JSON 代码围栏及首部 BOM；不补票据、不补候选。核对编号完整时，局部结构或逐字证据错误可整条降为 `weak` 隔离；整批无有效结构、重复键、错票或不完整编排均停止。原始响应不改写。`ready` 后沿用 `draft export` 和 `draft verify`，仍须人工验收。
 
 ### 生产提示更新与旧首批补核
@@ -94,7 +94,7 @@ $worker = @{ Binary=$exe; CredentialFile=$dpapi; Work=$work; MainProject=$main; 
 
 ## 离线投影请求与回包
 
-`Request` 提供 `job,digest,stage,ticket,body,reserve,timeout_seconds`。`body` 是不含模型名的聊天请求，包含系统契约和用户 JSON `{"ticket":…, "rows":…}`。后续受控调用方应先核实真实来源、模型、额度和请求身份，再绑定最终请求字节；单次最多 8192 输出、60 秒。收到完整成功响应后，向 `request.envelope(content)` 传入未经重编码的 `message.content`，再 `apply(work, &bytes)`。本层不联网、不结算、不证明传输或模型身份，始终显示 `offline_unverified` 和人工待审。`reserve` 为当前紧凑请求 UTF-8 字节数 + 1024 + 输出上限；`forecast` 只计单轮无重试，协调与编排各预留一次（请求体上限 54000、34000 字节）。实际接入按最终字节另算，重试或更正重排另计，超限停止；本层不授予任何调用额度。
+`Request` 提供 `job,digest,stage,ticket,body,reserve,timeout_seconds`。`body` 是不含模型名的聊天请求，包含系统契约和用户 JSON `{"ticket":…, "rows":…}`。后续受控调用方应先核实真实来源、模型、额度和请求身份，再绑定最终请求字节；单次最多 8192 输出、60 秒。收到完整成功响应后，向 `request.envelope(content)` 传入未经重编码的 `message.content`，再 `apply(work, &bytes)`。离线模板中的 60 秒只供离线协议使用。本层不联网、不结算、不证明传输或模型身份，始终显示 `offline_unverified` 和人工待审。`reserve` 为当前紧凑请求 UTF-8 字节数 + 1024 + 输出上限；`forecast` 只计单轮无重试，协调与编排各预留一次（请求体上限 54000、34000 字节）。实际接入按最终字节另算，重试或更正重排另计，超限停止；本层不授予任何调用额度。
 
 - `review`：每批最多 21 条、连续三页窗口，候选数组累计最多 11500 字节。`rows` 每项 `[编号,物理页,概念,原主张,全部限定,量值,[[证据关系,逐字原文]]]`。回 `items:[[编号,[[裁决,对象,关系,宾语,中文详解,[证据序号],原文短引,疑点]]]]`，编号恰一次，每项 1 至 3 条主张，证据从 1 开始。`ok` 要求引自 `supports`；`number/formula/conflict/visual/weak/unrelated` 必须写疑点。缺证、限定风险或任一子主张不安全会隔离整个候选；结构检查不代替独立语义判断。
 - `coordinate` 只列未隔离主张。回 `groups:[[主ID,[[成员ID,类型,中文依据]]]]`，未列者独立。根和成员 ID 全局互斥。类型 `duplicate/complement/condition/history/conflict/insufficient`。`duplicate` 要求未拆分，原主张全文、类型、量值和全部条件相同，对象与宾语各自相同。关系措辞有别时，还须完成逐条解释复核，两份详解相同或都包含完整原主张。即使满足上述条件，也须有显式协调结论才可保留一个解释和全部来源。后两类整组隔离。`identities` 给出当前关系、原名、原子与稳定 ID。`correct` 以 `digest=head,ticket=manual` 提交完整替换组，移出即拆分。`undo` 撤销最近一次更正。两者均使旧编排失效。

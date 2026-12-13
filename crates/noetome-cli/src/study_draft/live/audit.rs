@@ -41,6 +41,7 @@ impl Audit {
         });
         report["mode"] = json!("live_audit");
         report["reasoning_effort"] = json!("max");
+        report["request_timeout_seconds"] = json!(REQUEST_TIMEOUT_SECONDS);
         report["budget"] = json!(self.window);
         report["attempts"] = json!(self.attempts);
         report["trial_required"] = json!(self.trial_required);

@@ -365,6 +365,11 @@ impl Paths {
     }
 }
 
+fn worker_timeout_ms(limit: u32) -> u64 {
+    // Allow two minutes for setup and 30 seconds per audited checkpoint.
+    120_000 + u64::from(limit) * (draft::live::REQUEST_TIMEOUT_SECONDS + 30) * 1_000
+}
+
 impl Session {
     fn claim(&mut self, id: &str, main: &Path, sending: bool) -> Result<Self, String> {
         if self.id != id || self.paths.main != main || (sending && self.spent) {
@@ -385,7 +390,7 @@ impl Session {
             return Err("Windows PowerShell 路径无效。".into());
         }
         let args = bridge_args(&root, &credential, &self.paths, limit, revision)?;
-        let timeout_ms = 120_000 + u64::from(limit) * 90_000;
+        let timeout_ms = worker_timeout_ms(limit);
         let output = run_bounded(
             &program,
             &args,
@@ -584,6 +589,12 @@ mod tests {
             "resume_required":false, "trial_required":true, "recheck_required":false,
             "pause_revision":0, "next_reservation":20000, "budget":{"remaining_calls":12},
             "attempts":[{"result":"unsealed", "request":{"internal":true}, "ticket":"hidden"}]})
+    }
+
+    #[test]
+    fn worker_timeout_keeps_fixed_and_per_request_margin() {
+        assert_eq!(worker_timeout_ms(1), 450_000);
+        assert_eq!(worker_timeout_ms(48), 15_960_000);
     }
 
     #[test]

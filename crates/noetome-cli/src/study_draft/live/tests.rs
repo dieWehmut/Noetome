@@ -180,6 +180,9 @@ fn success(input: Value) -> TransportResult {
 #[test]
 fn fake_live_trial_pause_resume_compact_indexes_and_verify() {
     let fixture = Fixture::new();
+    let before = fixture.audit().unwrap().report(&fixture.work).unwrap();
+    assert_eq!(before["request_timeout_seconds"], 300);
+    assert_eq!(before["budget"]["calls"], 0);
     assert!(fixture.drive(2, false, |_| panic!()).is_err());
     assert!(fixture.drive(0, false, |_| panic!()).is_err());
     let report = fixture
@@ -482,6 +485,7 @@ fn assert_overrun_after_reopen(status: u16, change: impl Fn(&mut Value, u64)) {
     assert_eq!(report["budget"]["known_tokens"], usage["total_tokens"]);
     assert_eq!(report["budget"]["unknown_calls"], 0);
     assert_eq!(report["budget"]["available_tokens"], 0);
+    assert_eq!(report["request_timeout_seconds"], 300);
     assert_eq!(report["blocked"], true);
     assert!(fixture.drive(1, true, |_| panic!()).is_err());
 

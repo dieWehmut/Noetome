@@ -87,7 +87,7 @@ function Review({ draft }: Props) {
     <DraftBudget audit={audit} />
     {running ? <p>暂停会阻止后续请求，已在途的一次将继续结算。</p> :
       reason ? <p className={draft.ready ? "" : "draft-warning"}>{reason}</p> : <>
-        <p>点击“{button}”会将本批候选和证据发送到 ai-ext.diesw.tech，可能计费。每次限时 60 秒，失败即停。</p>
+        <p>点击“{button}”会将本批候选和证据发送到 ai-ext.diesw.tech，可能计费。每次限时 {audit.request_timeout_seconds ?? 60} 秒，失败即停。</p>
         <p>{audit.trial_required ? "首发仅限 1 次。" : "批数为本次最多尝试次数。"}下一次预留 {count(audit.next_reservation ?? 0)} Token。
           {audit.resume_required && "恢复会发起新尝试，可能再次计费。"}</p>
       </>}
