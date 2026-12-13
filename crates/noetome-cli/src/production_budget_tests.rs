@@ -96,6 +96,175 @@ fn no_request() -> BudgetSettlement {
 }
 
 #[test]
+fn draft_unknown_and_unfinished_hold_the_window_across_jobs_and_restarts() {
+    let fixture = Fixture::new(900_000, &[100], 250);
+    let mut authority = fixture.migrate();
+    let first = request(DRAFT_RUN, "first", 50_000);
+    assert!(authority.reserve(&first).is_err());
+    assert!(
+        authority
+            .read_projection()
+            .unwrap()
+            .draft_window(DRAFT_OPENING)
+            .is_err()
+    );
+    let mut budget = DraftBudget::artificial(authority);
+    budget.reserve(&first).unwrap();
+    assert!(budget.reserve(&first).is_err());
+    budget.sent(&first.key, || Ok(())).unwrap();
+    assert!(budget.sent(&first.key, || Ok(())).is_err());
+    assert!(budget.settle(&first.key, &no_request()).is_err());
+    let mut inconsistent = known(50_001);
+    inconsistent.usage.as_mut().unwrap().total_tokens -= 1;
+    assert!(budget.settle(&first.key, &inconsistent).is_err());
+    budget.settle(&first.key, &known(10_000)).unwrap();
+    budget.settle(&first.key, &known(10_000)).unwrap();
+    assert!(budget.settle(&first.key, &unknown()).is_err());
+    let second = request(DRAFT_RUN, "second", 100_000);
+    budget.reserve(&second).unwrap();
+    budget.sent(&second.key, || Ok(())).unwrap();
+    budget.settle(&second.key, &unknown()).unwrap();
+    let third = request(DRAFT_RUN, "third", 100_000);
+    budget.reserve(&third).unwrap();
+    budget.sent(&third.key, || Ok(())).unwrap();
+    drop(budget);
+    let mut reopened = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
+    assert!(
+        reopened
+            .reserve(&request(DRAFT_RUN, "fourth", 290_001))
+            .is_err()
+    );
+    reopened
+        .reserve(&request(DRAFT_RUN, "fourth", 290_000))
+        .unwrap();
+    assert!(reopened.reserve(&request(DRAFT_RUN, "fifth", 1)).is_err());
+    let (window, history) = reopened.inspect("second").unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        (
+            window.calls,
+            window.remaining_tokens,
+            window.reserved_tokens
+        ),
+        (4, 0, 540_000)
+    );
+    assert_eq!(
+        (
+            window.known_tokens,
+            window.unknown_tokens,
+            window.pending_tokens
+        ),
+        (10_000, 100_000, 390_000)
+    );
+    assert_eq!(window.cumulative_remaining_tokens, 399_650);
+    fixture.assert_original();
+}
+
+#[test]
+fn draft_usage_limits_are_inclusive_and_overrun_stops_all_jobs_after_reopen() {
+    for (input, output, overrun) in [
+        (10_279, 8192, false),
+        (10_280, 1, true),
+        (1, 8193, true),
+        (10_280, 8192, true),
+        (500_000, 1, true),
+    ] {
+        let fixture = Fixture::new(900_000, &[100], 250);
+        let mut budget = DraftBudget::artificial(fixture.migrate());
+        let first = request(DRAFT_RUN, "first", 18_471);
+        let pending = request(DRAFT_RUN, "pending", 10_000);
+        budget.reserve(&first).unwrap();
+        budget.reserve(&pending).unwrap();
+        budget.sent(&first.key, || Ok(())).unwrap();
+        let total = input + output;
+        let mut receipt = known(total);
+        receipt.usage = Some(BudgetUsage {
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: total,
+        });
+        budget.settle(&first.key, &receipt).unwrap();
+        drop(budget);
+        let mut reopened = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
+        reopened.settle(&first.key, &receipt).unwrap();
+        let (window, history) = reopened.inspect("new-job").unwrap();
+        assert!(history.is_empty());
+        assert_eq!(window.known_tokens, total);
+        assert_eq!(window.unknown_calls, 0);
+        assert_eq!(window.pending_tokens, 10_000);
+        assert_eq!(window.request_overrun, overrun);
+        assert_eq!(window.available_tokens == 0, overrun);
+        let status = reopened.authority.status().unwrap();
+        assert_eq!(status.accounted_tokens, 100 + total);
+        assert_eq!(status.remaining_tokens, 889_650 - total);
+        assert!(!status.stopped);
+        assert_eq!(reopened.sent(&pending.key, || Ok(())).is_err(), overrun);
+        let next = request(DRAFT_RUN, "new-job", 10_000);
+        assert_eq!(reopened.reserve(&next).is_err(), overrun);
+        reopened
+            .authority
+            .reserve(&request("other", "unit", 10_000))
+            .unwrap();
+        fixture.assert_original();
+    }
+}
+
+#[test]
+fn draft_original_balance_and_opening_are_also_binding() {
+    let fixture = Fixture::new(1_000, &[100], 250);
+    let mut budget = DraftBudget::artificial(fixture.migrate());
+    assert!(budget.reserve(&request(DRAFT_RUN, "first", 651)).is_err());
+    budget.reserve(&request(DRAFT_RUN, "first", 650)).unwrap();
+    let (window, _) = budget.inspect("first").unwrap();
+    assert_eq!(
+        (window.remaining_tokens, window.available_tokens),
+        (499_350, 0)
+    );
+    let other = Fixture::new(1_000, &[], 0);
+    let mut budget = DraftBudget::artificial(other.migrate());
+    budget
+        .authority
+        .reserve(&request("other", "task", 1))
+        .unwrap();
+    assert!(budget.reserve(&request(DRAFT_RUN, "job", 10)).is_err());
+}
+
+#[test]
+fn draft_concurrent_jobs_compete_for_the_last_of_48_attempts() {
+    let fixture = Fixture::new(1_000_000, &[], 0);
+    let mut budget = DraftBudget::artificial(fixture.migrate());
+    for number in 1..48 {
+        let mut next = request(DRAFT_RUN, "one-job", 100);
+        next.key.attempt_no = number;
+        budget.reserve(&next).unwrap();
+    }
+    let gate = Arc::new(Barrier::new(3));
+    let workers = (0..3)
+        .map(|index| {
+            let ledger = fixture.ledger.clone();
+            let gate = gate.clone();
+            thread::spawn(move || {
+                let mut other = DraftBudget::artificial(BudgetAuthority::open(&ledger).unwrap());
+                gate.wait();
+                other
+                    .reserve(&request(DRAFT_RUN, &format!("job-{index}"), 100))
+                    .is_ok()
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .filter(|ok| *ok)
+            .count(),
+        1
+    );
+    assert_eq!(budget.inspect("one-job").unwrap().0.remaining_calls, 0);
+    assert!(budget.reserve(&request(DRAFT_RUN, "another", 1)).is_err());
+}
+
+#[test]
 fn identity_guards_preserve_another_connections_sqlite_transaction_lock() {
     const MODE: &str = "NOETOME_TEST_BUDGET_LOCK_PROBE";
     const PATH: &str = "NOETOME_TEST_BUDGET_LOCK_DATABASE";

@@ -145,6 +145,178 @@ pub struct BudgetAuthority {
     connection: Connection,
 }
 
+pub(crate) const DRAFT_RUN: &str = "B20-R02";
+pub(crate) const DRAFT_CALLS: u32 = 48;
+pub(crate) const DRAFT_OUTPUT: u64 = 8192;
+const DRAFT_TOKENS: u64 = 500_000;
+const DRAFT_OPENING: u64 = 331;
+const DRAFT_OWNER: &str = "dc72ed67536b2061b3aa7563f7b1ec8c83cdf82e7a226426eb909387b0006d0e";
+
+impl BudgetRequest {
+    pub(crate) fn draft_overrun(&self, usage: &BudgetUsage) -> bool {
+        usage.total_tokens > self.reserved_tokens
+            || usage.output_tokens > DRAFT_OUTPUT
+            || usage.input_tokens > self.reserved_tokens.saturating_sub(DRAFT_OUTPUT)
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct DraftWindow {
+    pub calls: u32,
+    pub remaining_calls: u32,
+    pub reserved_tokens: u64,
+    pub known_calls: u32,
+    pub known_tokens: u64,
+    pub request_overrun: bool,
+    pub unknown_calls: u32,
+    pub unknown_tokens: u64,
+    pub pending_calls: u32,
+    pub pending_tokens: u64,
+    pub remaining_tokens: u64,
+    pub cumulative_remaining_tokens: u64,
+    pub available_tokens: u64,
+}
+
+impl Projection {
+    fn draft_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
+        let mut window = DraftWindow::default();
+        for attempt in self.attempts.values() {
+            if attempt.request.key.run_id != DRAFT_RUN {
+                continue;
+            }
+            if window.calls == DRAFT_CALLS {
+                return Err(invalid("本轮预留次数异常。"));
+            }
+            window.calls += 1;
+            let reserved = attempt.request.reserved_tokens;
+            window.reserved_tokens = add(window.reserved_tokens, reserved)?;
+            match attempt.state {
+                BudgetAttemptState::Known => {
+                    let actual = attempt
+                        .settlement
+                        .as_ref()
+                        .and_then(|receipt| receipt.usage.as_ref())
+                        .ok_or_else(|| invalid("核对用量缺失。"))?;
+                    window.known_calls += 1;
+                    window.known_tokens = add(window.known_tokens, actual.total_tokens)?;
+                    window.request_overrun |= attempt.request.draft_overrun(actual);
+                }
+                BudgetAttemptState::Unknown => {
+                    window.unknown_calls += 1;
+                    window.unknown_tokens = add(window.unknown_tokens, reserved)?;
+                }
+                BudgetAttemptState::Reserved | BudgetAttemptState::Sent => {
+                    window.pending_calls += 1;
+                    window.pending_tokens = add(window.pending_tokens, reserved)?;
+                }
+                BudgetAttemptState::NotSent => return Err(invalid("本轮不得释放未决预留。")),
+            }
+        }
+        if self.status.attempt_count != add(opening, u64::from(window.calls))? {
+            return Err(invalid(
+                "累计账本不在 B20-R02 核准窗口，禁止恢复或新增发送。",
+            ));
+        }
+        window.remaining_calls = DRAFT_CALLS - window.calls;
+        let held = add(window.pending_tokens, window.unknown_tokens)?;
+        let occupied = add(window.known_tokens, held)?;
+        if occupied > DRAFT_TOKENS && !window.request_overrun {
+            return Err(invalid("本轮消耗已超限。"));
+        }
+        window.remaining_tokens = DRAFT_TOKENS.saturating_sub(occupied);
+        window.cumulative_remaining_tokens = self.status.remaining_tokens;
+        if !window.request_overrun {
+            window.available_tokens = window.remaining_tokens.min(self.status.remaining_tokens);
+        }
+        Ok(window)
+    }
+}
+
+pub(crate) struct DraftBudget {
+    authority: BudgetAuthority,
+    opening: u64,
+}
+
+impl DraftBudget {
+    pub(crate) fn open() -> Result<Self, ProjectError> {
+        if !cfg!(windows) {
+            return Err(invalid("仅允许 Windows 原生生产账本。"));
+        }
+        let local = PathBuf::from(
+            std::env::var_os("LOCALAPPDATA").ok_or_else(|| invalid("缺少本机生产账本位置。"))?,
+        );
+        if !local.is_absolute()
+            || !matches!(local.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        {
+            return Err(invalid("生产账本必须位于本机磁盘。"));
+        }
+        let ledger = local.join("Noetome/model-services/tangmao-deepseek.usage.json");
+        let authority = BudgetAuthority::open(&ledger)?;
+        if sha256(
+            format!(
+                "{}:{}",
+                authority.owner.authority_id, authority.owner.baseline_sha256
+            )
+            .as_bytes(),
+        ) != DRAFT_OWNER
+        {
+            return Err(invalid("本机累计账本身份或基线未经本轮授权。"));
+        }
+        Ok(Self {
+            authority,
+            opening: DRAFT_OPENING,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn artificial(authority: BudgetAuthority) -> Self {
+        Self {
+            authority,
+            opening: 0,
+        }
+    }
+
+    pub(crate) fn inspect(
+        &mut self,
+        job: &str,
+    ) -> Result<(DraftWindow, Vec<BudgetAttempt>), ProjectError> {
+        let view = self.authority.read_projection()?;
+        let window = view.draft_window(self.opening)?;
+        let mut history: Vec<_> = view
+            .attempts
+            .into_values()
+            .filter(|entry| {
+                let key = &entry.request.key;
+                key.run_id == DRAFT_RUN && key.unit_id == job
+            })
+            .collect();
+        history.sort_by_key(|entry| entry.request.key.attempt_no);
+        Ok((window, history))
+    }
+
+    pub(crate) fn reserve(&mut self, request: &BudgetRequest) -> Result<(), ProjectError> {
+        self.authority
+            .reserve_in(request, Some(self.opening))
+            .map(|_| ())
+    }
+
+    pub(crate) fn sent(
+        &mut self,
+        key: &BudgetAttemptKey,
+        check: impl FnOnce() -> Result<(), ProjectError>,
+    ) -> Result<(), ProjectError> {
+        self.authority.sent_in(key, Some(self.opening), check)
+    }
+
+    pub(crate) fn settle(
+        &mut self,
+        key: &BudgetAttemptKey,
+        receipt: &BudgetSettlement,
+    ) -> Result<(), ProjectError> {
+        self.authority.settle_in(key, receipt, true).map(|_| ())
+    }
+}
+
 fn invalid(message: impl Into<String>) -> ProjectError {
     ProjectError::new("PRODUCTION_BUDGET_INTEGRITY", 3, message)
 }
@@ -677,6 +849,17 @@ impl BudgetAuthority {
     /// Idempotent reservation never restores a settled reservation. Different
     /// request IDs for the same logical attempt are refused across all runs.
     pub fn reserve(&mut self, request: &BudgetRequest) -> Result<BudgetAttempt, ProjectError> {
+        self.reserve_in(request, None)
+    }
+
+    fn reserve_in(
+        &mut self,
+        request: &BudgetRequest,
+        opening: Option<u64>,
+    ) -> Result<BudgetAttempt, ProjectError> {
+        if (request.key.run_id == DRAFT_RUN) != opening.is_some() {
+            return Err(invalid("预算用途不符。"));
+        }
         let encoded_key = key(&request.key)?;
         if !hash(&request.request_sha256)
             || request.reserved_tokens == 0
@@ -690,6 +873,27 @@ impl BudgetAuthority {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database)?;
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
+        if let Some(opening) = opening {
+            let window = view.draft_window(opening)?;
+            if window.remaining_calls == 0 || request.reserved_tokens > window.available_tokens {
+                return Err(ProjectError::new(
+                    "DRAFT_BUDGET_STOP",
+                    3,
+                    "本轮次数、Token 或原累计余额不足，停止。",
+                ));
+            }
+            let prior = view
+                .attempts
+                .values()
+                .filter(|entry| {
+                    let key = &entry.request.key;
+                    key.run_id == DRAFT_RUN && key.unit_id == request.key.unit_id
+                })
+                .count();
+            if request.key.attempt_no as usize != prior + 1 {
+                return Err(invalid("作业已由另一进程预留或版本过期。"));
+            }
+        }
         let result = if let Some(previous) = view.attempts.get(&encoded_key) {
             if previous.request != *request {
                 return Err(invalid("重复请求身份的正文SHA或预留改变。"));
@@ -705,7 +909,7 @@ impl BudgetAuthority {
                 {
                     return Err(invalid("请求UUID或逻辑attempt已经被另一请求占用。"));
                 }
-                if same_unit && previous.state != BudgetAttemptState::NotSent {
+                if opening.is_none() && same_unit && previous.state != BudgetAttemptState::NotSent {
                     used += 1;
                     if used >= 2 {
                         return Err(ProjectError::new(
@@ -753,6 +957,18 @@ impl BudgetAuthority {
         attempt: &BudgetAttemptKey,
         before_commit: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<(), ProjectError> {
+        self.sent_in(attempt, None, before_commit)
+    }
+
+    fn sent_in(
+        &mut self,
+        attempt: &BudgetAttemptKey,
+        opening: Option<u64>,
+        before_commit: impl FnOnce() -> Result<(), ProjectError>,
+    ) -> Result<(), ProjectError> {
+        if (attempt.run_id == DRAFT_RUN) != opening.is_some() {
+            return Err(invalid("预算用途不符。"));
+        }
         let encoded_key = key(attempt)?;
         self.guard()?;
         let transaction = self
@@ -760,6 +976,15 @@ impl BudgetAuthority {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database)?;
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
+        if let Some(opening) = opening
+            && view.draft_window(opening)?.request_overrun
+        {
+            return Err(ProjectError::new(
+                "DRAFT_BUDGET_STOP",
+                3,
+                "本轮已有请求用量超限，禁止继续发送。",
+            ));
+        }
         let previous = view
             .attempts
             .get(&encoded_key)
@@ -797,6 +1022,18 @@ impl BudgetAuthority {
         attempt: &BudgetAttemptKey,
         receipt: &BudgetSettlement,
     ) -> Result<BudgetAttempt, ProjectError> {
+        self.settle_in(attempt, receipt, false)
+    }
+
+    fn settle_in(
+        &mut self,
+        attempt: &BudgetAttemptKey,
+        receipt: &BudgetSettlement,
+        draft: bool,
+    ) -> Result<BudgetAttempt, ProjectError> {
+        if (attempt.run_id == DRAFT_RUN) != draft || (draft && receipt.network_attempts != 1) {
+            return Err(invalid("预算用途或发送次数不符。"));
+        }
         let encoded_key = key(attempt)?;
         settlement(receipt)?;
         self.guard()?;
@@ -809,6 +1046,13 @@ impl BudgetAuthority {
             .attempts
             .get(&encoded_key)
             .ok_or_else(|| invalid("结算请求没有原预留。"))?;
+        if draft
+            && receipt.usage.as_ref().is_some_and(|actual| {
+                actual.input_tokens == 0 && !previous.request.draft_overrun(actual)
+            })
+        {
+            return Err(invalid("本轮用量无效，保留原预留。"));
+        }
         let result = if let Some(ref settled) = previous.settlement {
             if settled != receipt {
                 return Err(invalid("重复结算身份、用量或传输收据改变。"));
