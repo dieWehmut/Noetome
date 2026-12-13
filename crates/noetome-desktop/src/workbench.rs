@@ -1,6 +1,7 @@
 //! Explicit desktop operations over the existing Core and trusted CLI resources.
 use crate::project_entry::{self, ProjectSummary};
 mod local_probe;
+pub mod study_draft;
 use local_probe::probe_local_provider;
 #[cfg(test)]
 mod local_probe_tests;
@@ -87,6 +88,7 @@ pub struct WorkbenchState {
 struct Inner {
     data: Result<PathBuf, String>,
     operation: Mutex<Option<Arc<AtomicBool>>>,
+    draft: Mutex<Option<study_draft::Session>>,
 }
 struct Operation {
     inner: Arc<Inner>,
@@ -110,6 +112,7 @@ impl WorkbenchState {
             inner: Arc::new(Inner {
                 data,
                 operation: Mutex::new(None),
+                draft: Mutex::new(None),
             }),
         }
     }

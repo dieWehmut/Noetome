@@ -1,0 +1,126 @@
+import type { DraftAudit, StudyDraftState } from "./StudyDraftState";
+
+const stages = { review: "逐批核对", coordinate: "协调重叠知识", plan: "主题编排", ready: "编排完成" };
+const outcomes: Record<string, string> = {
+  accepted: "已通过", unsealed: "无正式回执，预留仍占额", transport_failed: "传输失败或超时",
+  credential_echo: "安全检查拦截了响应", invalid_metadata_or_usage: "响应元数据或计量无效",
+  invalid_service_response: "服务响应或模型身份不符", invalid_choice_or_content: "内容不完整或格式错误",
+  ticket_mismatch: "回执票据不符", projection_rejected: "主张、证据或编排未通过校验", usage_overrun: "请求用量超限",
+};
+const operations = {
+  init: "正在只读核验来源并创建工作目录…", open: "正在核验来源和已有草稿…", status: "正在查看正式状态…",
+  recheck: "正在复核检查点…", run: "正在核对", resume: "正在恢复核对", settling: "正在核实回执和余额…",
+  export: "正在生成并校验新目录…", verify: "正在复验导出…",
+};
+const count = (value: number) => value.toLocaleString("zh-CN");
+type Props = { draft: StudyDraftState };
+
+export function DraftPause({ draft }: Props) {
+  return <button className="button button-secondary" disabled={draft.pauseState !== "idle"} onClick={draft.pause}>
+    {draft.pauseState === "pending" ? "正在提交暂停…" : draft.pauseState === "paused" ? "暂停已提交，等待结算" : "暂停核对"}
+  </button>;
+}
+
+function DraftBudget({ audit }: { audit: DraftAudit }) {
+  const { attempts, budget, runs } = audit;
+  const sent = attempts.filter(item => item.sent).length;
+  const last = attempts.at(-1);
+  return <>
+    <div className="draft-metrics">
+      <div><span>本作业有回执的实发</span><strong>{sent} 次</strong>已预留 {attempts.length} 次</div>
+      <div><span>本轮预留次数</span><strong>{budget.calls} / 48</strong>剩余 {budget.remaining_calls} 次</div>
+      <div><span>本轮已知实耗 Token</span><strong>{count(budget.known_tokens)}</strong>累计预留 {count(budget.reserved_tokens)}</div>
+      <div><span>本轮剩余 Token</span><strong>{count(budget.remaining_tokens)}</strong>上限 500,000</div>
+    </div>
+    <p>本轮有回执的实发 {budget.known_calls + budget.unknown_calls} 次 · 未知用量占额 {count(budget.unknown_tokens)} · 未结算 {budget.pending_calls} 次，占额 {count(budget.pending_tokens)} Token</p>
+    <p>原累计余额 {count(budget.cumulative_remaining_tokens)} · 实际可用 {count(budget.available_tokens)} Token</p>
+    {last && <p className={last.result === "accepted" ? "" : "draft-warning"}>
+      最近一次{stages[last.stage]} · {outcomes[last.result] ?? "结果未确认"}{last.isolated_invalid ? `，隔离 ${last.isolated_invalid} 条` : ""}
+    </p>}
+    <details>
+      <summary>来源与尝试记录 · 作业 {audit.job}</summary>
+      {runs.map((run, index) => <p key={index}>{index ? "同章重叠" : "主项目"} · 入库 {run.stored} · 未入库 {run.not_stored} · 历史失败 {run.failed} · 缺回执 {run.missing_receipts}</p>)}
+      <ol>{attempts.map((item, index) => <li key={index}>
+        {stages[item.stage]} · {item.sent ? "实发" : item.state === "sent" ? "已获发送许可" : "预留"} · {outcomes[item.result] ?? "结果未确认"}
+      </li>)}</ol>
+    </details>
+  </>;
+}
+
+function PathField({ draft, name, label, hint }: Props & { name: keyof StudyDraftState["paths"]; label: string; hint: string }) {
+  return <label className="draft-field">{label}
+    <input type="text" value={draft.paths[name]} disabled={!!draft.busy} placeholder={hint} autoComplete="off" spellCheck={false}
+      onChange={event => draft.changePath(name, event.currentTarget.value)} />
+  </label>;
+}
+
+function Review({ draft }: Props) {
+  const { audit, progress, busy, running, stale, reason, limit, maxLimit } = draft;
+  if (!audit || !progress) return null;
+  const button = audit.resume_required ? "恢复核对" : audit.trial_required ? "开始核对" : "继续核对";
+  return <section className="draft-box" aria-labelledby="draft-review-title">
+    <div className="draft-row">
+      <h2 id="draft-review-title">{stages[progress.stage]} · 已核对 {progress.reviewed_batches} / {progress.forecast.review_batches} 批</h2>
+      <span>{stale ? "上次快照" : audit.paused && !running ? "已暂停" : running ? "执行中" : "正式来源已核验"} · 检查点 {progress.revision}</span>
+    </div>
+    <progress aria-label="已核对批次" value={progress.reviewed_batches} max={progress.forecast.review_batches} />
+    <p>主张 {progress.claims} · 风险隔离 {progress.isolated} · 规范概念 {progress.concepts} · 主题 {progress.topics}</p>
+    <div className="draft-row">
+      <strong>DeepSeek-Flash · 云端 · 关闭思考</strong>
+      <span>{running ? "额度为执行前快照" : `暂停版本 ${audit.pause_revision}`}</span>
+    </div>
+    <DraftBudget audit={audit} />
+    {running ? <p>暂停会阻止后续请求，已在途的一次将继续结算。</p> :
+      reason ? <p className={draft.ready ? "" : "draft-warning"}>{reason}</p> : <>
+        <p>点击“{button}”会将本批候选和证据发送到 ai-ext.diesw.tech，可能计费。每次限时 60 秒，失败即停。</p>
+        <p>{audit.trial_required ? "首发仅限 1 次。" : "批数为本次最多尝试次数。"}下一次预留 {count(audit.next_reservation ?? 0)} Token。
+          {audit.resume_required && "恢复会发起新尝试，可能再次计费。"}</p>
+      </>}
+    <div className="draft-actions">
+      {running ? <DraftPause draft={draft} /> : !draft.ready && <>
+        <label>本次批数 <select value={limit} onChange={event => draft.setLimit(Number(event.currentTarget.value))}
+          disabled={!!busy || !!reason || maxLimit <= 1}>
+          {Array.from({ length: Math.max(1, maxLimit) }, (_, index) => <option key={index} value={index + 1}>{index + 1}</option>)}
+        </select></label>
+        <button className="button button-primary" disabled={!!busy || !!reason} onClick={() => void draft.start()}>{button}</button>
+      </>}
+      <button className="button button-secondary" disabled={!!busy} onClick={() => void draft.inspect("status")}>查看状态</button>
+      <button className="button button-secondary" disabled={!!busy || stale} onClick={() => void draft.inspect("recheck")}>复核检查点</button>
+    </div>
+  </section>;
+}
+
+export default function StudyDraft({ draft }: Props) {
+  const { busy, notice, error, selected, publication, paths, ready } = draft;
+  const canPublish = ready && !busy && !!paths.output.trim();
+  return <div className="study-draft">
+    <header className="draft-row"><h1>主题草稿</h1><strong>待人工复核</strong></header>
+    <section className="draft-box" aria-labelledby="draft-source-title">
+      <h2 id="draft-source-title">Berg 同章来源 · 只读</h2>
+      <p>粘贴本机完整路径。不必打开旧项目，不重跑旧抽取。新目录的父目录须已存在。</p>
+      <div className="draft-sources">
+        <PathField draft={draft} name="main" label="主项目目录" hint="已授权项目 · 物理页 34–56" />
+        <PathField draft={draft} name="overlap" label="同章重叠项目目录" hint="已授权重叠项目 · 物理页 34–38" />
+      </div>
+      <PathField draft={draft} name="work" label="私有草稿工作目录" hint="项目、仓库和 Vault 外的新目录，续作请填原目录" />
+      <div className="draft-actions">
+        <button className="button button-primary" disabled={!!busy || !selected} onClick={() => void draft.inspect("init")}>初始化草稿</button>
+        <button className="button button-secondary" disabled={!!busy || !selected} onClick={() => void draft.inspect("open")}>打开已有草稿</button>
+        <span>两项均不调用模型</span>
+      </div>
+    </section>
+    {(busy || notice) && <p role="status">{busy ? operations[busy] : notice}</p>}
+    {error && <p role="alert" className="draft-warning">{error}</p>}
+    <Review draft={draft} />
+    <section className="draft-box" aria-labelledby="draft-export-title">
+      <h2 id="draft-export-title">导出隔离 Vault</h2>
+      <PathField draft={draft} name="output" label="导出目录" hint="新建时填不存在的完整路径，复验时填已导出的目录" />
+      <div className="draft-actions">
+        <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.publish("export")}>导出主题草稿</button>
+        <button className="button button-secondary" disabled={!canPublish} onClick={() => void draft.publish("verify")}>复验导出</button>
+      </div>
+      <p>{!ready && "完成正式核对、协调与编排后才能导出。"}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
+      {publication && <output>校验通过 · {publication.output} · 文件 {publication.check.files} · 链接 {publication.check.links} · 证据 {publication.check.evidence} · 待人工复核</output>}
+    </section>
+  </div>;
+}

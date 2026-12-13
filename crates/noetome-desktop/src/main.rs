@@ -170,15 +170,29 @@ async fn compile_status(
     })
     .await
 }
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CompileControl {
+    Legacy(String),
+    StudyDraft(workbench::study_draft::Request),
+}
+
 #[tauri::command]
 async fn compile_control(
     project: String,
     run_id: String,
-    action: String,
-) -> Result<noetome_cli::production_compile::RunSummary, String> {
-    workbench_blocking(move || {
-        noetome_cli::production_compile::control(Path::new(&project), &run_id, &action)
-            .map_err(|error| error.to_string())
+    action: CompileControl,
+    state: tauri::State<'_, workbench::WorkbenchState>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    workbench_blocking(move || match action {
+        CompileControl::Legacy(action) => {
+            let summary =
+                noetome_cli::production_compile::control(Path::new(&project), &run_id, &action)
+                    .map_err(|error| error.to_string())?;
+            serde_json::to_value(summary).map_err(|error| error.to_string())
+        }
+        CompileControl::StudyDraft(request) => state.study_draft(project, run_id, request),
     })
     .await
 }

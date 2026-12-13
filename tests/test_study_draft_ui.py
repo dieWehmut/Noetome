@@ -1,0 +1,185 @@
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class StudyDraftTests(unittest.TestCase):
+    def test_offline_desktop_interactions(self):
+        node = shutil.which("node")
+        if not node or not (ROOT / "node_modules/react-dom").is_dir():
+            self.skipTest("Desktop Node dependencies are not installed")
+        if subprocess.check_output([node, "-p", "typeof require('node:module').registerHooks"]).strip() != b"function":
+            self.skipTest("Node with synchronous module hooks is not installed")
+        subprocess.run([node, "--experimental-strip-types", "--input-type=module", "-e", r"""
+            import assert from 'node:assert/strict';
+            import { readFileSync } from 'node:fs';
+            import { registerHooks } from 'node:module';
+            import { act, createElement } from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { renderToStaticMarkup } from 'react-dom/server';
+            import { transformWithOxc } from 'vite';
+
+            const component = './apps/desktop/src/StudyDraft.tsx';
+            const { code } = await transformWithOxc(readFileSync(component, 'utf8'), component, {jsx:{runtime:'automatic'}});
+            registerHooks({
+                resolve(name, context, next) {
+                    return next(name === './workbenchTypes' ? name + '.ts' : name, context);
+                },
+                load(url, context, next) {
+                    if (url.endsWith('/StudyDraft.tsx')) return {format:'module', source:code, shortCircuit:true};
+                    return next(url, context);
+                },
+            });
+            const { useStudyDraft } = await import('./apps/desktop/src/StudyDraftState.ts');
+            const { default: StudyDraft } = await import(component);
+            const main = String.raw`D:\离线 示例\主`;
+            const overlap = String.raw`D:\离线 示例\同章`;
+            const work = String.raw`D:\离线 示例\工作`;
+            const output = String.raw`D:\离线 示例\新导出`;
+            const job = 'mock-a';
+            let snapshot = {job, session:'session-1', mode:'live_audit', stage:'review', revision:0,
+                reviewed_batches:0, forecast:{review_batches:22}, isolated:0, concepts:0, claims:0, topics:0,
+                attempts:[], runs:[], pause_revision:'0', trial_required:true, resume_required:false,
+                recheck_required:false, paused:false, blocked:false, next_reservation:18000,
+                budget:{calls:0, remaining_calls:48, known_calls:0, unknown_calls:0, pending_calls:0,
+                    reserved_tokens:0, known_tokens:0, pending_tokens:0,
+                    unknown_tokens:0, remaining_tokens:500000, available_tokens:500000, cumulative_remaining_tokens:600000}};
+            const calls = [];
+            let worker, pauseReceipt, progress, tick, hook;
+            let staleAudit = false;
+            async function invoke(command, args) {
+                assert.equal(command, 'compile_control');
+                calls.push(args);
+                const action = args.action.study_draft;
+                switch (action) {
+                    case 'init': case 'open': case 'recheck': return snapshot;
+                    case 'status': if (staleAudit) throw '复核失败'; return snapshot;
+                    case 'run': case 'resume':
+                        worker = Promise.withResolvers();
+                        return worker.promise;
+                    case 'pause':
+                        pauseReceipt = Promise.withResolvers();
+                        return pauseReceipt.promise;
+                    case 'progress': progress = Promise.withResolvers(); return progress.promise;
+                    case 'export': case 'verify':
+                        return {job:snapshot.job, output:args.action.output, check:{revision:snapshot.revision,files:5,links:9,evidence:50}};
+                    default: throw Error('Unexpected operation');
+                }
+            }
+            const actions = () => calls.map(call => call.action.study_draft);
+            globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            globalThis.window = {__TAURI_INTERNALS__:{invoke}, HTMLIFrameElement:class {},
+                setInterval(handler, delay) { assert.ok(delay >= 5000); tick = handler; return 1; },
+                clearInterval() { tick = null; }};
+            const root = createRoot({nodeType:1, tagName:'DIV', addEventListener(){},
+                ownerDocument:{nodeType:9, defaultView:window, addEventListener(){}}});
+            function AppProbe() { hook = useStudyDraft(); return null; }
+            const visit = page => act(async () => { root.render(createElement(AppProbe, {page})); });
+            const markup = () => renderToStaticMarkup(createElement(StudyDraft, {draft:hook}));
+            const change = callback => act(async () => { await callback(); });
+            await visit('tasks');
+            assert.match(markup(), /主项目目录/);
+            await change(() => {
+                hook.changePath('main', `"${main}"`);
+                hook.changePath('overlap', overlap);
+                hook.changePath('work', work);
+                hook.changePath('output', output);
+            });
+            await change(() => hook.start());
+            assert.equal(calls.length, 0);
+            await change(() => hook.inspect('init'));
+            assert.deepEqual(calls, [{project:main, runId:'B20-R02', action:{study_draft:'init', overlap, work}}]);
+            assert.match(markup(), /首发仅限 1 次/);
+            await change(() => hook.setLimit(2));
+            await change(() => hook.start());
+            assert.deepEqual(actions(), ['init']);
+            await change(() => hook.setLimit(1));
+            const firstClick = hook.start;
+            await change(() => {
+                void firstClick(); void firstClick();
+                hook.changePath('work', 'other');
+                void hook.inspect('open');
+                void hook.publish('export');
+            });
+            assert.equal(hook.paths.work, work);
+            assert.deepEqual(actions(), ['init','run']);
+            assert.deepEqual(calls.at(-1), {project:main, runId:'session-1',action:{study_draft:'run',limit:1}});
+            await visit('sources');
+            await visit('tasks');
+            assert.match(markup(), /暂停核对/);
+            await change(() => { void tick(); void tick(); });
+            const lateProgress = progress;
+            await change(() => { hook.pause(); hook.pause(); });
+            assert.deepEqual(actions(), ['init','run','progress','pause']);
+            assert.equal(hook.pauseState, 'pending');
+            await change(() => worker.resolve({job}));
+            assert.equal(hook.busy,'settling');
+            assert.equal(actions().at(-1),'pause');
+            snapshot = {...snapshot,session:'session-2',revision:1,reviewed_batches:1,paused:true,trial_required:false,
+                pause_revision:'9007199254740993',resume_required:true,attempts:[{stage:'review',result:'accepted',sent:true}]};
+            await change(() => pauseReceipt.resolve({job,pause_requested:true}));
+            assert.equal(actions().at(-1),'status');
+            assert.equal(hook.busy,null);
+            assert.match(markup(),/已暂停/);
+            assert.match(markup(),/恢复核对/);
+            await change(() => { void firstClick(); hook.setLimit(5); });
+            assert.equal(actions().at(-1),'status');
+            await change(() => { void hook.start(); });
+            assert.deepEqual(calls.at(-1), {project:main,runId:'session-2', action:{study_draft:'resume',limit:5,pause_revision:'9007199254740993'}});
+            snapshot = {...snapshot,session:'session-3',paused:false,pause_revision:'9007199254740994',
+                attempts:[...snapshot.attempts,{stage:'review',result:'ticket_mismatch',sent:true}]};
+            await change(() => worker.reject('核对失败'));
+            assert.deepEqual(actions().slice(-2), ['resume','status']);
+            assert.match(markup(),/回执票据不符/);
+            assert.match(hook.error,/核对失败/);
+            snapshot = {...snapshot,session:'session-continued',resume_required:false};
+            await change(() => hook.inspect('status'));
+            assert.match(markup(),/继续核对/);
+            await change(() => hook.setLimit(3));
+            await change(() => { void hook.start(); });
+            assert.deepEqual(calls.at(-1).action,{study_draft:'run',limit:3});
+            await change(() => { void tick(); });
+            await change(() => progress.resolve({...snapshot,revision:3,reviewed_batches:3}));
+            assert.equal(hook.progress.reviewed_batches,3);
+            assert.equal(hook.audit.reviewed_batches,1);
+            snapshot = {...snapshot,session:'session-4',resume_required:false,blocked:true,recheck_required:true};
+            await change(() => worker.resolve({job}));
+            await change(() => hook.start());
+            await change(() => hook.publish('verify'));
+            assert.equal(actions().at(-1),'status');
+            assert.match(markup(),/补写不会重复扣费/);
+            snapshot = {...snapshot,session:'session-5',stage:'ready',revision:24,topics:4,blocked:false,recheck_required:false};
+            await change(() => hook.inspect('recheck'));
+            await change(() => hook.publish('export'));
+            await change(() => hook.publish('verify'));
+            assert.deepEqual(actions().slice(-3),['recheck','export','verify']);
+            assert.deepEqual(calls.at(-1),{project:main,runId:'session-5',action:{study_draft:'verify',output}});
+            assert.match(markup(),/校验通过/);
+            assert.match(markup(),/待人工复核/);
+            await change(() => hook.changePath('main', main+'B'));
+            assert.equal(hook.audit,null);
+            assert.equal(hook.publication,null);
+            snapshot = {...snapshot,job:'mock-b',session:'session-6',stage:'review',revision:0,resume_required:true,
+                pause_revision:'0',trial_required:true,reviewed_batches:0};
+            await change(() => hook.inspect('open'));
+            assert.equal(calls.at(-1).project,main+'B');
+            await change(() => lateProgress.resolve({job,revision:30,reviewed_batches:20}));
+            assert.equal(hook.progress.job,'mock-b');
+            assert.equal(hook.progress.reviewed_batches,0);
+            await change(() => { void hook.start(); });
+            assert.deepEqual(calls.at(-1).action,{study_draft:'resume',limit:1,pause_revision:'0'});
+            staleAudit = true;
+            await change(() => worker.reject('已停止'));
+            assert.equal(hook.stale,true);
+            await change(() => hook.start());
+            assert.deepEqual(actions().slice(-3), ['open','resume','status']);
+            snapshot = {...snapshot,mode:'offline_unverified'};
+            await change(() => hook.inspect('open'));
+            assert.equal(hook.audit,null);
+            assert.match(hook.error,/身份或状态不符/);
+            await change(() => root.unmount());
+        """], check=True, cwd=ROOT, timeout=30)

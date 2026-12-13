@@ -1,0 +1,38 @@
+.draft-tabs, .draft-away, .draft-row, .draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.draft-tabs { margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.draft-tabs button { padding: 9px 12px; border-bottom: 2px solid transparent; color: var(--muted); font-size: 14px; }
+.draft-tabs button[aria-pressed="true"] { border-bottom-color: var(--primary); color: var(--text); font-weight: 600; }
+.draft-away { margin-bottom: 16px; }
+.study-draft, .draft-box, .draft-field { display: grid; min-width: 0; gap: 12px; }
+.study-draft { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; padding-bottom: 20px; }
+.draft-row { justify-content: space-between; }
+.study-draft h1 { font-size: 24px; }
+.study-draft h2 { font-size: 16px; }
+.draft-box { padding: 18px 20px; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; gap: 8px; }
+.draft-box p, .draft-box span, .draft-box details, .draft-metrics { color: var(--muted); font-size: 12px; }
+.draft-field { gap: 4px; font-weight: 500; }
+.draft-field input, .draft-box select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  color: var(--text);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-weight: 400;
+}
+.draft-box select { width: auto; }
+.draft-sources, .draft-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+.draft-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 124px), 1fr)); background: var(--surface-muted); padding: 12px; border-radius: 7px; font-variant-numeric: tabular-nums; }
+.draft-metrics strong { display: block; font-size: 17px; color: var(--text); }
+.draft-box progress { width: 100%; height: 8px; accent-color: var(--success-text); }
+.draft-box summary { cursor: pointer; }
+.draft-box ol { max-height: 160px; overflow-y: auto; padding-left: 28px; }
+.draft-actions { margin-top: 4px; }
+.study-draft .draft-warning { color: var(--error-text); }
+.study-draft output { color: var(--success-text); }

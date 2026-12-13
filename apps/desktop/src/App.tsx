@@ -14,6 +14,9 @@ import useWorkbench from "./useWorkbench";
 import useCorpus from "./useCorpus";
 import useCompile from "./useCompile";
 import AppCompile from "./AppCompile";
+import StudyDraft, { DraftPause } from "./StudyDraft";
+import { useStudyDraft } from "./StudyDraftState";
+import "./StudyDraft.css";
 
 type Phase = "idle" | "running" | "success" | "error";
 type PreviewOption = "help" | "version";
@@ -62,6 +65,8 @@ export default function App() {
   const workbench = useWorkbench();
   const corpus = useCorpus(workbench.project);
   const compile = useCompile(workbench.project);
+  const draft = useStudyDraft();
+  const [draftView, setDraftView] = useState(false);
   const [sourceView, setSourceView] = useState<"pdf" | "legacy">("pdf");
   const theme = useThemePreference();
   const recentPages = [...new Set(history.entries.slice(0, history.index + 1).reverse())].slice(0, 5);
@@ -234,6 +239,10 @@ export default function App() {
 
       <div className="main-layout">
         <main id="main-content" className="main-content" tabIndex={-1} ref={mainRef}>
+          {draft.running && page !== "tasks" && <div className="draft-away">
+            <button className="text-button" onClick={() => navigate("tasks")}>返回主题草稿</button>
+            <DraftPause draft={draft} />
+          </div>}
           {theme.error && <p className="error-message theme-feedback" role="alert">{theme.error}</p>}
           {editFeedback && <p className={editFeedback.error ? "error-message edit-feedback" : "edit-feedback"} role={editFeedback.error ? "alert" : "status"}>{editFeedback.message}</p>}
           {page === "workspace" && (
@@ -257,9 +266,23 @@ export default function App() {
           )}
 
           {page === "project" && <AppProject workbench={workbench} onSources={() => navigate("sources")} />}
-          {page === "sources" && <AppSources workbench={workbench} corpus={corpus} view={sourceView} onView={setSourceView} onProject={() => navigate("project")} onModel={() => navigate("model", "model-settings-title")} onCompile={(ids) => { navigate("tasks"); void compile.create(ids); }} />}
+          {page === "sources" && <AppSources workbench={workbench} corpus={corpus} view={sourceView} onView={setSourceView} onProject={() => navigate("project")} onModel={() => navigate("model", "model-settings-title")} onCompile={(ids) => {
+            navigate("tasks");
+            if (draft.busy) return;
+            setDraftView(false);
+            void compile.create(ids);
+          }} />}
 
-          {page === "tasks" && <><AppCompile compile={compile} corpus={corpus} hasProject={!!workbench.project} model={workbench.model} onProject={() => navigate("project")} onSources={() => navigate("sources")} onModel={() => navigate("model", "model-settings-title")} /><details className="workflow-record"><summary>查看旧任务与本地自检记录</summary><AppTasks /></details></>}
+          {page === "tasks" && <>
+            <div className="draft-tabs" role="group" aria-label="整理方式">
+              <button aria-pressed={!draftView} disabled={!!draft.busy} onClick={() => setDraftView(false)}>整理资料与章节</button>
+              <button aria-pressed={draftView} onClick={() => setDraftView(true)}>主题草稿</button>
+            </div>
+            {draftView ? <StudyDraft draft={draft} /> : <>
+              <AppCompile compile={compile} corpus={corpus} hasProject={!!workbench.project} model={workbench.model} onProject={() => navigate("project")} onSources={() => navigate("sources")} onModel={() => navigate("model", "model-settings-title")} />
+              <details className="workflow-record"><summary>查看旧任务与本地自检记录</summary><AppTasks /></details>
+            </>}
+          </>}
 
           {page === "runtime" && (
             <>
