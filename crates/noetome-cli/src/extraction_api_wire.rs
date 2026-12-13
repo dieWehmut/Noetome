@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 mod chat;
+pub(crate) use chat::chat_metadata;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +55,12 @@ pub(crate) fn response_metadata(body: &[u8]) -> Result<ResponseMetadata, Project
 }
 pub(crate) fn chat_candidate_value(body: &[u8]) -> Result<Value, ProjectError> {
     chat::candidate_value(body).map(|(_, candidate)| candidate)
+}
+
+pub(crate) fn valid_chat_usage(raw: &Value) -> bool {
+    chat::normalized_usage(raw)
+        .and_then(|usage| validate_usage(&usage))
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -202,7 +209,7 @@ impl<'de> Visitor<'de> for UniqueVisitor {
         Ok(Unique(Value::Object(map)))
     }
 }
-fn strict_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+pub(crate) fn strict_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<Unique>(bytes).map(|v| v.0)
 }
 fn envelope(body: &[u8], strategy: RequestStrategy) -> Result<Value, ProjectError> {
@@ -326,15 +333,7 @@ fn optional_nullable_strings(value: &Value, keys: &[&str]) -> Result<(), Project
     }
     Ok(())
 }
-fn metadata(value: &Value) -> Result<ResponseMetadata, ProjectError> {
-    if !value.is_object() {
-        return Err(error("EXTRACT_API_RESPONSE"));
-    }
-    optional_nullable_strings(value, &["service_tier"])?;
-    let usage = value
-        .get("usage")
-        .filter(|v| v.is_object())
-        .ok_or_else(|| error("EXTRACT_API_USAGE"))?;
+fn validate_usage(usage: &Value) -> Result<(), ProjectError> {
     let tokens = |field: &str| {
         usage[field]
             .as_u64()
@@ -367,6 +366,18 @@ fn metadata(value: &Value) -> Result<ResponseMetadata, ProjectError> {
             }
         }
     }
+    Ok(())
+}
+fn metadata(value: &Value) -> Result<ResponseMetadata, ProjectError> {
+    if !value.is_object() {
+        return Err(error("EXTRACT_API_RESPONSE"));
+    }
+    optional_nullable_strings(value, &["service_tier"])?;
+    let usage = value
+        .get("usage")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| error("EXTRACT_API_USAGE"))?;
+    validate_usage(usage)?;
     let id = value["id"]
         .as_str()
         .filter(|v| !v.trim().is_empty())

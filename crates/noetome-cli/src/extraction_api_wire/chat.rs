@@ -6,11 +6,10 @@ pub(super) fn response_metadata(body: &[u8]) -> Result<ResponseMetadata, Project
     let value = strict_json(body).map_err(|_| error("EXTRACT_API_RESPONSE"))?;
     chat_metadata(&value)
 }
-fn chat_metadata(value: &Value) -> Result<ResponseMetadata, ProjectError> {
-    let raw = value
-        .get("usage")
-        .filter(|v| v.is_object())
-        .ok_or_else(|| error("EXTRACT_API_USAGE"))?;
+pub(super) fn normalized_usage(raw: &Value) -> Result<Value, ProjectError> {
+    if !raw.is_object() {
+        return Err(error("EXTRACT_API_USAGE"));
+    }
     let tokens = |name: &str| raw[name].as_u64().ok_or_else(|| error("EXTRACT_API_USAGE"));
     let input = tokens("prompt_tokens")?;
     let output = tokens("completion_tokens")?;
@@ -40,6 +39,11 @@ fn chat_metadata(value: &Value) -> Result<ResponseMetadata, ProjectError> {
             return Err(error("EXTRACT_API_USAGE"));
         }
     }
+    Ok(usage)
+}
+pub(crate) fn chat_metadata(value: &Value) -> Result<ResponseMetadata, ProjectError> {
+    let raw = &value["usage"];
+    let usage = normalized_usage(raw)?;
     let mut normalized = value.clone();
     normalized["usage"] = usage;
     let mut parsed = metadata(&normalized)?;
