@@ -1,0 +1,141 @@
+use super::*;
+
+fn prepared_chapter() -> Fixture {
+    let fixture = Fixture::custom(|input| {
+        let sample = input.candidates[0].clone();
+        input.candidates = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥甲"
+            .chars()
+            .enumerate()
+            .map(|(index, label)| {
+                let mut item = sample.clone();
+                item.ordinal = index + 1;
+                item.page += if index >= 21 { 15 } else { 0 };
+                item.name = format!("{label}类");
+                item.concept = item.name.clone();
+                item.text = format!("{label}类属于样例类别。");
+                item.atom = format!("fake-{index}");
+                let proof = &mut item.evidence[0];
+                proof.id = item.atom.clone();
+                proof.quote = "Example category\nOther words.".into();
+                proof.end = proof.quote.len();
+                item
+            })
+            .collect();
+    });
+    let respond = |input: Value| {
+        let mut result = review(&input);
+        for row in result["items"].as_array_mut().unwrap() {
+            row[1][0][6] = json!(1);
+        }
+        transport(chat(&result.to_string()))
+    };
+    fixture.drive(1, false, respond).unwrap();
+    let report = fixture.drive(1, false, respond).unwrap();
+    assert_eq!(report["support_review"]["total"], 1);
+    let report = fixture
+        .drive(3, false, |q| {
+            let checks: Vec<_> = q["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| json!([r[0], ""]))
+                .collect();
+            assert_eq!(checks.len(), 23);
+            transport(chat(
+                &json!({"ticket":q["ticket"],"checks":checks}).to_string(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(report["sections"], json!({"completed":0,"total":2}));
+    fixture
+}
+
+fn coordinate_packet(q: Value) -> TransportResult {
+    let rows = q["rows"].as_array().unwrap();
+    let groups = if rows[0][0] == 1 {
+        assert!(rows.iter().any(|r| r[0] == 23));
+        json!([[1, [[23, "duplicate", "原始主张与全部限定一致"]]]])
+    } else {
+        json!([])
+    };
+    transport(chat(
+        &json!({"ticket":q["ticket"],"groups":groups}).to_string(),
+    ))
+}
+
+fn plan_packet(q: Value) -> TransportResult {
+    let ids: Vec<_> = q["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_u64().unwrap())
+        .collect();
+    let after = if ids[0] == 1 {
+        assert_eq!(q["prior"], json!([]));
+        json!([])
+    } else {
+        assert_eq!(q["prior"], json!([[1, "甲类", "属于", "样例类别"]]));
+        json!([1])
+    };
+    transport(chat(
+        &json!({"ticket":q["ticket"],"topics":[[ids[0],ids,after]]}).to_string(),
+    ))
+}
+
+#[test]
+fn packets_reopen_with_remote_duplicate_and_prior_explanation_context() {
+    let fixture = prepared_chapter();
+    let report = fixture.drive(1, false, coordinate_packet).unwrap();
+    assert_eq!(report["sections"]["completed"], 1);
+    let partial = store::open(&fixture.work).unwrap();
+    assert!(partial.roots.is_empty());
+    assert_eq!(partial.head, fixture.audit().unwrap().state.head);
+    let report = fixture.drive(4, false, coordinate_packet).unwrap();
+    assert_eq!(report["stage"], "plan");
+    assert_eq!(report["concepts"], 22);
+    assert_eq!(report["sections"], json!({"completed":0,"total":2}));
+    let report = fixture.drive(1, false, plan_packet).unwrap();
+    assert_eq!(report["sections"]["completed"], 1);
+    assert!(export(&fixture.work, &fixture.root.join("too-early")).is_err());
+    let report = fixture.drive(1, false, plan_packet).unwrap();
+    assert_eq!(report["stage"], "ready");
+    assert_eq!(report["topics"], 2);
+    assert!(report["sections"].is_null());
+    assert_eq!(report["head"], store::open(&fixture.work).unwrap().head);
+    let out = fixture.root.join("complete");
+    export(&fixture.work, &out).unwrap();
+    verify(&fixture.work, &out).unwrap();
+}
+
+#[test]
+fn bad_packet_is_never_committed_and_cannot_borrow_a_future_id() {
+    let fixture = prepared_chapter();
+    let before = fixture.audit().unwrap().state.head;
+    for (ticket, groups) in [
+        (None, json!([[1, [[20, "complement", "其他组的成员"]]]])),
+        (Some("stale"), json!([])),
+        (None, json!([])),
+    ] {
+        let result = fixture.drive(1, fixture.audit().unwrap().retry, |q| {
+            let ticket = ticket
+                .map(|s| json!(s))
+                .unwrap_or_else(|| q["ticket"].clone());
+            transport(chat(&json!({"ticket":ticket,"groups":groups}).to_string()))
+        });
+        assert!(result.is_err());
+        assert_eq!(fixture.audit().unwrap().state.head, before);
+    }
+    fixture.drive(2, true, coordinate_packet).unwrap();
+    fixture.drive(1, false, plan_packet).unwrap();
+    let before = fixture.audit().unwrap().state.head;
+    for after in [json!([]), json!([2]), json!([15]), json!([1, 1])] {
+        assert!(fixture.drive(1,fixture.audit().unwrap().retry,|q|{
+            transport(chat(&json!({"ticket":q["ticket"],"topics":[[15,(15..=22).collect::<Vec<_>>(),after]]}).to_string()))
+        }).is_err());
+        assert_eq!(fixture.audit().unwrap().state.head, before);
+    }
+    assert_eq!(
+        fixture.drive(1, true, plan_packet).unwrap()["stage"],
+        "ready"
+    );
+}

@@ -16,6 +16,7 @@ interface Progress {
   job: string;
   stage: Stage;
   supplement?: boolean;
+  sections?: { completed: number; total: number } | null;
   support_review?: { completed: number; total: number };
   revision: number;
   reviewed_batches: number;

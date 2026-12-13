@@ -300,6 +300,7 @@ mod tests {
             }],
             reviewed: 0,
             support: Default::default(),
+            sections: None,
             claims: Default::default(),
             risks: Default::default(),
             coordination: None,

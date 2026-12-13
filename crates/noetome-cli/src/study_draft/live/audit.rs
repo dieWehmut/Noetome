@@ -226,6 +226,24 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
     let mut retry = false;
     let mut missing = None;
     for (index, attempt) in history.iter().enumerate() {
+        // Pre-packet runs signed a chapter-wide index. Switch at a phase
+        // boundary only if this receipt actually used the packet protocol.
+        if state.support.complete() && state.sections.is_none() && state.plan.is_none() {
+            let mut grouped = state.clone();
+            if grouped.begin_sections()
+                && wire::prepare(
+                    work,
+                    &grouped,
+                    index as u32 + 1,
+                    &attempt.request.key.request_id,
+                )?
+                .request
+                .request_sha256
+                    == attempt.request.request_sha256
+            {
+                state = grouped;
+            }
+        }
         let mut prepared = wire::prepare(
             work,
             &state,
@@ -305,6 +323,9 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
         current.job == state.job && (current.head == state.head || missing.is_some()),
         "工作库含非正式响应、更正或回滚，禁止外发",
     )?;
+    if missing.is_none() {
+        state.begin_sections();
+    }
     Ok(Audit {
         state,
         window,

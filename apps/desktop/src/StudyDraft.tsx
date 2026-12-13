@@ -62,6 +62,7 @@ function Review({ draft }: Props) {
   if (!audit || !progress) return null;
   const supplement = progress.supplement === true;
   const support = progress.support_review;
+  const sections = progress.sections;
   const checking = support && support.completed < support.total;
   const button = audit.resume_required ? "恢复核对" : audit.trial_required ? "开始核对" : "继续核对";
   return <section className="draft-box" aria-labelledby="draft-review-title">
@@ -72,6 +73,9 @@ function Review({ draft }: Props) {
     {checking ? <>
       <progress aria-label="解释与原文复核批次" value={support.completed} max={support.total} />
       <p>已复核 {support.completed} / {support.total} 批解释。缺少支持的解释会移入风险清单，复核完成后需点击继续才能归并主题。</p>
+    </> : sections ? <>
+      <progress aria-label="协调或编排批次" value={sections.completed} max={sections.total} />
+      <p>{stages[progress.stage]}已完成 {sections.completed} / {sections.total} 批。每批保存进度，阶段结束后暂停。</p>
     </> : <progress aria-label="已核对批次" value={progress.reviewed_batches} max={progress.forecast.review_batches} />}
     <p>主张 {progress.claims} · 风险隔离 {progress.isolated} · 规范概念 {progress.concepts} · 主题 {progress.topics}</p>
     {supplement && <p className="draft-warning">部分正式记录中的证据需要再次核对。不会自动外发，点击“{button}”才会补核，

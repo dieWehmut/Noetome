@@ -101,6 +101,8 @@ impl State {
     pub(super) fn apply_action(&self) -> &'static str {
         if self.checking_support() {
             self.support.action()
+        } else if self.sections.is_some() {
+            sections::ACTION
         } else if self
             .batches
             .get(self.reviewed)

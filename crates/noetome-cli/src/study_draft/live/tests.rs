@@ -5,6 +5,7 @@ use import::{Candidate, Evidence};
 mod parallel_flow;
 mod quality;
 mod recovery_flow;
+mod section_flow;
 mod support_flow;
 
 const SYNTHETIC: &str = "synthetic-only-placeholder";

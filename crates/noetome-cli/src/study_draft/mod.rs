@@ -13,6 +13,7 @@ mod import;
 pub mod live;
 mod organize;
 mod review;
+mod sections;
 mod store;
 mod support;
 #[cfg(test)]
@@ -80,6 +81,7 @@ struct State {
     batches: Vec<Batch>,
     reviewed: usize,
     support: support::Support,
+    sections: Option<sections::Sections>,
     claims: BTreeMap<usize, Claim>,
     risks: BTreeMap<usize, String>,
     coordination: Option<Coordination>,
@@ -99,8 +101,14 @@ impl State {
     ) -> Result<Request> {
         let seed = format!("{}:{}:{stage}:{}", self.job, self.head, self.reviewed);
         let ticket = hash(seed.as_bytes())[..16].to_owned();
+        let mut input = json!({"ticket":ticket,"rows":rows});
+        if stage == "plan"
+            && let Some(parts) = &self.sections
+        {
+            input["prior"] = json!(parts.context(self));
+        }
         let body = json!({"messages":[{"role":"system","content":format!("{PREAMBLE}{instruction}")},
-            {"role":"user","content":json!({"ticket":ticket,"rows":rows}).to_string()}],
+            {"role":"user","content":input.to_string()}],
             "response_format":{"type":"json_object"},"max_tokens":output,"stream":false,"thinking":{"type":"disabled"}});
         let bytes = serde_json::to_vec(&body)?;
         let digest = hash(&[seed.as_bytes(), &bytes].concat());
@@ -130,6 +138,9 @@ impl State {
         }
         if self.checking_support() {
             return Ok(Some(self.support_request()?));
+        }
+        if self.sections.is_some() {
+            return Ok(Some(self.section_request()?));
         }
         if self.plan.is_some() {
             return Ok(None);
@@ -172,7 +183,7 @@ impl State {
         };
         Ok(
             json!({"version":1,"mode":"offline_unverified","human_review":"pending","job":self.job,"revision":self.revision,"head":self.head,"stage":stage,
-            "support_review":self.support_status(),"supplement":self.apply_action()==review::SUPPLEMENT,"runs":self.input.counts(),"reviewed_batches":self.reviewed,"claims":self.claims.len(),"isolated":self.risks.len()+self.holds.len(),"concepts":self.roots.len(),
+            "sections":self.section_status(),"support_review":self.support_status(),"supplement":self.apply_action()==review::SUPPLEMENT,"runs":self.input.counts(),"reviewed_batches":self.reviewed,"claims":self.claims.len(),"isolated":self.risks.len()+self.holds.len(),"concepts":self.roots.len(),
             "topics":self.plan.as_ref().map_or(0,|plan|plan.topics.len()),
             "forecast":{"review_batches":self.batches.len(),"review_request_bytes":bytes,"peak_review_bytes":peak,"requests":self.batches.len()+2,"reserve":reserve}}),
         )
@@ -180,8 +191,12 @@ impl State {
 
     fn process(&mut self, action: &str, bytes: &[u8]) -> Result<()> {
         check(
-            bytes.len() <= MAX_REPLY && self.revision < 128,
+            bytes.len() <= MAX_REPLY && self.revision < 4096,
             "投影事件或响应超限",
+        )?;
+        check(
+            self.sections.is_none() || action == sections::ACTION,
+            "请先完成分批协调或编排",
         )?;
         if action == "undo" {
             check(bytes == self.head.as_bytes(), "撤销版本过期")?;
@@ -206,6 +221,9 @@ impl State {
                 .push(self.coordination.take().ok_or("尚未完成协调")?);
             self.coordinate(serde_json::from_str(raw)?, "manual")?;
         } else {
+            if action == sections::ACTION && self.sections.is_none() {
+                check(self.begin_sections(), "无法启动分批协调或编排")?;
+            }
             if matches!(action, support::ACTION | support::ALTERNATES) {
                 self.build_support(action == support::ALTERNATES)?;
                 check(self.checking_support(), "解释复核阶段不符")?;
@@ -234,6 +252,9 @@ impl State {
                 "review" => serde_json::from_str::<Review>(raw)?.apply(self, &request.ticket)?,
                 "coordinate" if self.checking_support() => {
                     self.apply_support(raw, &request.ticket)?
+                }
+                "coordinate" | "plan" if action == sections::ACTION => {
+                    self.accept_section(raw, &request.ticket)?
                 }
                 "coordinate" => self.coordinate(serde_json::from_str(raw)?, &request.ticket)?,
                 "plan" => self.organize(serde_json::from_str(raw)?, &request.ticket)?,

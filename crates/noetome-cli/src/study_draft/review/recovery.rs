@@ -203,6 +203,7 @@ mod tests {
             batches: Vec::new(),
             reviewed: 0,
             support: Default::default(),
+            sections: None,
 
             claims,
             risks,

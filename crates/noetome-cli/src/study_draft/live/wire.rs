@@ -113,6 +113,9 @@ fn build(
         "coordinate" => {
             r#"只用各行首列的整数ID。每组一个根和至少一个其他成员，根不列入成员，所有根与成员全局互斥，不串组。形如[7,[[9,"condition","同一过程适用条件有别"]]]。依据用6至24个汉字。等价类相同且非零的多个来源，即使名称和谓语表述不同，也请逐一确认是否同一事实，重复的用duplicate并选其中一个为根。不同类和零号绝不可用duplicate。摘要可能截断，同题异义不要合并，同对象的不同事实保留为complement，条件有别用condition。无法确认同一身份就独立，无组返回groups空数组。"#
         }
+        "plan" if state.sections.is_some() => {
+            "只用rows各行首列作为本批规范ID。每个ID恰好出现一次。代表必须在本组，前置只列此前主题的代表，不能引用自身。末组不能落单。prior只用于选择前置。"
+        }
         "plan" => {
             "仅首列整数是规范ID，可能不连续，页码和组内数量均非ID。第二项数组合计恰好覆盖所有输入ID各一次，每组含自己的代表，不能补回已归并成员。第一组前置为空，其余仅列1至6个不同的更早主题代表，不能引用自身或普通成员。形如[[7,[7,9],[]],[12,[11,12],[7]]]。按前提和条件组织，检查末组不落单。"
         }
@@ -145,9 +148,13 @@ fn build(
     payload["messages"][1]["content"] = json!(input.to_string());
     payload["messages"][0]["content"] = json!(system);
     payload["model"] = json!(MODEL);
-    payload["reasoning_effort"] = json!(if thinking { "max" } else { "none" });
-    payload["thinking"]["type"] = json!(if thinking { "enabled" } else { "disabled" });
-    payload["enable_thinking"] = json!(thinking);
+    if thinking {
+        crate::extraction_api_wire::enable_flash_max(&mut payload);
+    } else {
+        payload["reasoning_effort"] = json!("none");
+        payload["thinking"]["type"] = json!("disabled");
+        payload["enable_thinking"] = json!(false);
+    }
     payload["max_tokens"] = json!(DRAFT_OUTPUT);
     let body = serde_json::to_vec(&payload)?;
     check(

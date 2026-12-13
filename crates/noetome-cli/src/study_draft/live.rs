@@ -211,6 +211,7 @@ fn drive(
         let before = (
             state.apply_action() == review::SUPPLEMENT,
             state.checking_support(),
+            state.sections.is_some() && state.coordination.is_none(),
         );
         store::append_at(work, state.apply_action(), &bytes, Some(&state.head))?;
         audit = audit::load(work, initial, budget)?;
@@ -218,11 +219,12 @@ fn drive(
             !audit.retry && audit.missing.is_none(),
             "检查点未确认，已停止",
         )?;
-        // Crossing into or out of supplemental review needs a fresh click.
+        // Keep supplemental review, support, coordination and planning separate.
         if before
             != (
                 audit.state.apply_action() == review::SUPPLEMENT,
                 audit.state.checking_support(),
+                audit.state.sections.is_some() && audit.state.coordination.is_none(),
             )
         {
             break;
