@@ -223,9 +223,79 @@ struct Replay<'a> {
     budget: BudgetAuthority,
     database: Connection,
     prompt_drift: usize,
+    t02: BTreeMap<String, (usize, String)>,
 }
 
 impl Replay<'_> {
+    fn t02_preflight(&mut self, case: &Case, unit: &Unit, page: &Value, saved: &[u8]) {
+        assert!(
+            OLD_POLICY.with_borrow(|policy| policy.is_none()),
+            "{} T02 policy order",
+            case.unit_id
+        );
+        let mut config = self.config.clone();
+        config.reasoning_effort = Some("max".into());
+        config.request_timeout_ms = 300_000;
+        let probe = provider::prepare_with_source_page(
+            self.store.project_id(),
+            &self.run,
+            &case.request_id,
+            unit,
+            &config,
+            &[],
+            page,
+        )
+        .unwrap();
+        let original: Value = serde_json::from_slice(saved).unwrap();
+        let rebuilt: Value = serde_json::from_slice(&probe.body).unwrap();
+        let original_user = original["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            rebuilt["messages"][1]["content"] == original_user,
+            "{} T02 user bytes",
+            case.unit_id
+        );
+        assert!(
+            rebuilt["max_tokens"].as_u64() == Some(8192),
+            "{} T02 max_tokens",
+            case.unit_id
+        );
+        assert!(
+            rebuilt["thinking"]["type"] == "enabled",
+            "{} T02 thinking",
+            case.unit_id
+        );
+        assert!(
+            rebuilt["enable_thinking"].as_bool() == Some(true),
+            "{} T02 enable_thinking",
+            case.unit_id
+        );
+        assert!(
+            rebuilt["reasoning_effort"] == "max",
+            "{} T02 reasoning_effort",
+            case.unit_id
+        );
+        assert!(
+            rebuilt["model"] == "DeepSeek-Flash",
+            "{} T02 model",
+            case.unit_id
+        );
+        assert!(
+            probe.body.len() <= 8455,
+            "{} T02 request bytes",
+            case.unit_id
+        );
+        assert!(
+            self.t02
+                .insert(
+                    case.unit_id.clone(),
+                    (probe.body.len(), sha256(&probe.body))
+                )
+                .is_none(),
+            "{} T02 duplicate unit",
+            case.unit_id
+        );
+    }
+
     fn replay(&mut self, case: &Case) {
         let request = &case.request_id;
         let unit = self.store.unit(&self.run, &case.unit_id).unwrap();
@@ -259,6 +329,7 @@ impl Replay<'_> {
             assert!(receipt.status == Some(200) && receipt.complete && !response.is_empty());
             assert!(receipt.failure_code.is_none());
         }
+        self.t02_preflight(case, &unit, &page, &body);
         let prepare = || {
             provider::prepare_with_source_page(
                 self.store.project_id(),
@@ -415,6 +486,7 @@ fn b20_t01_replay_frozen_samples() {
         budget,
         database,
         prompt_drift: 0,
+        t02: BTreeMap::new(),
     };
     let mut counts = BTreeMap::new();
     let current = sha256(compact_evidence::INDEXED_INSTRUCTION.as_bytes());
@@ -438,5 +510,23 @@ fn b20_t01_replay_frozen_samples() {
     println!(
         "B20_REPLAY historical_bytes={total} prompt_drift={} alias_case={total} {counts:?}",
         replay.prompt_drift
+    );
+    let units = replay.t02.len();
+    assert!(units == 48, "T02 unique units {units}");
+    let manifest: String = replay
+        .t02
+        .iter()
+        .map(|(unit_id, (_, digest))| format!("{unit_id} {digest}\n"))
+        .collect();
+    let min_bytes = replay.t02.values().map(|(bytes, _)| *bytes).min().unwrap();
+    let max_bytes = replay.t02.values().map(|(bytes, _)| *bytes).max().unwrap();
+    let sum_reservation_bound: u64 = replay
+        .t02
+        .values()
+        .map(|(bytes, _)| *bytes as u64 + 1024 + 8192)
+        .sum();
+    println!(
+        "B20_T02_PREFLIGHT units={units} min_bytes={min_bytes} max_bytes={max_bytes} sum_reservation_bound={sum_reservation_bound} requests=0 manifest_sha256={}",
+        sha256(manifest.as_bytes())
     );
 }
