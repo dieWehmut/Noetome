@@ -72,3 +72,11 @@ class TextBindingTests(unittest.TestCase):
             source.pending_counts(modified, status)
         with self.assertRaises(ValueError):
             source.pending_counts(book, dict(status, pending_frozen_ids=status["pending_frozen_ids"][1:]))
+        refs = status["pending_item_refs"]
+        altered = dict(book, items=[dict(book["items"][0], item_sha256="0" * 64)] + book["items"][1:])
+        for case, (changed_book, changed_status) in enumerate([
+                (altered, status), (book, dict(status, pending_item_refs=refs[1:])),
+                (book, dict(status, pending_item_refs=refs[:-1] + refs[:1])),
+                (book, dict(status, signed_item_refs=refs[:1]))]):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                source.pending_counts(changed_book, changed_status)
