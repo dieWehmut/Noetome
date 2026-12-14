@@ -4008,6 +4008,24 @@ fn finish_indexed_rejections(
     unit: &Unit,
     rejected: u32,
 ) -> String {
+    let atom = |last| json!({"concept":"First","kind":"statement","content":"First sentence.","qualifiers":[],"evidence":[{"relation":"supports","first":1,"last":last}]});
+    let atoms = if rejected == 0 {
+        vec![atom(1)]
+    } else {
+        vec![atom(2), atom(if rejected == 1 { 1 } else { 3 })]
+    };
+    finish_indexed_atoms(fixture, store, run, budget, unit, atoms, rejected < 2)
+}
+
+fn finish_indexed_atoms(
+    fixture: &Fixture,
+    store: &Store,
+    run: &str,
+    budget: &mut BudgetAuthority,
+    unit: &Unit,
+    atoms: Vec<Value>,
+    expect_ok: bool,
+) -> String {
     let page = corpus::page_revision(
         &fixture.project,
         &unit.source_id,
@@ -4029,12 +4047,6 @@ fn finish_indexed_rejections(
     let attempt = store
         .begin_attempt(run, unit, &request, &sha256(&prepared.body))
         .unwrap();
-    let atom = |last| json!({"concept":"First","kind":"statement","content":"First sentence.","qualifiers":[],"evidence":[{"relation":"supports","first":1,"last":last}]});
-    let atoms = if rejected == 0 {
-        vec![atom(1)]
-    } else {
-        vec![atom(2), atom(if rejected == 1 { 1 } else { 3 })]
-    };
     let content = encoded(&json!({"request_id":request,"atoms":atoms})).unwrap();
     let response = encoded(&json!({"id":"authored","object":"chat.completion","model":fixture.config.model,
             "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content}}],
@@ -4065,7 +4077,7 @@ fn finish_indexed_rejections(
         &attempt,
         "",
     );
-    if rejected < 2 {
+    if expect_ok {
         outcome.unwrap();
     } else {
         assert_eq!(outcome.unwrap_err().code(), "COMPILE_CANDIDATE_FAILED");

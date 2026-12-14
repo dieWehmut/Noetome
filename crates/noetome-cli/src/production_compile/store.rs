@@ -2963,6 +2963,22 @@ fn save_dispositions(
         return Err(invalid("本次请求处置组无法唯一封存。"));
     }
     if accepted > 0 && !rejected.is_empty() {
+        let count = |code: &str| {
+            decisions
+                .iter()
+                .flatten()
+                .filter(|item| item["code"] == code)
+                .count()
+        };
+        let message = format!(
+            "物理页 {} 共 {} 条候选，未录入 {} 条（缺少支持证据 {} 条，证据定位无效 {} 条）。原始序号 {:?}。已录入候选仍待语义核对。",
+            unit.page_number,
+            decisions.len(),
+            rejected.len(),
+            count("EXTRACT_SUPPORT"),
+            count("COMPILE_EVIDENCE"),
+            rejected
+        );
         add_issue(
             tx,
             run_id,
@@ -2971,7 +2987,7 @@ fn save_dispositions(
             &json!({
                 "request_id":attempt.request_id,"unit_id":unit.unit_id,"source_id":unit.source_id,"page_number":unit.page_number,
                 "page_sha256":unit.page_sha256,"rejected_ordinals":rejected,
-                "message":format!("物理页 {}：{} 条候选中 {} 条证据定位被拒，原始序号 {:?}；已录入候选仍待语义核对。",unit.page_number,decisions.len(),rejected.len(),rejected)
+                "message":message
             }),
         )?;
     }

@@ -3,6 +3,196 @@ use super::*;
 use crate::production_compile as compile;
 
 #[test]
+fn repinning_dispositions_cannot_promote_semantics_or_replace_the_source() {
+    let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+    fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let request = finish_indexed_rejections(&fixture, &store, &run, &mut budget, &unit, 1);
+    compile::finish_run(&store, &run).unwrap();
+    let saved = store.query(&run, "dispositions", 0, 2, &request).unwrap();
+    let original = saved["items"].as_array().unwrap();
+    let paid = budget.status().unwrap();
+    let mut passed = Vec::new();
+    for (position, key, wrong) in [
+        (0, "source_sha256", json!(sha256(b"other PDF"))),
+        (1, "semantic_status", json!("verified")),
+        (1, "evidence_location", json!("invalid")),
+        (0, "evidence_location", json!("located")),
+        (
+            0,
+            "rejection",
+            json!({"code":"EXTRACT_SUPPORT","reason":"missing"}),
+        ),
+        (
+            1,
+            "rejection",
+            json!({"code":"EXTRACT_SUPPORT","reason":"missing"}),
+        ),
+        (0, "schema_version", json!(2)),
+    ] {
+        let mut rows = original.clone();
+        rows[position][key] = wrong;
+        let mut pins = String::new();
+        for (index, row) in rows.iter().enumerate() {
+            let raw = encoded(row).unwrap();
+            let digest = sha256(raw.as_bytes());
+            pins.push_str(&digest);
+            store
+                .connection
+                .execute(
+                    "UPDATE dispositions SET json=?1,sha256=?2 WHERE request_id=?3 AND ordinal=?4",
+                    params![raw, digest, request, index as i64 + 1],
+                )
+                .unwrap();
+        }
+        store
+            .connection
+            .execute(
+                "UPDATE attempts SET disposition_sha256=?1 WHERE request_id=?2",
+                params![sha256(pins.as_bytes()), request],
+            )
+            .unwrap();
+        // Even a query for only the other ordinal has to check the sealed group.
+        for result in [
+            store.summary(&run).map(|_| ()),
+            store
+                .query(&run, "dispositions", (1 - position) as u64, 1, &request)
+                .map(|_| ()),
+        ] {
+            match result {
+                Ok(()) => passed.push((position, key)),
+                Err(err) => assert_eq!(err.code(), "COMPILE_INTEGRITY"),
+            }
+        }
+    }
+    assert!(
+        passed.is_empty(),
+        "accepted inconsistent disposition fields {passed:?}"
+    );
+    assert_eq!(budget.status().unwrap(), paid);
+}
+
+#[test]
+fn missing_support_is_rejected_in_place_and_survives_reopen_and_export() {
+    for mixed in [true, false] {
+        let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+        fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+        let mut budget = fixture.authority();
+        let (store, run) = fixture.run();
+        let unit = fixture.prepare_all(&store, &run).remove(0);
+        let atom = |name: &str, evidence: Value| {
+            json!({
+                "concept":name, "kind":"statement", "content":format!("{name} sentence."),
+                "qualifiers":[], "evidence":evidence
+            })
+        };
+        let qualifies = atom(
+            "Qualifier",
+            json!([{"relation":"qualifies","first":1,"last":1}]),
+        );
+        let empty = atom("Empty", json!([]));
+        let atoms = if mixed {
+            vec![
+                atom("First", json!([{"relation":"supports","first":1,"last":1}])),
+                qualifies,
+                atom(
+                    "Invalid",
+                    json!([{"relation":"supports","first":1,"last":2}]),
+                ),
+                empty,
+                atom(
+                    "Second",
+                    json!([{"relation":"supports","first":2,"last":2}]),
+                ),
+            ]
+        } else {
+            vec![qualifies, empty]
+        };
+        let request =
+            finish_indexed_atoms(&fixture, &store, &run, &mut budget, &unit, atoms, mixed);
+        compile::finish_run(&store, &run).unwrap();
+        drop(store);
+        let store = Store::open(&fixture.project).unwrap().unwrap();
+        let summary = store.summary(&run).unwrap();
+        assert_eq!(summary.status, "needs_review");
+        assert_eq!(
+            (
+                summary.dispositions,
+                summary.rejected_candidates,
+                summary.atoms,
+                summary.units_failed
+            ),
+            if mixed { (5, 3, 2, 0) } else { (2, 2, 0, 1) }
+        );
+        let saved = store.query(&run, "dispositions", 0, 10, &request).unwrap();
+        let rows = saved["items"].as_array().unwrap();
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["original_ordinal"], i + 1);
+            assert_eq!(row["original_count"], rows.len());
+            assert_eq!(row["semantic_status"], "unverified");
+            assert_eq!(row["request_id"], request);
+            if mixed && matches!(i, 0 | 4) {
+                assert_eq!(row["evidence_location"], "located");
+                assert_eq!(
+                    row["local_id"],
+                    if i == 0 {
+                        "compact-atom-1"
+                    } else {
+                        "compact-atom-2"
+                    }
+                );
+                assert!(row["atom_id"].is_string());
+                assert!(row["rejection"].is_null());
+            } else {
+                assert!(row["local_id"].is_null() && row["atom_id"].is_null());
+                let (code, location) = if i == 2 {
+                    ("COMPILE_EVIDENCE", "invalid")
+                } else {
+                    ("EXTRACT_SUPPORT", "not_confirmed")
+                };
+                assert_eq!(row["rejection"]["code"], code);
+                assert_eq!(row["evidence_location"], location);
+            }
+        }
+        let output = fixture._temp.path().join("support-test");
+        compile::export(&fixture.project, &run, &output).unwrap();
+        assert_eq!(index_lines(&output, "dispositions"), *rows);
+        let notes = index_lines(&output, "note-blocks");
+        if mixed {
+            let page = &index_lines(&output, "pages")[0];
+            assert_eq!(
+                page["partial_rejections"][0]["detail"]["rejected_ordinals"],
+                json!([2, 3, 4])
+            );
+            let message = page["partial_rejections"][0]["detail"]["message"]
+                .as_str()
+                .unwrap();
+            let scope = fs::read_to_string(output.join("处理范围.md")).unwrap();
+            for reason in [
+                "缺少支持证据 2 条",
+                "证据定位无效 1 条",
+                "已录入候选仍待语义核对",
+            ] {
+                assert!(message.contains(reason), "{message}");
+                assert!(scope.contains(reason), "{reason}");
+            }
+            assert_eq!(notes.len(), 2);
+            for i in [0, 4] {
+                assert!(
+                    notes
+                        .iter()
+                        .any(|note| note["atom_id"] == rows[i]["atom_id"])
+                );
+            }
+        } else {
+            assert!(notes.is_empty());
+        }
+    }
+}
+
+#[test]
 fn recovery_obeys_dispatch_order_before_a_lexically_earlier_success() {
     let (fixture, run, attempts) = saved_recovery_fixture_ordered(
         &[
