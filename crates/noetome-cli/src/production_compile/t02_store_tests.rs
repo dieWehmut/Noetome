@@ -539,3 +539,261 @@ fn authorized_max_wait_is_scoped_to_the_selected_live_flash_profile() {
     config.max_output_tokens = 8193;
     assert!(provider::validate_config(&config).is_err());
 }
+
+#[test]
+fn rejected_reasons_require_the_same_failed_attempt_after_repinning() {
+    for mixed in [false, true] {
+        let mut f = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+        f.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+        let mut budget = f.authority();
+        let (store, run) = f.run();
+        let unit = f.prepare_all(&store, &run).remove(0);
+        let candidate = |evidence: Value| {
+            json!({
+                "concept":"First","kind":"statement","content":"First sentence.",
+                "qualifiers":[],"evidence":evidence
+            })
+        };
+        let mut atoms = vec![candidate(json!([]))];
+        if mixed {
+            atoms.push(candidate(
+                json!([{"relation":"supports","first":1,"last":1}]),
+            ));
+        }
+        let request = finish_indexed_atoms(&f, &store, &run, &mut budget, &unit, atoms, mixed);
+        compile::finish_run(&store, &run).unwrap();
+        let original = store.query(&run, "dispositions", 0, 10, &request).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let paid = budget.status().unwrap();
+        let mut passed = Vec::new();
+        for (i, code) in ["COMPILE_EVIDENCE", "EXTRACT_MEASUREMENT", "UNKNOWN_REASON"]
+            .iter()
+            .enumerate()
+        {
+            let mut rows = original.clone();
+            rows[0]["rejection"]["code"] = json!(code);
+            repin_t02_dispositions(&store, &request, &rows);
+            for result in [
+                store.summary(&run).map(|_| ()),
+                store
+                    .query(&run, "dispositions", 1, 1, &request)
+                    .map(|_| ()),
+                compile::export(&f.project, &run, &f._temp.path().join(format!("wrong-{i}")))
+                    .map(|_| ()),
+            ] {
+                match result {
+                    Ok(()) => passed.push((*code, mixed)),
+                    Err(err) => assert_eq!(err.code(), "COMPILE_INTEGRITY"),
+                }
+            }
+            repin_t02_dispositions(&store, &request, &original);
+            store.summary(&run).unwrap();
+        }
+        assert!(
+            passed.is_empty(),
+            "accepted substituted rejection reasons {passed:?}"
+        );
+        assert_eq!(budget.status().unwrap(), paid);
+    }
+}
+
+fn repin_t02_dispositions(store: &Store, request: &str, rows: &[Value]) {
+    let mut pins = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let raw = encoded(row).unwrap();
+        let pin = sha256(raw.as_bytes());
+        pins.push_str(&pin);
+        store
+            .connection
+            .execute(
+                "UPDATE dispositions SET json=?1,sha256=?2 WHERE request_id=?3 AND ordinal=?4",
+                params![raw, pin, request, i as i64 + 1],
+            )
+            .unwrap();
+    }
+    store
+        .connection
+        .execute(
+            "UPDATE attempts SET disposition_sha256=?1 WHERE request_id=?2",
+            params![sha256(pins.as_bytes()), request],
+        )
+        .unwrap();
+}
+
+#[test]
+fn failed_attempt_issue_binding_survives_retry_and_rejects_repinned_corruption() {
+    let mut f = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+    f.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+    let mut budget = f.authority();
+    let (store, run) = f.run();
+    let unit = f.prepare_all(&store, &run).remove(0);
+    let mut requests = Vec::new();
+    for _ in 0..2 {
+        requests.push(finish_indexed_rejections(
+            &f,
+            &store,
+            &run,
+            &mut budget,
+            &unit,
+            2,
+        ));
+        store.retry_failed(&run).unwrap();
+    }
+    compile::finish_run(&store, &run).unwrap();
+    store.summary(&run).unwrap();
+    for request in &requests {
+        assert_eq!(
+            store.query(&run, "dispositions", 0, 12, request).unwrap()["total"],
+            2
+        );
+    }
+    compile::export(&f.project, &run, &f._temp.path().join("retried")).unwrap();
+    let (id,scope,code,raw,pin):(String,String,String,String,String) = store.connection.query_row(
+        "SELECT issue_id,scope,code,json,sha256 FROM issues WHERE run_id=?1 AND json_extract(json,'$.detail.request_id')=?2",
+        params![run,requests[0]],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
+    ).unwrap();
+    assert!(scope.starts_with("unit:"));
+    let second_scope:String=store.connection.query_row(
+        "SELECT scope FROM issues WHERE run_id=?1 AND json_extract(json,'$.detail.request_id')=?2",
+        params![run,requests[1]],|r|r.get(0)
+    ).unwrap();
+    assert_eq!(second_scope, format!("request:{}", requests[1]));
+    let original: Value = serde_json::from_str(&raw).unwrap();
+    let mut passed = Vec::new();
+    for (i, key) in ["request", "unit", "code", "scope", "delete", "duplicate"]
+        .iter()
+        .enumerate()
+    {
+        let mut issue = original.clone();
+        match *key {
+            "request" => issue["detail"]["request_id"] = json!(Uuid::new_v4().to_string()),
+            "unit" => issue["detail"]["unit_id"] = json!(Uuid::new_v4().to_string()),
+            "code" => issue["code"] = json!("EXTRACT_MEASUREMENT"),
+            "scope" => issue["scope"] = json!("unit:wrong"),
+            _ => {}
+        }
+        if *key == "delete" {
+            store
+                .connection
+                .execute("DELETE FROM issues WHERE issue_id=?1", [&id])
+                .unwrap();
+        } else if *key == "duplicate" {
+            let mut dup = original.clone();
+            dup["issue_id"] = json!(Uuid::new_v4().to_string());
+            dup["scope"] = json!(format!("request:{}", requests[0]));
+            let text = encoded(&dup).unwrap();
+            store
+                .connection
+                .execute(
+                    "INSERT INTO issues VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        dup["issue_id"].as_str().unwrap(),
+                        run,
+                        dup["scope"].as_str().unwrap(),
+                        code,
+                        text,
+                        sha256(text.as_bytes())
+                    ],
+                )
+                .unwrap();
+        } else {
+            let text = encoded(&issue).unwrap();
+            store
+                .connection
+                .execute(
+                    "UPDATE issues SET scope=?2,code=?3,json=?4,sha256=?5 WHERE issue_id=?1",
+                    params![
+                        id,
+                        issue["scope"].as_str().unwrap(),
+                        issue["code"].as_str().unwrap(),
+                        text,
+                        sha256(text.as_bytes())
+                    ],
+                )
+                .unwrap();
+        }
+        for result in [
+            store.summary(&run).map(|_| ()),
+            store
+                .query(&run, "dispositions", 0, 1, &requests[1])
+                .map(|_| ()),
+            compile::export(
+                &f.project,
+                &run,
+                &f._temp.path().join(format!("bad-issue-{i}")),
+            )
+            .map(|_| ()),
+        ] {
+            match result {
+                Ok(()) => passed.push(*key),
+                Err(err) => assert_eq!(err.code(), "COMPILE_INTEGRITY"),
+            }
+        }
+        if *key == "delete" {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO issues VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![id, run, scope, code, raw, pin],
+                )
+                .unwrap();
+        } else {
+            store
+                .connection
+                .execute(
+                    "UPDATE issues SET scope=?2,code=?3,json=?4,sha256=?5 WHERE issue_id=?1",
+                    params![id, scope, code, raw, pin],
+                )
+                .unwrap();
+        }
+        store
+            .connection
+            .execute(
+                "DELETE FROM issues WHERE run_id=?1 AND scope=?2 AND code=?3",
+                params![run, format!("request:{}", requests[0]), code],
+            )
+            .unwrap();
+        store.summary(&run).unwrap();
+    }
+    assert!(
+        passed.is_empty(),
+        "accepted corrupted failed-attempt issues {passed:?}"
+    );
+}
+
+#[test]
+fn invalid_disposition_numbers_must_fit_the_wire_contract() {
+    let mut f = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+    f.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+    let mut budget = f.authority();
+    let (store, run) = f.run();
+    let unit = f.prepare_all(&store, &run).remove(0);
+    let request = finish_indexed_rejections(&f, &store, &run, &mut budget, &unit, 1);
+    compile::finish_run(&store, &run).unwrap();
+    let original = store.query(&run, "dispositions", 0, 10, &request).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut passed = Vec::new();
+    for (key, value) in [
+        ("first", u64::from(u32::MAX) + 1),
+        ("last", u64::from(u32::MAX) + 1),
+        ("anchor_count", 0),
+        ("evidence_ordinal", 1025),
+    ] {
+        let mut rows = original.clone();
+        rows[0]["rejection"][key] = json!(value);
+        repin_t02_dispositions(&store, &request, &rows);
+        if store.summary(&run).is_ok() {
+            passed.push(key);
+        }
+        repin_t02_dispositions(&store, &request, &original);
+        store.summary(&run).unwrap();
+    }
+    assert!(
+        passed.is_empty(),
+        "accepted impossible wire rejection numbers {passed:?}"
+    );
+}

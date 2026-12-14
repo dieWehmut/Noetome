@@ -457,6 +457,12 @@ impl ReadSnapshot<'_> {
             .iter()
             .map(|source| (source.source_id.as_str(), source))
             .collect();
+        let mut failures = connection
+            .prepare(
+                "SELECT issue_id,scope,code,json,sha256 FROM issues
+                 WHERE run_id=?1 AND scope IN ('unit:'||?2,'request:'||?3)",
+            )
+            .map_err(db)?;
         let mut groups = connection
             .prepare(
                 "SELECT a.request_id,a.unit_id,a.attempt_no,a.request_sha256,a.response_sha256,a.state,
@@ -485,6 +491,18 @@ impl ReadSnapshot<'_> {
             let request: String = group.get(0).map_err(db)?;
             let count: u32 = group.get(6).map_err(db)?;
             let rejected: u32 = group.get(7).map_err(db)?;
+            let unit_id: String = group.get(1).map_err(db)?;
+            let failure = if rejected == count {
+                Some(rejected_request_code(
+                    &mut failures,
+                    run_id,
+                    &unit_id,
+                    &request,
+                )?)
+            } else {
+                None
+            };
+            let mut failure_seen = failure.is_none();
             let source_id: String = group.get(9).map_err(db)?;
             let page_number: u32 = group.get(10).map_err(db)?;
             let source = by_source
@@ -510,7 +528,7 @@ impl ReadSnapshot<'_> {
                     || row.get::<_, String>(4).map_err(db)? != request
                     || item["run_id"] != run_id
                     || item["request_id"] != request
-                    || item["unit_id"] != group.get::<_, String>(1).map_err(db)?
+                    || item["unit_id"] != unit_id
                     || item["attempt_no"] != group.get::<_, u32>(2).map_err(db)?
                     || item["request_sha256"] != group.get::<_, String>(3).map_err(db)?
                     || item["response_sha256"] != group.get::<_, String>(4).map_err(db)?
@@ -518,7 +536,7 @@ impl ReadSnapshot<'_> {
                     || item["source_sha256"] != source.source_sha256
                     || item["page_number"] != page_number
                     || item["page_sha256"] != group.get::<_, String>(11).map_err(db)?
-                    || !disposition_evidence_matches(&item)
+                    || !disposition_evidence_matches(&item, failure.as_deref())
                     || item["disposition"]
                         != if atom.is_some() {
                             "accepted"
@@ -554,6 +572,9 @@ impl ReadSnapshot<'_> {
                     if !item["local_id"].is_null() {
                         return Err(invalid("拒绝处置不能携带接受身份。"));
                     }
+                    failure_seen |= failure
+                        .as_deref()
+                        .is_some_and(|code| item["rejection"]["code"] == code);
                     rejected_ordinals.push(ordinal);
                 }
                 if ordinal == 1 {
@@ -562,6 +583,7 @@ impl ReadSnapshot<'_> {
                 digests.push_str(&digest);
             }
             if count == 0
+                || !failure_seen
                 || rejected_ordinals.len() != rejected as usize
                 || group.get::<_, String>(5).map_err(db)?
                     != if rejected == count {
@@ -2867,6 +2889,37 @@ fn validate_measurement(
         }
     }
     Ok(())
+}
+
+fn rejected_request_code(
+    query: &mut rusqlite::Statement<'_>,
+    run: &str,
+    unit: &str,
+    request: &str,
+) -> Result<String, ProjectError> {
+    let mut rows = query.query(params![run, unit, request]).map_err(db)?;
+    let mut found = None;
+    while let Some(row) = rows.next().map_err(db)? {
+        let issue: Value = pinned(
+            &row.get::<_, String>(3).map_err(db)?,
+            &row.get::<_, String>(4).map_err(db)?,
+        )?;
+        if issue["detail"]["request_id"] != request {
+            continue;
+        }
+        if issue["issue_id"] != row.get::<_, String>(0).map_err(db)?
+            || issue["scope"] != row.get::<_, String>(1).map_err(db)?
+            || issue["code"] != row.get::<_, String>(2).map_err(db)?
+        {
+            return Err(invalid("拒绝请求的问题记录与索引不一致。"));
+        }
+        let code = rejected_issue_code(&issue, request, unit)
+            .ok_or_else(|| invalid("拒绝请求的问题记录绑定无效。"))?;
+        if found.replace(code.to_owned()).is_some() {
+            return Err(invalid("拒绝请求有多个失败记录。"));
+        }
+    }
+    found.ok_or_else(|| invalid("全部拒绝的处置缺少对应请求的失败记录。"))
 }
 
 fn save_dispositions(

@@ -2283,6 +2283,31 @@ fn valid_marker_atom_id(value: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
 }
 
+fn rejected_issues(issues: &[Value]) -> Result<BTreeMap<&str, &Value>, ProjectError> {
+    let mut rejected = BTreeMap::new();
+    for issue in issues {
+        if issue["code"] == model::PARTIAL_REJECTION {
+            continue;
+        }
+        let Some(scope) = issue["scope"].as_str() else {
+            continue;
+        };
+        if !scope.starts_with("unit:") && !scope.starts_with("request:") {
+            continue;
+        }
+        let Some(request) = issue["detail"]["request_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if rejected.insert(request, issue).is_some() {
+            return Err(integrity("多个失败事项引用同一请求。"));
+        }
+    }
+    Ok(rejected)
+}
+
 fn validate_dispositions(
     run_id: &str,
     decisions: &[Value],
@@ -2300,19 +2325,31 @@ fn validate_dispositions(
         .enumerate()
         .map(|(position, atom)| (atom["atom_id"].as_str(), (position, atom)))
         .collect();
+    let mut failures = rejected_issues(issues)?;
     let mut partial = BTreeMap::new();
     for rows in decisions.chunk_by(|left, right| left["request_id"] == right["request_id"]) {
         let first = &rows[0];
         let request = field_nonempty_str(first, "request_id")?;
+        let unit_id = field_nonempty_str(first, "unit_id")?;
         let unit = units
-            .get(&Some(field_nonempty_str(first, "unit_id")?))
+            .get(&Some(unit_id))
             .ok_or_else(|| integrity("候选处置引用的单元不存在。"))?;
+        let failure = if rows.iter().all(|row| row["disposition"] == "rejected") {
+            let code = failures
+                .remove(request)
+                .and_then(|issue| model::rejected_issue_code(issue, request, unit_id))
+                .filter(|code| rows.iter().any(|row| row["rejection"]["code"] == *code))
+                .ok_or_else(|| integrity("全部拒绝的处置与本次请求的失败记录不一致。"))?;
+            Some(code)
+        } else {
+            None
+        };
         let mut accepted = 0;
         let mut previous_atom = None;
         let mut rejected = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             if !canonical_uuid(request)
-                || !model::disposition_evidence_matches(row)
+                || !model::disposition_evidence_matches(row, failure)
                 || row["run_id"] != run_id
                 || row["original_count"] != rows.len()
                 || row["original_ordinal"] != index + 1

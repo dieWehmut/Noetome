@@ -13,9 +13,25 @@ pub(super) const INDEXED_REQUEST_STRATEGY: u32 = 6;
 pub(super) const FRAGMENT_BOUNDARY_CODE: &str = "COMPILE_FRAGMENT_BOUNDARY";
 pub(super) const PARTIAL_REJECTION: &str = "COMPILE_PARTIAL_REJECTION";
 
-/// A location finding is independent of a claim's semantic review. A batch
-/// failure may share a code with an anchor error, but has no offending span.
-pub(super) fn disposition_evidence_matches(row: &Value) -> bool {
+/// A whole-batch failure is justified by the issue for this exact attempt.
+pub(super) fn rejected_issue_code<'a>(
+    issue: &'a Value,
+    request: &str,
+    unit: &str,
+) -> Option<&'a str> {
+    let scope = issue["scope"].as_str()?;
+    let code = issue["code"].as_str()?;
+    (!code.trim().is_empty()
+        && code != PARTIAL_REJECTION
+        && (scope.strip_prefix("unit:") == Some(unit)
+            || scope.strip_prefix("request:") == Some(request))
+        && issue["detail"]["request_id"] == request
+        && issue["detail"]["unit_id"] == unit)
+        .then_some(code)
+}
+
+/// A batch failure may share a code with an anchor error without an offending span.
+pub(super) fn disposition_evidence_matches(row: &Value, batch_failure: Option<&str>) -> bool {
     if row["schema_version"] != 1 || row["semantic_status"] != "unverified" {
         return false;
     }
@@ -36,9 +52,21 @@ pub(super) fn disposition_evidence_matches(row: &Value) -> bool {
                 Some("invalid") => {
                     reason["code"] == "COMPILE_EVIDENCE"
                         && fields.iter().all(|key| reason[*key].is_u64())
-                        && reason["evidence_ordinal"].as_u64().is_some_and(|n| n > 0)
+                        && ["first", "last"].iter().all(|key| {
+                            reason[*key]
+                                .as_u64()
+                                .is_some_and(|n| n <= u64::from(u32::MAX))
+                        })
+                        && reason["anchor_count"].as_u64().is_some_and(|n| n > 0)
+                        && reason["evidence_ordinal"]
+                            .as_u64()
+                            .is_some_and(|n| (1..=1024).contains(&n))
                 }
-                Some("not_confirmed") => fields.iter().all(|key| reason.get(*key).is_none()),
+                Some("not_confirmed") => {
+                    fields.iter().all(|key| reason.get(*key).is_none())
+                        && (reason["code"] == "EXTRACT_SUPPORT"
+                            || batch_failure.is_some_and(|code| reason["code"] == code))
+                }
                 _ => false,
             }
         }

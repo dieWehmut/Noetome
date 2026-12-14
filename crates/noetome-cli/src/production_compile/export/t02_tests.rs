@@ -125,3 +125,73 @@ fn precise_rejects_duplicate_and_unknown_concept_ids() {
         assert!(result.is_err());
     }
 }
+
+#[test]
+fn whole_rejection_requires_its_own_unique_issue_in_standalone_exports() {
+    let request = "123e4567-e89b-42d3-a456-426614174007";
+    let unit = json!({
+        "unit_id":"unit","source_id":"source","source_sha256":"1".repeat(64),
+        "page_number":1,"page_sha256":"2".repeat(64),"status":"confirmed"
+    });
+    let row = json!({
+        "schema_version":1,"semantic_status":"unverified","run_id":"run",
+        "request_id":request,"unit_id":"unit","source_id":"source","source_sha256":"1".repeat(64),
+        "page_number":1,"page_sha256":"2".repeat(64),
+        "request_sha256":"3".repeat(64),"response_sha256":"4".repeat(64),
+        "disposition":"rejected","evidence_location":"not_confirmed","atom_id":null,"local_id":null,
+        "original_count":2,"original_ordinal":1,
+        "rejection":{"code":"EXTRACT_SUPPORT","reason":"Missing support"}
+    });
+    let mut batch = row.clone();
+    batch["original_ordinal"] = json!(2);
+    batch["rejection"]["code"] = json!("EXTRACT_MEASUREMENT");
+    let rows = vec![row, batch];
+    let issue = json!({
+        "scope":"unit:unit","code":"EXTRACT_MEASUREMENT",
+        "detail":{"unit_id":"unit","request_id":request}
+    });
+    let check = |rows: &[Value], issues: &[Value]| {
+        validate_dispositions(
+            "run",
+            rows,
+            std::slice::from_ref(&unit),
+            &[],
+            &BTreeMap::new(),
+            issues,
+        )
+    };
+    for scope in ["unit:unit".to_string(), format!("request:{request}")] {
+        let mut valid = issue.clone();
+        valid["scope"] = json!(scope);
+        check(&rows, std::slice::from_ref(&valid)).unwrap();
+        for key in [
+            "request",
+            "unit",
+            "scope",
+            "code",
+            "none",
+            "duplicate",
+            "unrepresented",
+        ] {
+            let mut bad = valid.clone();
+            let mut altered = rows.clone();
+            match key {
+                "request" => bad["detail"]["request_id"] = json!("foreign"),
+                "unit" => bad["detail"]["unit_id"] = json!("foreign"),
+                "scope" => bad["scope"] = json!("unit:foreign"),
+                "code" => bad["code"] = json!("COMPILE_EVIDENCE"),
+                "unrepresented" => altered[1]["rejection"]["code"] = json!("EXTRACT_SUPPORT"),
+                _ => (),
+            }
+            let issues = match key {
+                "none" => vec![],
+                "duplicate" => vec![valid.clone(), bad],
+                _ => vec![bad],
+            };
+            assert!(
+                check(&altered, &issues).is_err(),
+                "accepted {key} for {scope}"
+            );
+        }
+    }
+}
