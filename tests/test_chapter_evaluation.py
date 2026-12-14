@@ -562,6 +562,34 @@ class ChapterEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(evaluation.EvaluationError, "regular input file"):
             self.score()
 
+    def test_native_index_row_limit_is_checked_before_splitlines(self):
+        class ForbiddenSplitlines(bytes):
+            def splitlines(self, *args, **kwargs):
+                raise AssertionError("splitlines called before native row limit check")
+
+        root = self.root / "native-rows"
+        (root / ".noetome-index").mkdir(parents=True)
+        (root / ".noetome-index/units.ndjson").write_bytes(b"")
+        payloads = iter((
+            b"",
+            b"{}\r\n{}\n{}",
+            b"{}\r\n{}\r\n{}\r\n",
+            b"{}\r{}\r{}\r",
+            ForbiddenSplitlines(b"{}\r\n{}\r{}\n{}\r"),
+        ))
+
+        def export_bytes(_root, name):
+            return next(payloads) if name == ".noetome-index/atoms.ndjson" else b"{}"
+
+        with mock.patch.object(evaluation, "MAX_ITEMS", 3), \
+                mock.patch.object(evaluation, "_export_bytes", side_effect=export_bytes):
+            for expected in (0, 3, 3, 3):
+                records, _, _ = evaluation._read_native_export(root)
+                self.assertEqual(len(records["atoms"]), expected)
+            with self.assertRaisesRegex(evaluation.EvaluationError,
+                                        "native index has too many rows: atoms"):
+                evaluation._read_native_export(root)
+
     def test_manifest_pins_are_verified_against_actual_bytes(self):
         path = self.notes_root / ".noetome-index/atoms.ndjson"
         path.write_bytes(path.read_bytes().replace(b'{', b'{ ', 1))

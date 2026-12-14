@@ -372,8 +372,11 @@ def _read_native_export(notes_root):
     for kind in kinds:
         name = ".noetome-index/" + kind + ".ndjson"
         data = _export_bytes(root, name)
+        row_count = data.count(b"\n") + data.count(b"\r") - data.count(b"\r\n")
+        if data and not data.endswith((b"\n", b"\r")):
+            row_count += 1
+        require(row_count <= MAX_ITEMS, "native index has too many rows: " + kind)
         lines = data.splitlines()
-        require(len(lines) <= MAX_ITEMS, "native index has too many rows: " + kind)
         records[kind] = [_decode_json(line, name + ":" + str(number))
                          for number, line in enumerate(lines, 1)]
         fingerprints[name] = {"bytes": len(data), "sha256": sha256(data)}
