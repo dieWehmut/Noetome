@@ -2,8 +2,8 @@
   "schema_version": 1,
   "source_commit": "28ab2f964356969264f97ae1303523e5b0c2971e",
   "files_manifest_sha256": "3dd11e13c7837b9b2eb3b98c76eea4f0c7bdd248ea3c0a2951e56292e6e9b878",
-  "status": "needs_review",
-  "final_patch_review_passed": false,
+  "status": "reviewed",
+  "final_patch_review_passed": true,
   "prior_reviewed_commit": "fc30dd89dba621873a3847706b951648cc3f1a25",
   "final_patch_attempts": [
     {
@@ -85,9 +85,41 @@
       "exit_code": 1,
       "verdict": null,
       "reason": "token_limit"
+    },
+    {
+      "id": "single-high",
+      "session_id": "01a2758a-0fc1-7713-8b86-718fc68f3e32",
+      "effort": "high",
+      "exit_code": 1,
+      "verdict": null,
+      "reason": "token_limit"
+    },
+    {
+      "id": "single-default",
+      "session_id": "01a2758e-e9f8-7df0-a3a1-d815d8e4dfc0",
+      "effort": "max",
+      "exit_code": 0,
+      "verdict": "GO",
+      "reason": null
     }
   ],
-  "final_patch_reviews": [],
+  "final_patch_reviews": [
+    {
+      "id": "single-default",
+      "session_id": "01a2758e-e9f8-7df0-a3a1-d815d8e4dfc0",
+      "date": "2026-12-15",
+      "model": "gpt-6.3-astra",
+      "effort": "max",
+      "sandbox": "read-only",
+      "verdict": "GO",
+      "base_commit": "fc30dd89dba621873a3847706b951648cc3f1a25",
+      "source_commit": "28ab2f964356969264f97ae1303523e5b0c2971e",
+      "file_count": 6,
+      "manifest_verified_before_and_after": true,
+      "report_sha256": "5a0831d1ccf16d2825d973df510b0519d2d877a632f8de29d814e72793851cb5",
+      "report": "GO：模型校验与契约一致；`rejected_issue_code` 校验 scope、request/unit 绑定，store 与 export 均要求唯一失败事项且至少一条处置保留诊断；编号限定 first/last≤u32::MAX、evidence_ordinal 1–1024、anchor_count>0；t02 测试覆盖唯一绑定、重试重钉与边界。\n未核：未运行测试，未审上游实现及其他文件。"
+    }
+  ],
   "validation": {
     "windows_rust": {
       "passed": 1821,
@@ -115,9 +147,21 @@
       "skipped": 11
     },
     "frozen_replay_units": 48,
-    "legacy_projects": 6
+    "legacy_projects": 6,
+    "wsl_python_full": {
+      "first_attempt": "presentation_setup_exceeded_256_mib",
+      "debug_bytes": 296642184,
+      "strip_debug_copy_bytes": 92715128,
+      "strip_debug_copy_sha256": "326788a521356efb5c0110266f4e16a1024d0f8faa12aaf70dc7da66814c6b48",
+      "equal_allocated_elf_sections": 31,
+      "passed": 1632,
+      "skipped": 56,
+      "errors": 0,
+      "failed": 0
+    }
   },
   "new_run": "not_run",
   "human_signatures": 0,
-  "scientific_pass_claim": false
+  "scientific_pass_claim": false,
+  "required_independent_reviewers": 1
 }
