@@ -13,6 +13,39 @@ pub(super) const INDEXED_REQUEST_STRATEGY: u32 = 6;
 pub(super) const FRAGMENT_BOUNDARY_CODE: &str = "COMPILE_FRAGMENT_BOUNDARY";
 pub(super) const PARTIAL_REJECTION: &str = "COMPILE_PARTIAL_REJECTION";
 
+/// A location finding is independent of a claim's semantic review. A batch
+/// failure may share a code with an anchor error, but has no offending span.
+pub(super) fn disposition_evidence_matches(row: &Value) -> bool {
+    if row["schema_version"] != 1 || row["semantic_status"] != "unverified" {
+        return false;
+    }
+    let Some(reason) = row.get("rejection") else {
+        return false;
+    };
+    match row["disposition"].as_str() {
+        Some("accepted") => reason.is_null() && row["evidence_location"] == "located",
+        Some("rejected") => {
+            if !["code", "reason"]
+                .iter()
+                .all(|key| reason[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
+            {
+                return false;
+            }
+            let fields = ["evidence_ordinal", "first", "last", "anchor_count"];
+            match row["evidence_location"].as_str() {
+                Some("invalid") => {
+                    reason["code"] == "COMPILE_EVIDENCE"
+                        && fields.iter().all(|key| reason[*key].is_u64())
+                        && reason["evidence_ordinal"].as_u64().is_some_and(|n| n > 0)
+                }
+                Some("not_confirmed") => fields.iter().all(|key| reason.get(*key).is_none()),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn partial_rejection_matches(issue: &Value, first: &Value, rejected: &[u32]) -> bool {
     let detail = &issue["detail"];
     issue["code"] == PARTIAL_REJECTION

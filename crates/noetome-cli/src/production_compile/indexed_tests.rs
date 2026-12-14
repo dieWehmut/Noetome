@@ -1304,3 +1304,290 @@ fn indexed_v6_overlong_atom_is_dropped_without_discarding_pinned_atoms() {
         "COMPILE_EVIDENCE",
     );
 }
+
+fn t02_decode_with_decisions(
+    prepared: &provider::Prepared,
+    value: Value,
+) -> (Result<ApiCandidates, ProjectError>, Vec<Option<Value>>) {
+    let mut decisions = Vec::new();
+    let decoded = provider::decode_with_decisions(
+        &serde_json::to_vec(&envelope(&value.to_string())).unwrap(),
+        prepared,
+        REQUEST,
+        &mut decisions,
+    );
+    (decoded, decisions)
+}
+
+fn t02_atom_with(name: &str, evidence: Value) -> Value {
+    let mut value = atom(1, 1);
+    value["concept"] = json!(name);
+    value["evidence"] = evidence;
+    value
+}
+
+fn t02_supports(name: &str, first: usize, last: usize) -> Value {
+    let mut value = atom(first, last);
+    value["concept"] = json!(name);
+    value
+}
+
+#[test]
+fn t02_indexed_unsupported_atoms_are_rejected_individually_without_discarding_supported_claims() {
+    let prepared = prepare_text("主张甲。\n主张乙。\n限定丙。\n反证丁。\n主张戊。\n");
+    assert_eq!(lines(&prepared).len(), 5);
+    let atoms = json!([
+        t02_supports("甲", 1, 1),
+        t02_atom_with(
+            "乙",
+            json!([{"relation":"qualifies","first":3,"last":3},{"relation":"refutes","first":4,"last":4}])
+        ),
+        t02_atom_with("丙", json!([])),
+        t02_supports("丁", 5, 5),
+        t02_supports("戊", 2, 2),
+    ]);
+    let (decoded, decisions) =
+        t02_decode_with_decisions(&prepared, json!({"request_id":REQUEST,"atoms":atoms}));
+    let decoded = decoded.unwrap();
+    assert_eq!(decisions.len(), 5);
+    assert_eq!(decisions[0], None);
+    assert_eq!(decisions[3], None);
+    assert_eq!(decisions[4], None);
+    for index in [1, 2] {
+        let rejection = decisions[index].as_ref().expect("独立原子应被同步拒绝");
+        let object = rejection.as_object().expect("拒绝处置必须是JSON对象");
+        assert_eq!(object.len(), 2);
+        assert_eq!(rejection["code"], "EXTRACT_SUPPORT");
+        assert!(!rejection["reason"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(
+        decoded
+            .atoms
+            .iter()
+            .map(|candidate| candidate.atom.atom_id.as_str())
+            .collect::<Vec<_>>(),
+        ["compact-atom-1", "compact-atom-2", "compact-atom-3"]
+    );
+    assert_eq!(
+        decoded
+            .concepts
+            .iter()
+            .map(|concept| concept.canonical_name.as_str())
+            .collect::<Vec<_>>(),
+        ["甲", "丁", "戊"]
+    );
+    assert_eq!(
+        decoded
+            .atoms
+            .iter()
+            .map(|candidate| candidate.atom.concept_ids[0].as_str())
+            .collect::<Vec<_>>(),
+        [
+            "compact-concept-1",
+            "compact-concept-2",
+            "compact-concept-3"
+        ]
+    );
+    assert_eq!(
+        decoded
+            .evidence
+            .iter()
+            .map(|evidence| evidence.evidence_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "compact-evidence-1",
+            "compact-evidence-2",
+            "compact-evidence-3"
+        ]
+    );
+    assert_eq!(
+        decoded
+            .evidence
+            .iter()
+            .map(|evidence| evidence.quote.as_str())
+            .collect::<Vec<_>>(),
+        ["主张甲。\n", "主张戊。\n", "主张乙。\n"]
+    );
+    assert!(
+        decoded
+            .atoms
+            .iter()
+            .all(|candidate| candidate.atom.verification == Verification::Unverified)
+    );
+}
+
+#[test]
+fn t02_indexed_anchor_failure_keeps_priority_over_missing_supports() {
+    let prepared = prepare_text("主张甲。\n主张乙。\n主张丙。\n主张丁。\n");
+    let atoms = json!([
+        t02_supports("甲", 1, 1),
+        t02_atom_with("乙", json!([{"relation":"supports","first":2,"last":9}])),
+        t02_atom_with(
+            "丙",
+            json!([{"relation":"qualifies","first":0,"last":1},{"relation":"refutes","first":3,"last":9}])
+        ),
+        t02_atom_with("戊", json!([{"relation":"refutes","first":2,"last":2}])),
+        t02_supports("丁", 4, 4),
+    ]);
+    let (decoded, decisions) =
+        t02_decode_with_decisions(&prepared, json!({"request_id":REQUEST,"atoms":atoms}));
+    let decoded = decoded.unwrap();
+    assert_eq!(decisions.len(), 5);
+    assert_eq!(decisions[0], None);
+    assert_eq!(decisions[4], None);
+    let located = decisions[1].as_ref().expect("锚点错误应被拒绝");
+    assert_eq!(located["code"], "COMPILE_EVIDENCE");
+    assert_eq!(located["evidence_ordinal"], 1);
+    assert_eq!(located["first"], 2);
+    assert_eq!(located["last"], 9);
+    assert_eq!(located["anchor_count"], 4);
+    let first_illegal = decisions[2].as_ref().expect("锚点错误应先于缺支持");
+    assert_eq!(first_illegal["code"], "COMPILE_EVIDENCE");
+    assert_eq!(first_illegal["evidence_ordinal"], 1);
+    assert_eq!(first_illegal["first"], 0);
+    assert_eq!(first_illegal["last"], 1);
+    assert_eq!(first_illegal["anchor_count"], 4);
+    let unsupported = decisions[3].as_ref().expect("缺支持应被拒绝");
+    let object = unsupported.as_object().unwrap();
+    assert_eq!(object.len(), 2);
+    assert_eq!(unsupported["code"], "EXTRACT_SUPPORT");
+    assert!(!unsupported["reason"].as_str().unwrap().is_empty());
+    assert_eq!(
+        decoded
+            .concepts
+            .iter()
+            .map(|concept| concept.canonical_name.as_str())
+            .collect::<Vec<_>>(),
+        ["甲", "丁"]
+    );
+    assert_eq!(
+        decoded
+            .atoms
+            .iter()
+            .map(|candidate| candidate.atom.atom_id.as_str())
+            .collect::<Vec<_>>(),
+        ["compact-atom-1", "compact-atom-2"]
+    );
+}
+
+#[test]
+fn t02_indexed_all_rejected_keeps_original_codes_and_empty_atoms_stay_empty() {
+    let prepared = prepare_text("主张甲。\n主张乙。\n主张丙。\n");
+    let unsupported_only = json!({"request_id":REQUEST,"atoms":[
+        t02_atom_with("甲", json!([])),
+        t02_atom_with("乙", json!([{"relation":"refutes","first":2,"last":2}])),
+        t02_atom_with("丙", json!([{"relation":"qualifies","first":3,"last":3},{"relation":"refutes","first":1,"last":1}])),
+    ]});
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, unsupported_only.clone());
+    assert_eq!(decoded.unwrap_err().code(), "EXTRACT_SUPPORT");
+    assert_eq!(decisions.len(), 3);
+    for decision in &decisions {
+        let rejection = decision.as_ref().unwrap();
+        assert_eq!(rejection.as_object().unwrap().len(), 2);
+        assert_eq!(rejection["code"], "EXTRACT_SUPPORT");
+        assert!(!rejection["reason"].as_str().unwrap().is_empty());
+    }
+    reject(&prepared, unsupported_only, "EXTRACT_SUPPORT");
+
+    let located_only =
+        json!({"request_id":REQUEST,"atoms":[t02_supports("甲", 1, 7), t02_supports("乙", 0, 1)]});
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, located_only.clone());
+    let failure = decoded.unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EVIDENCE");
+    assert_eq!(decisions.len(), 2);
+    assert!(
+        decisions
+            .iter()
+            .all(|decision| decision.as_ref().unwrap()["code"] == "COMPILE_EVIDENCE")
+    );
+    reject(&prepared, located_only, "COMPILE_EVIDENCE");
+
+    let located_and_unsupported = json!({"request_id":REQUEST,"atoms":[t02_atom_with("甲", json!([{"relation":"qualifies","first":1,"last":9}]))]});
+    let (decoded, decisions) =
+        t02_decode_with_decisions(&prepared, located_and_unsupported.clone());
+    assert_eq!(decoded.unwrap_err().code(), "COMPILE_EVIDENCE");
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].as_ref().unwrap()["code"], "COMPILE_EVIDENCE");
+    reject(&prepared, located_and_unsupported, "COMPILE_EVIDENCE");
+
+    let mixed = json!({"request_id":REQUEST,"atoms":[t02_supports("甲", 1, 7), t02_atom_with("乙", json!([]))]});
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, mixed.clone());
+    assert_eq!(decoded.unwrap_err().code(), "EXTRACT_SUPPORT");
+    assert_eq!(decisions.len(), 2);
+    assert_eq!(decisions[0].as_ref().unwrap()["code"], "COMPILE_EVIDENCE");
+    assert_eq!(decisions[1].as_ref().unwrap()["code"], "EXTRACT_SUPPORT");
+    reject(&prepared, mixed, "EXTRACT_SUPPORT");
+
+    let (decoded, decisions) =
+        t02_decode_with_decisions(&prepared, json!({"request_id":REQUEST,"atoms":[]}));
+    assert!(decoded.unwrap().atoms.is_empty());
+    assert!(decisions.is_empty());
+}
+
+#[test]
+fn t02_indexed_other_batch_failures_still_reject_the_whole_batch() {
+    let prepared = prepare_text("主张甲。\n主张乙。\n主张丙。\n");
+    let mut comparison = t02_supports("乙", 2, 2);
+    comparison["kind"] = json!("comparison_value");
+    let atoms = json!([
+        t02_atom_with("甲", json!([])),
+        comparison,
+        t02_supports("丙", 3, 3),
+    ]);
+    let (decoded, decisions) = t02_decode_with_decisions(
+        &prepared,
+        json!({"request_id":REQUEST,"atoms":atoms.clone()}),
+    );
+    assert_eq!(decoded.unwrap_err().code(), "EXTRACT_MEASUREMENT");
+    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions[0].as_ref().unwrap()["code"], "EXTRACT_SUPPORT");
+    assert_eq!(decisions[1], None);
+    assert_eq!(decisions[2], None);
+    reject(
+        &prepared,
+        json!({"request_id":REQUEST,"atoms":atoms}),
+        "EXTRACT_MEASUREMENT",
+    );
+}
+
+#[test]
+fn t02_indexed_identity_shape_and_limit_failures_still_precede_per_atom_rejections() {
+    let prepared = prepare_text("主张甲。\n主张乙。\n");
+    let batch = |request_id: &str| {
+        json!({"request_id":request_id,"atoms":[
+            t02_atom_with("甲", json!([])),
+            t02_atom_with("乙", json!([{"relation":"refutes","first":2,"last":2}])),
+        ]})
+    };
+    let misbound = batch("authored-other-request");
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, misbound.clone());
+    assert_eq!(decoded.unwrap_err().code(), "COMPILE_BINDING");
+    assert!(decisions.is_empty());
+    reject(&prepared, misbound, "COMPILE_BINDING");
+
+    let mut unknown_field = batch(REQUEST);
+    unknown_field["atoms"][0]["hidden"] = json!(true);
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, unknown_field.clone());
+    assert_eq!(decoded.unwrap_err().code(), "COMPILE_COMPACT");
+    assert!(decisions.is_empty());
+    reject(&prepared, unknown_field, "COMPILE_COMPACT");
+
+    let unsupported = (0..1025)
+        .map(|_| t02_atom_with("甲", json!([])))
+        .collect::<Vec<_>>();
+    let over_limit = json!({"request_id":REQUEST,"atoms":unsupported});
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, over_limit.clone());
+    assert_eq!(decoded.unwrap_err().code(), "EXTRACT_CANDIDATE_LIMIT");
+    assert!(decisions.is_empty());
+    reject(&prepared, over_limit, "EXTRACT_CANDIDATE_LIMIT");
+
+    let qualifies = (0..1025)
+        .map(|_| json!({"relation":"qualifies","first":1,"last":1}))
+        .collect::<Vec<_>>();
+    let evidence_over_limit =
+        json!({"request_id":REQUEST,"atoms":[t02_atom_with("甲", Value::Array(qualifies))]});
+    let (decoded, decisions) = t02_decode_with_decisions(&prepared, evidence_over_limit.clone());
+    assert_eq!(decoded.unwrap_err().code(), "EXTRACT_CANDIDATE_LIMIT");
+    assert!(decisions.is_empty());
+    reject(&prepared, evidence_over_limit, "EXTRACT_CANDIDATE_LIMIT");
+}

@@ -452,6 +452,11 @@ impl ReadSnapshot<'_> {
                 .insert(run_id.to_owned());
             return Ok(());
         }
+        let sources = self.store.sources_in(connection, run_id)?;
+        let by_source: BTreeMap<_, _> = sources
+            .iter()
+            .map(|source| (source.source_id.as_str(), source))
+            .collect();
         let mut groups = connection
             .prepare(
                 "SELECT a.request_id,a.unit_id,a.attempt_no,a.request_sha256,a.response_sha256,a.state,
@@ -480,6 +485,12 @@ impl ReadSnapshot<'_> {
             let request: String = group.get(0).map_err(db)?;
             let count: u32 = group.get(6).map_err(db)?;
             let rejected: u32 = group.get(7).map_err(db)?;
+            let source_id: String = group.get(9).map_err(db)?;
+            let page_number: u32 = group.get(10).map_err(db)?;
+            let source = by_source
+                .get(source_id.as_str())
+                .filter(|source| source.contains_page(page_number))
+                .ok_or_else(|| invalid("候选处置不在固定来源页范围内。"))?;
             if rejected < count && !group.get::<_, bool>(15).map_err(db)? {
                 return Err(invalid("接受处置未绑定本次请求和已确认单元的批次。"));
             }
@@ -503,9 +514,11 @@ impl ReadSnapshot<'_> {
                     || item["attempt_no"] != group.get::<_, u32>(2).map_err(db)?
                     || item["request_sha256"] != group.get::<_, String>(3).map_err(db)?
                     || item["response_sha256"] != group.get::<_, String>(4).map_err(db)?
-                    || item["source_id"] != group.get::<_, String>(9).map_err(db)?
-                    || item["page_number"] != group.get::<_, u32>(10).map_err(db)?
+                    || item["source_id"] != source_id
+                    || item["source_sha256"] != source.source_sha256
+                    || item["page_number"] != page_number
                     || item["page_sha256"] != group.get::<_, String>(11).map_err(db)?
+                    || !disposition_evidence_matches(&item)
                     || item["disposition"]
                         != if atom.is_some() {
                             "accepted"
@@ -2897,13 +2910,24 @@ fn save_dispositions(
                 .map_err(db)?;
             (Some(local_id), Some(atom_id))
         };
+        // A missing support link makes no assertion about an anchor's location.
+        let evidence_location = if decision
+            .as_ref()
+            .is_some_and(|item| item["code"] == "COMPILE_EVIDENCE")
+        {
+            "invalid"
+        } else if rejection.is_some() {
+            "not_confirmed"
+        } else {
+            "located"
+        };
         let raw = encoded(&json!({
             "schema_version":1,"run_id":run_id,"unit_id":unit.unit_id,"source_id":unit.source_id,
             "source_sha256":unit.source_sha256,"page_number":unit.page_number,"page_sha256":unit.page_sha256,
             "request_id":attempt.request_id,"request_sha256":attempt.request_sha256,"response_sha256":attempt.response_sha256,
             "attempt_no":attempt.attempt_no,"original_ordinal":ordinal,"original_count":decisions.len(),
             "disposition":if rejection.is_some() {"rejected"} else {"accepted"},"rejection":rejection,
-            "local_id":local_id,"atom_id":atom_id,"evidence_location":if decision.is_some() {"invalid"} else if batch_failure.is_some() {"not_confirmed"} else {"located"},
+            "local_id":local_id,"atom_id":atom_id,"evidence_location":evidence_location,
             "semantic_status":"unverified"
         }))?;
         let digest = sha256(raw.as_bytes());

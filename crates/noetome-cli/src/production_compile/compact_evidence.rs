@@ -185,22 +185,34 @@ pub(super) fn expand_indexed(
     {
         return Err(error("EXTRACT_CANDIDATE_LIMIT", "每类候选实体最多1024项。"));
     }
+    let mut unsupported = false;
     compact.atoms.retain(|atom| {
-        let rejection = atom.evidence.iter().enumerate().find_map(|(index, evidence)| {
+        let mut rejection = atom.evidence.iter().enumerate().find_map(|(index, evidence)| {
             indexed_anchors::span(anchors, evidence.first, evidence.last).err().map(|failure| json!({
                 "code":failure.code(),"reason":failure.to_string(),"evidence_ordinal":index+1,
                 "first":evidence.first,"last":evidence.last,"anchor_count":anchors.len()
             }))
         });
-        let located = rejection.is_none();
+        if rejection.is_none() && !atom.evidence.iter().any(|item| item.relation == EvidenceRelation::Supports) {
+            unsupported = true;
+            rejection = Some(json!({
+                "code":"EXTRACT_SUPPORT",
+                "reason":"这条主张缺少 supports 证据。仅有限定或反证无法支持主张。"
+            }));
+        }
+        let retain = rejection.is_none();
         decisions.push(rejection);
-        located
+        retain
     });
     if !decisions.is_empty() && compact.atoms.is_empty() {
-        return Err(error(
-            "COMPILE_EVIDENCE",
-            "索引证据编号或连续原文跨度无效。",
-        ));
+        return Err(if unsupported {
+            error(
+                "EXTRACT_SUPPORT",
+                "每个候选原子至少需要一条有效supports证据。",
+            )
+        } else {
+            error("COMPILE_EVIDENCE", "索引证据编号或连续原文跨度无效。")
+        });
     }
     expand_with(
         compact,
