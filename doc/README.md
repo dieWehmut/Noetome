@@ -4,7 +4,7 @@
 
 B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R02.md)查看覆盖范围和缺页。恢复、停机和隔离导出按[学习草稿契约](technical/STUDY_DRAFT.md)操作。前序记录见 [T01 冻结样本](validation/assets/B20-T01/closure.md)和 [R01 生产链路](validation/B20-R01.md)。
 
-[T02 文本审查](validation/B20-T02.md)列出历史缺陷、14 条必要缺口、离线修复及[具名复核与盲审的分开交接方法](validation/B20-T02.md#具名文本复核)。[无正文追踪表](validation/assets/B20-T02/text-trace.json)可按 ID 查到请求、单元、证据及实际笔记。人工签署和新运行仍待完成，继续执行第 127 次请求后的停机决定。
+[离线章节回读](validation/B20-T02.md#离线章节回读)按物理页或 14 条必要缺口查看连续原文、样本和关联证据。正文仅在本机的私有目录中。[无正文追踪表](validation/assets/B20-T02/text-trace.json)可按 ID 查到请求、单元、证据及实际笔记。人工签署和新运行仍待完成，继续执行第 127 次请求后的停机决定。[具名复核材料](validation/B20-T02.md#具名文本复核)和回读页均须与盲审者隔离。
 
 近期开发、最初 PRD 核验与发布安排见以下入口。[近期步骤](execution/NEXT_STEPS.md) · [B19 章节质量计划](execution/B19_CHAPTER_QUALITY_PLAN.md) · [B19 范围验证](validation/B19-T01.md) · [B19 精确证据与章节评测](validation/B19-T02.md) · [B18 核验](validation/B18-T02.md) · [Release 路线](execution/RELEASE_ROADMAP.md) · [真实缺口](execution/KNOWN_GAPS.md)
 
