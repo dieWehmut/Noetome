@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "source_commit": "28ab2f964356969264f97ae1303523e5b0c2971e",
+  "files_manifest_sha256": "3dd11e13c7837b9b2eb3b98c76eea4f0c7bdd248ea3c0a2951e56292e6e9b878",
+  "status": "needs_review",
+  "final_patch_review_passed": false,
+  "prior_reviewed_commit": "fc30dd89dba621873a3847706b951648cc3f1a25",
+  "final_patch_attempts": [
+    {
+      "id": "solauditA",
+      "session_id": "01a27553-49e1-75a2-8674-59e3592fa48a",
+      "effort": "max",
+      "exit_code": 124,
+      "verdict": null,
+      "reason": "timeout"
+    },
+    {
+      "id": "solauditB",
+      "session_id": "01a27553-49e3-72e1-b181-15dfc02a75ea",
+      "effort": "max",
+      "exit_code": 124,
+      "verdict": null,
+      "reason": "timeout"
+    },
+    {
+      "id": "finaldeltaA",
+      "session_id": "01a27562-8bbd-7a82-8b97-cde79a86f076",
+      "effort": "max",
+      "exit_code": 124,
+      "verdict": null,
+      "reason": "timeout"
+    },
+    {
+      "id": "finaldeltaB",
+      "session_id": "01a27562-8bbd-7051-8afa-cf61d274b1f2",
+      "effort": "max",
+      "exit_code": 124,
+      "verdict": null,
+      "reason": "timeout"
+    },
+    {
+      "id": "reviewmodeA",
+      "session_id": "01a2756c-953d-71d3-b1de-7a01ccdcb2db",
+      "effort": "max",
+      "exit_code": 143,
+      "verdict": null,
+      "reason": "interrupted"
+    },
+    {
+      "id": "reviewmodeB",
+      "session_id": "01a2756c-953d-76d3-bf72-1b9da7030425",
+      "effort": "max",
+      "exit_code": 143,
+      "verdict": null,
+      "reason": "interrupted"
+    },
+    {
+      "id": "highreviewA",
+      "session_id": "01a27571-0ddd-7a02-8e69-13dbdc09b570",
+      "effort": "high",
+      "exit_code": 124,
+      "verdict": null,
+      "reason": "timeout"
+    },
+    {
+      "id": "highreviewB",
+      "session_id": "01a27571-0e0a-7e22-ac6e-d2a1b032b833",
+      "effort": "high",
+      "exit_code": 124,
+      "verdict": null,
+      "reason": "timeout"
+    },
+    {
+      "id": "directA",
+      "session_id": "01a27576-53ac-7232-823e-beb21c85a640",
+      "effort": "high",
+      "exit_code": 1,
+      "verdict": null,
+      "reason": "token_limit"
+    },
+    {
+      "id": "directB",
+      "session_id": "01a27576-53ac-7ab2-b0b0-c70fc89c03bd",
+      "effort": "high",
+      "exit_code": 1,
+      "verdict": null,
+      "reason": "token_limit"
+    }
+  ],
+  "final_patch_reviews": [],
+  "validation": {
+    "windows_rust": {
+      "passed": 1821,
+      "failed": 0,
+      "ignored": 4
+    },
+    "wsl_rust": {
+      "passed": 1664,
+      "failed": 118,
+      "ignored": 4,
+      "failures_equal_baseline": true
+    },
+    "production_compile": {
+      "passed": 321,
+      "failed": 0,
+      "ignored": 2
+    },
+    "wsl_python_related": {
+      "passed": 173,
+      "failed": 0
+    },
+    "windows_python_related": {
+      "passed": 162,
+      "failed": 0,
+      "skipped": 11
+    },
+    "frozen_replay_units": 48,
+    "legacy_projects": 6
+  },
+  "new_run": "not_run",
+  "human_signatures": 0,
+  "scientific_pass_claim": false
+}

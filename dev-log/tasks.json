@@ -6018,7 +6018,7 @@
       "id": "B20-T02",
       "title": "当前章文本主张、证据与笔记修复",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B20-T01",
         "B20-R02"
@@ -6038,6 +6038,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "按 T01 冻结口径核对历史缺陷与人工签署分母。离线复现并修复调度、主张及逐字证据、限定和 IR 到笔记的错配，准备可核对的盲审材料。第 127 次请求后保持停机，不追加外发，不写原库或生产 Vault。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-14T16:58:32Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "离线工程与冻结48单元回放、旧6项目兼容、两端Rust及相关Python复验已完成，证据见 doc/validation/B20-T02.md 与 assets/B20-T02/engineering-review.json。最后补丁28ab2f96的双审未完成，gpt-6.3-astra在max/high复审超时或耗尽输出仍无结论，更换模型待授权，不推送或合并未验收补丁。另有文本0/173、全表0/269具名人工待签，14条必要缺口未解除，真实新run未授权，第127次后继续停机，T03不启动。",
           "validation": [],
           "artifacts": []
         }
