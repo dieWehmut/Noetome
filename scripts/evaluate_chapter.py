@@ -439,6 +439,7 @@ def _rendered_claims(notes, paths, concepts, blocks, atoms, evidence, summary):
     # added markers. B20 exports include both and always serialize dispositions.
     current = "dispositions" in summary
     marked = current or any(b"\n<!-- noetome-block " in notes[path] for path in paths.values())
+    positions = {aid: i for i, aid in enumerate(atoms)}
     windows = {}
     for nid, path in paths.items():
         data, offset = notes[path], 0
@@ -458,8 +459,11 @@ def _rendered_claims(notes, paths, concepts, blocks, atoms, evidence, summary):
             consume("相关称谓：" + "、".join(map(_precise_literal, aliases)) + "。\n\n")
         if by_note[nid]:
             consume("## 知识与过程\n\n")
+        previous = -1
         for ordinal in range(len(by_note[nid])):
             aid = by_note[nid][ordinal]
+            require(positions[aid] > previous, "note blocks disagree with native claim order: " + path)
+            previous = positions[aid]
             atom = atoms[aid]
             if marked:
                 require(not re.search(r"[\s<>\x00-\x1f\x7f]", aid), "invalid rendered note marker")
@@ -605,7 +609,7 @@ def _native_export(reference, candidate, bundle, notes, candidates):
         atom_notes[aid].add(paths[nid])
     for nid, row in note_rows.items():
         count = row.get("blocks")
-        require(type(count) is int and count >= 0 and ordinals[nid] == set(range(count)),
+        require(type(count) is int and count == len(ordinals[nid]) and all(i < count for i in ordinals[nid]),
                 "native note block count/ordinal mismatch")
     requests, owners = {}, {}
     for identity, atom in atoms.items():
@@ -731,7 +735,8 @@ def _candidate_data(reference, candidate, notes, units, page_bytes, version):
         atom = _object(payload.get("atom"), "candidate.payload.atom")
         require(atom.get("atom_id") == identity, "candidate/native atom ID mismatch: " + identity)
         _text(atom.get("content"), "native atom content")
-        _array(atom.get("qualifiers"), "native atom qualifiers")
+        for qualifier in _array(atom.get("qualifiers"), "native atom qualifiers"):
+            _text(qualifier, "native atom qualifier")
         require("measurement" in atom, "native atom measurement must be retained (or null)")
         if atom["measurement"] is not None:
             measurement = _object(atom["measurement"], "native atom measurement")

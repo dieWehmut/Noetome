@@ -792,6 +792,49 @@ class ChapterEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(evaluation.EvaluationError, "claim anchor"):
             self.score()
 
+    def test_repinned_note_and_block_index_cannot_reverse_native_claim_order(self):
+        for candidate in self.candidate["atoms"][:2]:
+            candidate["note_paths"].append("知识/Both.md")
+        self.render_notes()
+        directory = self.notes_root / "知识"
+        heading = "## 知识与过程\n\n".encode()
+        pair = [(directory / name).read_bytes().split(heading, 1)[1] for name in ("C1.md", "C2.md")]
+        shared = directory / "Both.md"
+        prefix = shared.read_bytes().split(heading, 1)[0] + heading
+        shared.write_bytes(prefix + b"".join(pair))
+        self.refresh_native_pins()
+        self.pin_review()
+        self.assert_fraction(self.score(), "note_presence", 3, 3)
+
+        path = self.notes_root / ".noetome-index/note-blocks.ndjson"
+        blocks = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for block in blocks:
+            if block["note_id"] == "Both":
+                block["block_ordinal"] = 1 - block["block_ordinal"]
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in blocks))
+        shared.write_bytes(prefix + b"".join(reversed(pair)))
+        self.refresh_native_pins()
+        self.pin_review()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "native claim order"):
+            self.score()
+
+    def test_note_block_count_is_bounded_by_observed_rows(self):
+        path = self.notes_root / ".noetome-index/notes.ndjson"
+        notes = [json.loads(line) for line in path.read_bytes().splitlines()]
+        notes[0]["blocks"] = 2 ** 64
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in notes))
+        self.refresh_native_pins()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "native note block count"):
+            self.score()
+
+    def test_repinning_empty_conditions_cannot_create_valid_native_ir(self):
+        atom = self.candidate["atoms"][0]["payload"]["atom"]
+        atom["qualifiers"].append("   ")
+        self.render_notes()
+        self.pin_review()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "native atom qualifier"):
+            self.score()
+
     def test_modern_marker_and_draft_notice_must_survive_in_every_copy(self):
         self.candidate["atoms"][0]["note_paths"].append("知识/C1-copy.md")
         self.render_notes()
