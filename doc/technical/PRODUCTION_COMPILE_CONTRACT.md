@@ -34,17 +34,31 @@ v2 至 v6 导出 `.noetome-index/source-locations.ndjson`，逐个范围内已�
 
 没有足够语义依据的跨批同名概念保持独立候选，保留待协调问题，不只凭名称自动归并。笔记按设计规范默认使用简体中文解释与概念名称，必要原文术语保留为别名；固定证据引用、条件/公式/单位原文不翻译或规范化。语言要求须在真实英文来源输出中实际检查，prompt本身不作为通过证据。笔记保留概念、事实、完整条件/单位、逻辑顺序和明确未解决范围。正文不加入逐句文献编号；独立索引保存笔记块、原子、证据和页版本映射。生产IR以SQLite分页保存，不能要求整本知识全量载入内存才能查询或恢复。
 
-### B20-R01 逐候选处置
+### 逐候选处置
 
-v6 先验请求身份和原始实体上限，再按原始顺序检查锚点。`compile query <项目> <run-id> dispositions [offset] [limit] [search]` 分页读取本地处置 v1。有记录时导出 `.noetome-index/dispositions.ndjson` 并按同一快照复检。每条绑定运行、请求及响应摘要、单元、来源与固定页，`original_ordinal` 从 1 开始、`original_count` 为本响应分母。`accepted` 使用过滤后的原有 `local_id` 和实际入库 `atom_id`；`rejected` 无接受身份，给出拒绝原因和首处无效锚的证据序号、首末编号。若后续批次校验失败，其余项也不能标为已录入。未绑定、不可解析或超限的响应只记单元失败，不把未经校验的列表当分母。旧批次无记录时不反推历史接受或拒绝数。
+v6 先核对请求身份和原始实体上限，再按原始顺序逐条处理主张。`compile query <项目> <run-id> dispositions [offset] [limit] [search]` 分页读取本地处置 v1。有记录时导出 `.noetome-index/dispositions.ndjson` 并按同一快照复检。每条绑定运行、请求及响应摘要、单元、来源与固定页。`original_ordinal` 从 1 开始，`original_count` 是本响应分母。`accepted` 使用过滤后连续的 `local_id` 和实际入库的 `atom_id`。`rejected` 无接受身份。
 
-处置和批次或失败状态同事务保存。部分拒绝保留已录入单元、写 `COMPILE_PARTIAL_REJECTION`，对应物理页未解决，运行 `needs_review`；全拒绝没有批次。`evidence_location=located` 只表示原文可定位；`semantic_status=unverified`，旧式笔记也明确语义未核验。主题和语义裁决留给 R02。`python scripts/b20/replay_r01.py` 仅读固定五页原件，在私有临时项目用真实请求、回执和合成账本走生产重验、提交、查询与导出，核对 46=41+5（36 页 2、38 页 3）；不发送模型请求。
+- 首个无效编号范围产生 `COMPILE_EVIDENCE` 和 `evidence_location=invalid`，保留证据序号和首末编号。
+- 编号均合法但没有 `supports` 时，这一条记为 `EXTRACT_SUPPORT` 和 `not_confirmed`。空证据、只有限定或只有反证都不能支撑主张。保留同批其他合规主张，不伪造定位错误。全拒绝且包含无支持项时单元诊断为 `EXTRACT_SUPPORT`。
+- 过滤后沿用原批次校验。批次失败时其余项仍不能标为已录入。原始空列表沿用 `COMPILE_NO_ATOMS`。未绑定、不可解析或超限的响应只记单元失败。旧批次无处置记录时不反推接受或拒绝数。
+
+处置和批次或失败状态同事务保存。部分拒绝保留已录入单元，写入 `COMPILE_PARTIAL_REJECTION`。页面问题与《处理范围》分列缺少支持证据和无效定位的数量，保留原始拒绝序号。对应物理页仍未解决，运行保持 `needs_review`。全拒绝没有批次。`evidence_location=located` 只说明原文可定位。所有处置均保持 `semantic_status=unverified`。摘要、分页和导出复查处置版本、原 PDF 摘要、拒绝原因和定位状态。重算行及组摘要不能把它提升为已核验。
+
+`python scripts/b20/replay_r01.py` 仅读固定五页原件，在私有临时项目用真实请求、回执和合成账本走生产重验、提交、查询与导出。核对 46 = 41 + 5（36 页 2、38 页 3），不发送模型请求。
 
 即使 `text_ready` 且全部片段已确认，部分拒绝页也必须进入 `处理范围.md` 和 `source-locations.ndjson`。`pages` 分页、页索引和定位索引仅在有部分拒绝时携带 `partial_rejections`，按请求 ID 排列完整请求问题，保留单元、来源、页号、页 SHA 和原始拒绝序号。同页多请求逐条保留，未解决页只计一次。按封存处置组复核问题绑定与拒绝序号，漏项、重复、错页或定位缺失拒绝通过。原页 `source_issues` 和切分 `compile_issues` 保持原义。
 
 每组非空处置同时在 `attempts` 封存 `disposition_count`、`disposition_rejected` 和 `disposition_sha256`，组摘要为按原序拼接各行小写十六进制 SHA256 后再取 SHA256。摘要计数取自请求，不从余下的处置行推算。恢复、分页查询和导出核对请求、响应、原序、接受身份、计数与组摘要，全接受和全拒绝也不能整组消失。查询和导出在各自的同一读快照内先验整组再按搜索和分页取行；页与单元分页沿用汇总的固定页状态校验，包括零单元页。旧库首次写入非空组时才扩列，旧无记录请求保留空值；有行却无封存分母的记录拒绝，不以剩余行补造历史。
 
 恢复调度前、分页和导出按读快照对每个已封存处置组复验一次请求、原响应和回执文件，核对目录身份、文件 SHA、请求编号与成功传输回执。缺失或不一致即停。运行摘要只核对库内处置记录，不逐次重读原件；无处置组的旧请求不补造回执。
+
+### 精确笔记与独立评测
+
+v2 至 v6 按持久的 `(concept_id, atom_id)` 关联输出，每个关联在该概念笔记里恰好一个块。多概念主张保留同一个原子身份、版本和证据链接，分母按原子去重。重复概念、错配、重复块和漏块均不能通过复检。v1 仍按概念顺序在第一篇关联笔记里写入原子，其他概念仍各有笔记。
+
+发布时从同一读快照核对概念、原子、关联表和证据。按原子顺序逐篇渲染和回读，核对标题、别名、块序号与标记、正文、限定条件、测量和证据的完整字节。单篇限 16 MiB，块索引限 64 MiB、每行 8 MiB、最多 1,000,000 行。没有项目的独立文件检查只能核对索引和实际正文的内部一致性。
+
+独立评测按原生索引、实际正文和请求归属核对所有关联。历史无标记、仅有块标记和带候选提示的版本分别按各自格式重建。通过的评审锚必须覆盖实际主张，不能只命中标题或相同引文。v4、v5 仅凭引文重定位时要求单元内逐字唯一，重叠出现也计数。显式切片和 v6 编号继续按原协议定位。T02 历史复核额外要求每条已用证据在所属单元中逐字唯一，报告中的人工或 AI 语义判据仍单独保留。
 
 ## 请求与预算
 
@@ -64,7 +78,11 @@ B19-T01 创建的任务显式固定 `request_strategy_version=1`。B19-T02 最�
 
 导出的 `has_recoverable_attempt` 从计算该版本时已核对的未终结请求推导，与同状态 `status` 共用请求身份和正文摘要判定。回执已封存但尚未结算、或已结算但尚未提交 IR 时均可恢复；余额仍使用该版本的冻结值，不随其他运行漂移。
 
+完整响应中，即使计量缺项、汇总矛盾或字段重复，也检查每个顶层 `usage` 对象直接给出的非负十进制整数 `prompt_tokens`、`completion_tokens`、`total_tokens`。任一明确越界即停机。无完整可信用量时仍按未知保留预留，不拿部分字段结算。成功响应中任一顶层非空 `error` 仍触发服务停机，后出现的同名字段无法抵消。正文、嵌套样例、数字字符串和不完整 JSON 都不能作为这两种信号。
+
 ## 恢复与输出
+
+恢复多个未终结请求时，按串行调度写入的 `attempts.rowid` 升序处理。旧表放宽请求序号时保留原相对顺序。单元 UUID 不表示先后。达到连败或其他停机条件时，后续已存回执留在原状态，重开不能绕过停止理由。
 
 数据库身份守卫与SQLite锁协议共存。Unix对数据库及journal/WAL/SHM只做无打开句柄的路径、类型、硬链接数与dev/ino核对，不额外open/dup/close同一inode；Windows继续持有阻止删除替换的句柄。POSIX关闭同一进程中该inode的任意描述符会释放文件锁，额外的普通文件守卫可能让另一个连接误判最后用户并删除仍使用的WAL/SHM，见[SQLite官方损坏原因说明2.2](https://www.sqlite.org/howtocorrupt.html)。回归以独立进程实际竞争写锁、控制提交关闭后页文件身份保持和第一连接立即读到暂停要求验证，元数据检查本身不替代SQLite事务锁。
 
@@ -88,13 +106,13 @@ B19-T01 创建的任务显式固定 `request_strategy_version=1`。B19-T02 最�
 
 ### B17 本地 OpenAI 可选 provider
 
-云端 `live` 的 deepseek-flash 白名单及 60000ms / 8192 tokens 上限保持。
+云端 `live` 继续使用已授权的精确端点、模型名与凭据引用，输出上限 8,192 Token。仅显式选择 v6、`DeepSeek-Flash` 和 `reasoning_effort=max` 的此通道允许单次等待至 300,000 ms，同时发送 `thinking.type=enabled` 与 `enable_thinking=true`。其余非本地配置仍限 60,000 ms。旧任务保留原配置。允许配置的上限不产生发送许可。[当前章停机边界](STUDY_DRAFT.md)继续有效。
 显式 `transport_mode=local_openai` 接受带端口的 HTTP 127.0.0.1 或 localhost，路径固定 `/v1/chat/completions`，拒绝用户信息、查询及 fragment；模型名非空。
 本地必须 `credential_mode=none`、`credential_env=""`，请求不带 Authorization。旧云端配置省略 credential_mode 仍兼容 env；显式值仅接受 env。
 本地 timeout 为 1..=300000ms，输出为 1..=32768 tokens；建议初测 180000ms、4096 tokens、2048 bytes，属于测量起点而非性能验收。
 本地账本文件名固定 `local-openai.usage.json`，使用独立目录中的已有授权 JSON 基线；派生 `.production.sqlite` 与 authority marker 由现有预算机制创建，绝不创建 JSON 余额。不得把云端历史复制为本地额度。缺失基线报 `LOCAL_PROVIDER_LEDGER_MISSING`，名称不符报 `LOCAL_PROVIDER_LEDGER`，内容损坏仍返回生产预算完整性错误。
 `reasoning_effort` 可选 none/low/medium/high，请求同时保留 thinking disabled。服务是否遵守需实测。标准 completion_tokens 已包含 reasoning_tokens；校验细分不超过 completion 后，按 total_tokens 结算，不重复累加。缺少或不合法 usage 保留未决预留。LM Studio 实测只接受 on/off，其它值回退为开启思考并打 WARN。
-2026-11-18 云端实测：`live` deepseek-flash 对部分页面忽略 `reasoning_effort=none`，把 8192 输出预算全部用于隐藏思考，`finish_reason=length` 后候选 JSON 被截断。故 `live` 请求同时发送 `enable_thinking=false`（历史样本曾约 2k completion tokens；B19 仍观察到忽略这些标志并耗尽输出的响应，不能保证服务关闭思考）；云端仍保持 8192 tokens / 60000ms 上限。
+2026-11-18 的旧云端配置曾在部分页面收到 `finish_reason=length`，8,192 个输出 Token 全部用于隐藏思考，候选 JSON 被截断。服务可能忽略旧配置的 `reasoning_effort=none` 和 `enable_thinking=false`。新请求使用该任务固定的推理配置。
 单个超时、HTTP 408 或 5xx 临时失败、候选解码失败、全拒绝或 `atoms=[]` 标记该单元失败，继续后续单元。连续五个无有效产出单元以 `COMPILE_UNIT_FAILURES` 停止新请求。成功入库清零；暂停、重启不清零，回执恢复与新请求共用计数。凭据回显、原件改变和用量越界仍立即停止。暂停和取消在传输等待中也检查持久控制；无完整用量时保留预留。显式 `retry` 才解除错误并重新排队不足两次模型尝试的失败单元，`retryable_units` 标明此数量；旧占额保留，已确认单元不重发，取消不可恢复。
 
 旧运行首次恢复调度前，按原串行写入顺序（`attempts.rowid` 倒序）核对单元终态，到已入库的成功批次或已重新排队、另建尝试的重试边界为止。未终结尝试交给常规恢复；旧 `failed` 按同一请求身份和正文摘要核对权威发送记录，已发未结算及匹配的一次发送结算计入，已证实 `NotSent` 不计也不清零。无法核实时停止，要求显式重试。最多补足五个失败单元，与已有 `unit_failures` 按运行和单元去重；补计与 `unit_failure_runs` 每运行一次的标记同事务提交。新建运行和显式 `retry` 在各自事务写入标记，后续成功或重试清零后不回填旧失败。衔接不改旧尝试、原件、IR 或预算结算。
