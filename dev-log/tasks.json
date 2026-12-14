@@ -6018,7 +6018,7 @@
       "id": "B20-T02",
       "title": "当前章文本主张、证据与笔记修复",
       "batch": "B20Q",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B20-T01",
         "B20-R02"
@@ -6074,6 +6074,24 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "最后补丁 28ab2f96 通过一份独立 WSL 只读审查，31 项指纹一致。最终 WSL Python 全套 1632 通过、56 跳过，Windows Rust 1821 通过，WSL Rust 118 项失败与基线逐项一致。具名复核页和盲审演练包已分开交付，见 doc/validation/B20-T02.md。仍缺文本 0/173、全表 0/269 的具名签署及必要缺口 14 条的处理结果。第 127 次请求后保持停机，未授权或执行真实新运行，待满足人工前提并明确授权后复测冻结的 48 个单元。T03 仍待开始。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-14T17:31:57Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "所有者委托自主开发。继续本卡可独立完成的离线文本修复，保留具名验收与正式停机状态。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-14T17:31:57Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "实现从冻结原件复验的逐页文本回读和跨单元缺口定位，覆盖 23 页、173 条参考及 14 条必要缺口。区分原页、请求范围和候选证据，禁止将定位结果计为科学通过，不改旧库或盲审材料。",
           "validation": [],
           "artifacts": []
         }
