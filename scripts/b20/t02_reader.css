@@ -1,0 +1,110 @@
+/* The three range markers encode independent facts. Keep them composable. */
+:root {
+  color-scheme: light;
+  --ink: #17313a;
+  --muted: #506568;
+  --teal: #11645f;
+  --line: #cedbd9;
+  --paper: #fffefa;
+  --wash: #edf3f1;
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 1.5rem; }
+body {
+  max-width: 58rem;
+  margin: 0 auto;
+  padding: 2rem 1.3rem 5rem;
+  background: var(--wash);
+  color: var(--ink);
+  font: 1rem/1.75 "Segoe UI", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
+}
+h1, h2, h3, h4 { line-height: 1.45; margin: .4rem 0 .8rem; text-wrap: pretty; }
+h1 { font-size: clamp(1.7rem, 4vw, 2.25rem); letter-spacing: .025em; }
+h2 { font-size: 1.55rem; }
+h3 { font-size: 1.15rem; }
+p { margin: .55rem 0; }
+a { color: var(--teal); text-underline-offset: .22em; }
+a:hover { text-decoration-thickness: 2px; }
+a:focus-visible, summary:focus-visible { outline: 3px solid #216ea7; outline-offset: 3px; }
+:target { outline: 2px solid var(--teal); outline-offset: 4px; }
+.masthead, .page {
+  padding: clamp(1.25rem, 4vw, 2.75rem);
+  margin-bottom: 1.5rem;
+  background: var(--paper);
+  border-top: 4px solid var(--teal);
+  box-shadow: 0 2px 8px #1c51480a;
+}
+.masthead { border-top-width: 7px; }
+.eyebrow { color: var(--teal); font-size: .85rem; font-weight: 650; letter-spacing: .06em; }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; align-items: baseline; }
+.nav h2, .priority h2 { font-size: 1.05rem; margin: 0 0 .3rem; }
+.priority { padding-top: 1rem; border-top: 1px solid var(--line); }
+.legend span { padding: 0 .15em; display: inline-block; line-height: 1.6; }
+.reference h3 { margin-top: .85rem; }
+.meta, .status, .legend, .back, .metrics {
+  font-size: .91rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.metrics { display: flex; flex-wrap: wrap; gap: .2rem 1rem; }
+.metrics span { white-space: nowrap; }
+.nav, .priority, .legend { margin: 1.35rem 0 0; }
+.nav a, .priority a {
+  display: inline-block;
+  min-width: 2.7rem;
+  padding: .25rem .6rem;
+  margin: .18rem .25rem .18rem 0;
+  border-radius: .28rem;
+  border: 1px solid #c2d4d0;
+  background: #f4f9f7;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-decoration: none;
+}
+.priority a { background: #fff7e9; border-color: #dbbd8a; color: #854008; }
+.nav a:hover, .priority a:hover { border-color: currentColor; text-decoration: underline; }
+.legend { line-height: 2.1; }
+.reference { padding: clamp(1.1rem, 4vw, 2.15rem); margin-top: 1rem; background: var(--paper); }
+.page-text, .passage {
+  white-space: pre-wrap;
+  line-height: 1.85;
+  font-family: Georgia, "Noto Serif CJK SC", SimSun, serif;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.page-text { font-size: 1.13rem; margin: 1.25rem 0 2rem; }
+.passage {
+  margin: .8rem 0;
+  padding: .85rem 1rem;
+  background: #f5f7f5;
+  border-left: 3px solid #6e9791;
+  font-size: 1.03rem;
+}
+mark { color: inherit; background: transparent; }
+.supported { background-color: #b6e5dc; color: #0f3939; }
+.failed { text-decoration: underline solid #bf5c0f 2px; text-underline-offset: .2em; }
+.sampled { border-top: 1.5px dashed #286db5; }
+summary { cursor: pointer; color: var(--teal); font-weight: 600; }
+@media (max-width: 38rem) {
+  body { padding: 0; }
+  .masthead, .page { padding: 1.15rem; margin-bottom: .85rem; }
+  .passage { padding: .65rem .8rem; }
+  .page-text { font-size: 1.04rem; }
+  .nav a, .priority a { padding-block: .4rem; }
+}
+@page { size: A4; margin: 16mm; }
+@media print {
+  body { max-width: none; margin: 0; padding: 0; font-size: 10pt; color: #111; background: white; }
+  .masthead, .page { padding: 0; margin: 0; border: 0; background: white; box-shadow: none; }
+  .page { break-before: page; }
+  .reference { padding: .5em 0; }
+  .page-text, .passage { font-size: 10.5pt; line-height: 1.65; orphans: 3; widows: 3; }
+  .nav a, .priority a { padding: 1pt 4pt; min-width: 0; }
+  .back { display: none; }
+  .supported, .failed, .sampled { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .supported { box-shadow: inset 0 -.4em #b6e5dc; }
+  h1, h2, h3, h4, .meta { break-after: avoid; }
+  :target { outline: none; }
+}
