@@ -39,7 +39,7 @@ fn is_diesw_deepseek_flash_live(config: &CompileConfig) -> bool {
 }
 
 pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError> {
-    config.strategy_version()?;
+    let strategy = config.strategy_version()?;
     let url = reqwest::Url::parse(&config.endpoint)
         .map_err(|_| error("COMPILE_CONFIG", "模型端点格式无效。"))?;
     let local = config.transport_mode == "local_openai";
@@ -121,13 +121,21 @@ pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError
             "reasoning_effort 支持 none/low/medium/high；仅 diesw DeepSeek-Flash live 支持 max。",
         ));
     }
+    let timeout_limit = if live
+        && config.reasoning_effort.as_deref() == Some("max")
+        && strategy == INDEXED_REQUEST_STRATEGY
+    {
+        300_000
+    } else {
+        60_000
+    };
     if config.schema_version != 1
         || !(test || live || local)
         || !(256..=24000).contains(&config.max_chunk_bytes)
         || config.max_output_tokens == 0
         || (!local && config.max_output_tokens > 8192)
         || config.request_timeout_ms == 0
-        || (!local && config.request_timeout_ms > 60000)
+        || (!local && config.request_timeout_ms > timeout_limit)
         || config.usage_ledger.as_os_str().is_empty()
     {
         return Err(error(
@@ -441,9 +449,54 @@ fn preserve_measurement_qualifiers(candidates: &mut ApiCandidates) {
     }
 }
 
+/// Stop signals need every occurrence of a top-level field. Decoding into
+/// Value would let a later duplicate erase an earlier error or overrun.
+/// These observations never supply billing data or candidate content.
+fn has_signal(body: &[u8], matches: impl Fn(&str, &serde_json::value::RawValue) -> bool) -> bool {
+    struct Probe<F>(F);
+    impl<'de, F: Fn(&str, &serde_json::value::RawValue) -> bool> serde::de::Visitor<'de> for Probe<F> {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some((key, raw)) = map.next_entry::<String, &serde_json::value::RawValue>()? {
+                found |= self.0(&key, raw);
+            }
+            Ok(found)
+        }
+    }
+    let mut parser = serde_json::Deserializer::from_slice(body);
+    matches!(
+        serde::Deserializer::deserialize_map(&mut parser, Probe(matches)),
+        Ok(true)
+    ) && parser.end().is_ok()
+}
+
 pub(super) fn service_error(response: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(response)
-        .is_ok_and(|envelope| envelope.get("error").is_some_and(|value| !value.is_null()))
+    has_signal(response, |key, value| {
+        key == "error" && value.get() != "null"
+    })
+}
+
+pub(super) fn reported_overrun(response: &[u8], input: u64, output: u64, reserved: u64) -> bool {
+    has_signal(response, |key, raw| {
+        key == "usage"
+            && has_signal(raw.get().as_bytes(), |name, value| {
+                let limit = match name {
+                    "prompt_tokens" => input,
+                    "completion_tokens" => output,
+                    "total_tokens" => reserved,
+                    _ => return false,
+                };
+                let number = value.get();
+                number.bytes().all(|b| b.is_ascii_digit())
+                    && !number.parse::<u64>().is_ok_and(|count| count <= limit)
+            })
+    })
 }
 
 pub(super) fn service_stop(receipt: &Receipt, response: &[u8]) -> bool {

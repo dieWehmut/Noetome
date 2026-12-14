@@ -116,7 +116,7 @@ fn widen_legacy_attempt_numbers(tx: &Transaction<'_>) -> Result<(), ProjectError
             .map_err(db)?;
     }
     tx.execute_batch(
-        "INSERT INTO widened_attempts SELECT * FROM attempts;
+        "INSERT INTO widened_attempts SELECT * FROM attempts ORDER BY rowid;
          DROP TABLE attempts;
          ALTER TABLE widened_attempts RENAME TO attempts;
          CREATE INDEX attempts_recovery ON attempts(run_id,state);",
@@ -1807,7 +1807,13 @@ impl Store {
         run_id: &str,
     ) -> Result<Vec<Attempt>, ProjectError> {
         self.run_directory(run_id)?;
-        let mut query = self.connection.prepare("SELECT request_id,unit_id,attempt_no,state,directory,request_sha256,response_sha256,receipt_sha256 FROM attempts WHERE run_id=?1 AND state NOT IN ('accepted','failed','no_request') ORDER BY unit_id,attempt_no").map_err(db)?;
+        // Match the serial dispatch order used by restore_failure_history.
+        // An opaque unit UUID cannot say which receipt came before the stop.
+        let mut query = self.connection.prepare(
+            "SELECT request_id,unit_id,attempt_no,state,directory,request_sha256,response_sha256,receipt_sha256
+             FROM attempts WHERE run_id=?1 AND state NOT IN ('accepted','failed','no_request')
+             ORDER BY rowid"
+        ).map_err(db)?;
         query
             .query_map([run_id], read_attempt)
             .map_err(db)?

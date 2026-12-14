@@ -1072,25 +1072,32 @@ fn finish(
     }
     // Settle first: a provider exceeding the request still consumed those tokens.
     // Stop before decoding or committing any knowledge from that response.
-    if let Some(usage) = settled.settlement.as_ref().and_then(|s| s.usage.as_ref()) {
-        let input_limit = (body.len() as u64)
-            .checked_add(1024)
-            .ok_or_else(|| error("COMPILE_BUDGET_STOP", "请求输入上限溢出。"))?;
-        if usage.input_tokens > input_limit
+    let input_limit = (body.len() as u64)
+        .checked_add(1024)
+        .ok_or_else(|| error("COMPILE_BUDGET_STOP", "请求输入上限溢出。"))?;
+    let usage = settled.settlement.as_ref().and_then(|s| s.usage.as_ref());
+    let reserved = settled.request.reserved_tokens;
+    let overrun = if let Some(usage) = usage {
+        usage.input_tokens > input_limit
             || usage.output_tokens > config.max_output_tokens
-            || usage.total_tokens > settled.request.reserved_tokens
-        {
-            store.mark_unit_failed(
-                run_id,
-                &unit.unit_id,
-                "COMPILE_BUDGET_STOP",
-                "实际用量超过单请求上限；已如实结算，未提交知识并停止后续请求。",
-            )?;
-            return Err(error(
-                "COMPILE_BUDGET_STOP",
-                "实际用量超过单请求上限；已如实结算，未提交知识并停止后续请求。",
-            ));
-        }
+            || usage.total_tokens > reserved
+    } else {
+        receipt.complete
+            && provider::reported_overrun(
+                &response,
+                input_limit,
+                config.max_output_tokens,
+                reserved,
+            )
+    };
+    if overrun {
+        let message = if usage.is_some() {
+            "实际用量超过单请求上限；已如实结算，未提交知识并停止后续请求。"
+        } else {
+            "回执报告超出单请求上限，用量无法完整核实。保留未知占额，未提交知识并停止后续请求。"
+        };
+        store.mark_unit_failed(run_id, &unit.unit_id, "COMPILE_BUDGET_STOP", message)?;
+        return Err(error("COMPILE_BUDGET_STOP", message));
     }
     if provider::service_stop(&receipt, &response) {
         let message = format!(

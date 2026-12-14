@@ -4,6 +4,8 @@ use crate::production_budget::{
     BudgetAttemptState, BudgetAuthority, BudgetRequest, BudgetSettlement,
 };
 use crate::production_compile::provider;
+#[path = "t02_store_tests.rs"]
+mod t02;
 struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
@@ -308,6 +310,14 @@ fn saved_recovery_fixture_with_transport(
     outcomes: &[&str],
     transport_mode: &str,
 ) -> (Fixture, String, Vec<Attempt>) {
+    saved_recovery_fixture_ordered(outcomes, transport_mode, |page| page)
+}
+
+fn saved_recovery_fixture_ordered(
+    outcomes: &[&str],
+    transport_mode: &str,
+    unit_number: impl Fn(u32) -> u32,
+) -> (Fixture, String, Vec<Attempt>) {
     let texts = vec![
         (
             "Diffusion retains authored recovery evidence.",
@@ -327,8 +337,8 @@ fn saved_recovery_fixture_with_transport(
     for (ordinal, outcome) in outcomes.iter().enumerate() {
         let number = ordinal as u32 + 1;
         let mut unit = fixture.unit(number);
-        // Recovery currently orders by unit_id, so the fixture must not depend on random UUID order.
-        unit.unit_id = format!("00000000-0000-4000-8000-{number:012}");
+        // Unit IDs are opaque. Their lexical order need not match dispatch order.
+        unit.unit_id = format!("00000000-0000-4000-8000-{:012}", unit_number(number));
         store
             .save_page(
                 &run,
