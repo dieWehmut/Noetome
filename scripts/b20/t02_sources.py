@@ -6,6 +6,7 @@ requires a separately identified review; the pins below identify the historical 
 from collections import Counter
 import json
 from pathlib import Path
+from typing import NamedTuple
 
 from scripts import evaluate_chapter as evaluation
 from . import extract_t01_fixtures as t01
@@ -20,6 +21,20 @@ PINS = {
     "signoff-status.json": "7a4f3301ce2570f9f0bb164c20e1b77f655a1fea53be071e6cbf380c94645eb3",
 }
 NOTES = t01.PROJECT.parent / "vault-indexed-v6-chapter-768-first"
+
+
+class Baseline(NamedTuple):
+    manifest: dict
+    freeze: dict
+    book: dict
+    status: dict
+    reference: dict
+    candidate: dict
+    report: dict
+    sample: dict
+    pages: dict
+    units: dict
+    bindings: dict
 
 
 def public_inputs():
@@ -156,11 +171,20 @@ def _check_ir(database, manifest, candidate, units):
 def _review_parts(manifest, review):
     expected = {key + "_sha256": manifest[key]["sha256"] for key in ("reference", "errata", "candidate")}
     rows = {name: Counter() for name in ("expected", "candidates", "inventory")}
-    require(len(manifest["review_parts"]) == len(review["independent_parts"]) == 4, "review part count")
-    for pin, listed in zip(manifest["review_parts"], review["independent_parts"], strict=True):
+    pins, listings = manifest["review_parts"], review["independent_parts"]
+    require(len(pins) == len(listings) == 4, "review part count")
+    require(len({pin["path"] for pin in pins}) == 4, "review part paths")
+    require(len({pin["sha256"] for pin in pins}) == 4, "review part hashes")
+    part_numbers = [pin["part"] for pin in pins]
+    require(all(type(number) is int for number in part_numbers)
+            and sorted(part_numbers) == [1, 2, 3, 4], "review part numbers")
+    require(all(pin["independent"] is True for pin in pins), "review part independence")
+    require(len({encoded(listed["reviewer"]) for listed in listings}) == 4, "review part reviewers")
+    for pin, listed in zip(pins, listings, strict=True):
         path = t01.REPO / Path(pin["path"]).relative_to(manifest["paths"]["repo_root"])
         part = json.loads(pinned(path, pin["sha256"], pin["bytes"]))
-        require(pin["sha256"] == listed["review_sha256"] and pin["part"] == part["part"] == listed["part"]
+        require(type(listed["part"]) is type(part["part"]) is int
+                and pin["sha256"] == listed["review_sha256"] and pin["part"] == part["part"] == listed["part"]
                 and part["reviewer"] == listed["reviewer"] and part["independent"] is True
                 and pin["input_fingerprints"] == part["input_fingerprints"] == expected, "review part binding")
         for key in rows:
@@ -207,4 +231,4 @@ def read_originals():
         pages, units = _read_pages(manifest, db, corpus)
         bindings = _check_ir(db, manifest, candidate, units)
     require(t01.snapshot(manifest) == before, "source database drift")
-    return manifest, book, status, reference, candidate, report, sample, pages, units, bindings
+    return Baseline(manifest, freeze, book, status, reference, candidate, report, sample, pages, units, bindings)

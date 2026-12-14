@@ -100,3 +100,51 @@ class PacketTests(unittest.TestCase):
         with self.assertRaises(OSError):
             packet(*self.args, create=False)
         self.assertTrue(source.is_symlink())
+
+    def test_replay_checks_output_modes_unless_native_windows_copy(self):
+        receipt = packet(*self.args, create=True)
+        self.output.chmod(0o777)
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False)
+        self.assertEqual(packet(*self.args, create=False, native_windows_copy=True), receipt)
+        self.output.chmod(0o700)
+        for path in self.output.iterdir():
+            path.chmod(0o666)
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False)
+        self.assertEqual(packet(*self.args, create=False, native_windows_copy=True), receipt)
+        self.secret.chmod(0o777)
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False, native_windows_copy=True)
+        self.secret.chmod(0o700)
+        key, = self.secret.iterdir()
+        key.chmod(0o666)
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False, native_windows_copy=True)
+
+    def test_native_windows_copy_cannot_create_or_bypass_other_checks(self):
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=True, native_windows_copy=True)
+        self.assertEqual(list(self.root.iterdir()), [])
+        packet(*self.args, create=True)
+        self.output.chmod(0o777)
+        extra = self.output / "extra.txt"
+        extra.write_bytes(b"extra")
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False, native_windows_copy=True)
+        extra.unlink()
+        source, shadow = self.output / "sheets.json", self.root / "shadow"
+        raw = source.read_bytes()
+        os.link(source, shadow)
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False, native_windows_copy=True)
+        shadow.unlink()
+        source.unlink()
+        source.symlink_to(self.output / "sample-index.json")
+        with self.assertRaises(OSError):
+            packet(*self.args, create=False, native_windows_copy=True)
+        self.assertTrue(source.is_symlink())
+        source.unlink()
+        source.write_bytes(raw + b" ")
+        with self.assertRaises(ValueError):
+            packet(*self.args, create=False, native_windows_copy=True)

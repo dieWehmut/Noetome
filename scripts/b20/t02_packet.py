@@ -59,8 +59,9 @@ def _build(units, entries, trace_sha, labels=None):
                             "trace_sha256": trace_sha, "signoff": "pending"}
 
 
-def packet(output: Path, secret: Path, units, entries, trace_sha, *, create):
+def packet(output: Path, secret: Path, units, entries, trace_sha, *, create, native_windows_copy=False):
     """Rebuild on every check. Never merge a filled-in workbook into the originals."""
+    require(not (create and native_windows_copy), "native Windows copy cannot be created")
     require(os.name == "posix", "sealing requires a Linux owner-only directory")
     require(output != secret and output not in secret.parents and secret not in output.parents,
             "key must be separate from blind material")
@@ -75,7 +76,8 @@ def packet(output: Path, secret: Path, units, entries, trace_sha, *, create):
             with _directory(output, private=True) as directory:
                 for name, raw in files.items():
                     _write(directory, name, raw)
-    with _directory(secret, private=True) as key_dir, _directory(output) as directory:
+    output_private = create or not native_windows_copy
+    with _directory(secret, private=True) as key_dir, _directory(output, private=output_private) as directory:
         require(os.listdir(key_dir) == [MAP], "unexpected key directory entries")
         data = _read(key_dir, MAP, private=True)
         labels = json.loads(data).get("labels")
@@ -84,5 +86,5 @@ def packet(output: Path, secret: Path, units, entries, trace_sha, *, create):
         require(data == expected and (not create or data == sealed), "key or inputs changed")
         require(set(os.listdir(directory)) == set(rendered), "unexpected blind directory entries")
         for name, raw in rendered.items():
-            require(_read(directory, name, private=create) == raw, "changed blind material: " + name)
+            require(_read(directory, name, private=output_private) == raw, "changed blind material: " + name)
     return receipt
