@@ -24,6 +24,7 @@ Every reference atom, candidate atom, and inventory item needs exactly one row.
 Fingerprints use canonical_sha256; reference atom hashes include the applied errata.
 Checks have exactly CHECKS' eight keys; values are pass/fail/unknown/not_applicable.
 A note anchor is {path,utf8_start,utf8_end,sha256}, a nonempty UTF-8 byte slice.
+A passing candidate anchor must cover the actual rendered claim in every copy.
 Preserved unresolved rows also require source_bindings:[{page_number,page_sha256,
 localization:"page_only",issue_codes:[...]}] covering every reference physical page.
 They must match the actual source-locations index and the corresponding page heading,
@@ -326,17 +327,9 @@ def _export_bytes(root, name):
     return _read_bytes(path, MAX_JSON_BYTES)
 
 
-def _native_units(notes_root, reference, candidate):
-    """Read the actual per-unit byte spans; every evidence span must bind inside one."""
-    root = Path(notes_root)
-    require(not (root / "compile-export.incomplete.json").exists(), "native export is incomplete")
-    name = ".noetome-index/units.ndjson"
-    path = root / ".noetome-index/units.ndjson"
-    require(path.is_file(), "native export lacks " + name + "; re-export the precise IR first")
+def _native_units(rows, reference, candidate, reference_root):
+    """Verify whole windows, including bytes outside individual quotations."""
     source_id, source_sha, ranges = _source_mapping(reference, candidate)
-    data = _export_bytes(root, name)
-    rows = [_decode_json(line, name + ":" + str(number))
-            for number, line in enumerate(data.splitlines(), 1)]
     units = _unique(rows, "native units", "unit_id")
     require(bool(units), "native export has no units")
     for identity, unit in units.items():
@@ -350,20 +343,29 @@ def _native_units(notes_root, reference, candidate):
     for identity, unit in units.items():
         spans_by_page.setdefault((unit["source_id"], unit["page_number"]), []).append(
             (unit["start_byte"], unit["end_byte"], identity))
-    for page, spans in spans_by_page.items():
+    page_pins, page_bytes = _reference_pages(reference), {}
+    for (_, page), spans in spans_by_page.items():
         spans.sort()
         for left, right in zip(spans, spans[1:]):
-            require(left[1] <= right[0], "native units overlap on page %d: %s / %s" % (page[1], left[2], right[2]))
-    return {identity: {"source_id": unit["source_id"], "page_number": unit["page_number"],
-                       "start_byte": unit["start_byte"], "end_byte": unit["end_byte"],
-                       "status": unit["status"]}
-            for identity, unit in units.items()}
+            require(left[1] <= right[0], "native units overlap on page %d: %s / %s" % (page, left[2], right[2]))
+        require(page in page_pins, "reference has no text pin for physical page " + str(page))
+        name, digest = page_pins[page]
+        require(_relative_path(name) == name, "unsafe reference text path")
+        data = _read_bytes(Path(reference_root) / name, MAX_NOTE_BYTES)
+        require(sha256(data) == digest, "frozen reference page text SHA mismatch: " + name)
+        page_bytes[page] = data
+        for start, end, uid in spans:
+            window = _slice(data, start, end, "native unit " + uid)
+            require(sha256(window) == units[uid].get("excerpt_sha256"), "native unit excerpt mismatch: " + uid)
+    return units, page_bytes
 
 
-def _native_export(reference, candidate, notes_root, notes, candidates):
-    """Read the actual native IR; a caller's wrapper/counts cannot define coverage."""
+def _read_native_export(notes_root):
+    """Read each index once so scoring and manifest checks use the same bytes."""
     root = Path(notes_root)
     require(not (root / "compile-export.incomplete.json").exists(), "native export is incomplete")
+    require((root / ".noetome-index/units.ndjson").is_file(),
+            "native export lacks .noetome-index/units.ndjson; re-export the precise IR first")
     records, fingerprints = {}, {}
     kinds = ("atoms", "evidence", "concepts", "issues", "note-blocks", "notes", "pages", "source-locations",
              "units")
@@ -380,6 +382,112 @@ def _native_export(reference, candidate, notes_root, notes, candidates):
         data = _export_bytes(root, name)
         metadata[name] = _decode_json(data, name)
         fingerprints[name] = {"bytes": len(data), "sha256": sha256(data)}
+    return records, metadata, fingerprints
+
+
+def _precise_literal(text):
+    """Independent copy of the native precise Markdown escaping contract."""
+    require(isinstance(text, str), "non-text rendered note field")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    parts = []
+    for line in text.split("\n"):
+        escaped = []
+        numbered = True
+        for i, char in enumerate(line):
+            if i == 0 and char in " \t":
+                escaped.append("&#32;" if char == " " else "&#9;")
+            else:
+                ordered_dot = (i > 0 and numbered and char == "."
+                               and (i + 1 == len(line) or line[i + 1] in " \t\r\n\f"))
+                if char in "\\`*_{}[]<>!#$%&|~()" or (i == 0 and char in "-+=") or ordered_dot:
+                    escaped.append("\\")
+                escaped.append(char)
+            numbered = numbered and char in "0123456789"
+        parts.append("".join(escaped))
+    return "  \n".join(parts)
+
+
+def _note_details(atom, evidence):
+    literal = _precise_literal
+    if atom["qualifiers"]:
+        yield "适用条件、单位与例外：" + "；".join(map(literal, atom["qualifiers"])) + "。"
+    measurement = atom["measurement"]
+    if measurement is not None:
+        status, unit = measurement["value_status"], literal(measurement["unit"] or "")
+        if status == "known":
+            yield "数值：" + literal(measurement["value"]) + " " + unit + "。"
+        elif status == "unknown":
+            yield "数值：未知；单位：" + (unit or "未知") + "。"
+        else:
+            yield "数值：不适用。"
+        if measurement["conditions"]:
+            yield "测量条件：" + "；".join(map(literal, measurement["conditions"])) + "。"
+    relations = {"supports": "来源支持", "qualifies": "限定依据", "refutes": "反证依据，尚待核对"}
+    for link in atom["evidence_links"]:
+        ev = evidence[link["evidence_id"]]
+        yield (relations[link["relation"]] + "（物理页 " + str(ev["page_number"]) + "）："
+               + literal(ev["quote"]))
+
+
+def _rendered_claims(notes, paths, concepts, blocks, atoms, evidence, summary):
+    """Match the actual bytes, including old pre-marker exports. Return only claim windows."""
+    by_note = {nid: {} for nid in paths}
+    for block in blocks:
+        require(block.get("section") == "知识与过程", "native rendered note section mismatch")
+        by_note[block["note_id"]][block["block_ordinal"]] = block["atom_id"]
+    # The first precise export had neither markers nor a draft notice. B19-T03
+    # added markers. B20 exports include both and always serialize dispositions.
+    current = "dispositions" in summary
+    marked = current or any(b"\n<!-- noetome-block " in notes[path] for path in paths.values())
+    windows = {}
+    for nid, path in paths.items():
+        data, offset = notes[path], 0
+
+        def consume(text):
+            nonlocal offset
+            expected = text.encode("utf-8")
+            require(data.startswith(expected, offset), "rendered note disagrees with native IR: " + path)
+            offset += len(expected)
+
+        concept = concepts[nid]
+        consume("# " + _precise_literal(concept["canonical_name"]) + "\n\n")
+        if current:
+            consume("候选草稿，语义未核验。证据位置不代表主张得到支持。\n\n")
+        aliases = _array(concept.get("aliases", []), "native concept aliases")
+        if aliases:
+            consume("相关称谓：" + "、".join(map(_precise_literal, aliases)) + "。\n\n")
+        if by_note[nid]:
+            consume("## 知识与过程\n\n")
+        for ordinal in range(len(by_note[nid])):
+            aid = by_note[nid][ordinal]
+            atom = atoms[aid]
+            if marked:
+                require(not re.search(r"[\s<>\x00-\x1f\x7f]", aid), "invalid rendered note marker")
+                consume(f"<!-- noetome-block ordinal={ordinal} atom_id={aid} -->\n")
+            start = offset
+            consume(_precise_literal(atom["content"]))
+            windows.setdefault(aid, {})[path] = (start, offset)
+            consume("\n\n")
+            for detail in _note_details(atom, evidence):
+                consume(detail + "\n\n")
+        require(offset == len(data), "unexpected content in rendered note: " + path)
+    return windows
+
+
+def _claim_anchors(review, ids, windows):
+    """The reviewer may anchor a paragraph or the whole note, but never just its heading."""
+    if review["checks"]["note_presence"] != "pass":
+        return
+    for cid in ids:
+        for path, (start, end) in windows[cid].items():
+            require(any(anchor["path"] == path and anchor["utf8_start"] <= start
+                        and end <= anchor["utf8_end"] for anchor in review["note_anchors"]),
+                    "passing review lacks an actual claim anchor: " + cid)
+
+
+def _native_export(reference, candidate, bundle, notes, candidates):
+    """Verify the actual native IR; a caller's wrapper/counts cannot define coverage."""
+    records, metadata, fingerprints = bundle
     source_index, scope, manifest = (metadata[name] for name in
                                     ("source-index.json", "处理范围.json", "export-manifest.json"))
     summary = _object(scope.get("summary"), "native scope summary")
@@ -438,6 +546,9 @@ def _native_export(reference, candidate, notes_root, notes, candidates):
             _sha(page["page_sha256"], "native physical page SHA")
         pages[number] = page
     require(len(pages) == physical, "native physical page inventory incomplete")
+    linked_evidence = {entry["evidence"]["evidence_id"] for row in candidates.values()
+                       for entry in row["payload"]["evidence"]}
+    require(set(evidence) == linked_evidence, "unlinked native evidence or missing evidence row")
     for identity, item in evidence.items():
         number = item.get("page_number")
         require(item.get("source_id") == source_id and item.get("source_sha256") == source_sha
@@ -446,6 +557,10 @@ def _native_export(reference, candidate, notes_root, notes, candidates):
         require(item.get("page_sha256") is not None
                 and item["page_sha256"] == pages[number].get("page_sha256"),
                 "native evidence/page fingerprint mismatch: " + identity)
+    for unit in records["units"]:
+        number = unit["page_number"]
+        require(unit.get("page_sha256") is not None and unit["page_sha256"] == pages[number].get("page_sha256"),
+                "native unit/page fingerprint mismatch: " + unit["unit_id"])
     locations = {}
     for location in records["source-locations"]:
         number = location.get("page_number")
@@ -492,20 +607,31 @@ def _native_export(reference, candidate, notes_root, notes, candidates):
         count = row.get("blocks")
         require(type(count) is int and count >= 0 and ordinals[nid] == set(range(count)),
                 "native note block count/ordinal mismatch")
+    requests, owners = {}, {}
     for identity, atom in atoms.items():
         declared = candidates[identity]
         require(canonical_sha256(declared["payload"]["atom"]) == canonical_sha256(atom),
                 "candidate full native atom mismatch: " + identity)
         concept_ids = _strings(atom.get("concept_ids"), "native atom concept IDs")
-        require(set(concept_ids) <= set(paths) and atom_notes[identity] == {paths[cid] for cid in concept_ids},
+        require(bool(concept_ids) and set(concept_ids) <= set(paths)
+                and atom_notes[identity] == {paths[cid] for cid in concept_ids},
                 "native atom note/concept mapping incomplete: " + identity)
         require(set(declared["note_paths"]) == atom_notes[identity],
                 "candidate note paths omit/change actual native note copies: " + identity)
+        atom_requests = set()
         for bound in declared["payload"]["evidence"]:
             item = bound["evidence"]
             eid = item.get("evidence_id")
             require(eid in evidence and canonical_sha256(item) == canonical_sha256(evidence[eid]),
                     "candidate full native evidence mismatch: " + str(eid))
+            request = _text(item.get("request_id"), "native evidence request ID")
+            atom_requests.add(request)
+            require(len(atom_requests) == 1, "native atom spans multiple requests: " + identity)
+            uid = item.get("unit_id")
+            if isinstance(uid, str) and uid:
+                require(requests.setdefault(uid, request) == request
+                        and owners.setdefault(request, uid) == uid,
+                        "native evidence request/unit ownership conflict: " + eid)
     declared_files = _unique(manifest.get("files"), "native manifest files", "path")
     scope_files = _unique(scope.get("files"), "native scope files", "path")
     require(set(scope_files) == set(declared_files) - {"处理范围.json"}
@@ -524,10 +650,20 @@ def _native_export(reference, candidate, notes_root, notes, candidates):
             continue
         require(name in declared_files and declared_files[name]["fingerprint"] == pin,
                 "native manifest fingerprint mismatch: " + name)
+    windows = _rendered_claims(notes, paths, concepts, records["note-blocks"], atoms, evidence, summary)
+    for atom in atoms.values():
+        measurement = atom["measurement"]
+        require(atom.get("value_status") == (measurement["value_status"] if measurement else "not_applicable"),
+                "native atom measurement status mismatch")
+        if measurement:
+            required = set(measurement["conditions"])
+            if measurement["unit"] is not None:
+                required.add(measurement["unit"])
+            require(required <= set(atom["qualifiers"]), "native atom lost a measurement qualifier")
     return {"run_id": run_id, "atom_ids": sorted(atoms),
             "source_locations": copy.deepcopy(records["source-locations"]),
             "actual_counts": {kind: len(rows) for kind, rows in records.items()},
-            "files": [{"path": name, **pin} for name, pin in sorted(fingerprints.items())]}
+            "files": [{"path": name, **pin} for name, pin in sorted(fingerprints.items())]}, windows
 
 
 def _preserved_source_bindings(row, item, notes, native_export):
@@ -586,10 +722,10 @@ def _reference_pages(reference):
     return pages
 
 
-def _candidate_data(reference, candidate, notes, reference_root, units):
+def _candidate_data(reference, candidate, notes, units, page_bytes, version):
     source_id, source_sha, ranges = _source_mapping(reference, candidate)
     candidates = _unique(candidate.get("atoms"), "candidate.atoms")
-    page_pins, page_bytes, evidence_by_id, mechanical = _reference_pages(reference), {}, {}, {}
+    evidence_by_id, mechanical = {}, {}
     for identity, row in candidates.items():
         payload = _object(row.get("payload"), "candidate.payload")
         atom = _object(payload.get("atom"), "candidate.payload.atom")
@@ -645,13 +781,6 @@ def _candidate_data(reference, candidate, notes, reference_root, units):
             page = evidence.get("page_number")
             require(type(page) is int and any(r["start_page"] <= page <= r["end_page"] for r in ranges),
                     "native evidence outside fixed physical page scope: " + eid)
-            require(page in page_pins, "reference has no text pin for physical page " + str(page))
-            if page not in page_bytes:
-                name, digest = page_pins[page]
-                require(_relative_path(name) == name, "unsafe reference text path")
-                data = _read_bytes(Path(reference_root) / name, MAX_NOTE_BYTES)
-                require(sha256(data) == digest, "frozen reference page text SHA mismatch: " + name)
-                page_bytes[page] = data
             try:
                 unit_id = evidence.get("unit_id")
                 require(isinstance(unit_id, str) and bool(unit_id.strip()),
@@ -669,6 +798,12 @@ def _candidate_data(reference, candidate, notes, reference_root, units):
                 selected = _slice(page_bytes[page], evidence.get("start_byte"), evidence.get("end_byte"), eid)
                 require(selected == quote and evidence.get("excerpt_sha256") == sha256(selected),
                         "native evidence quote/offset/SHA mismatch: " + eid)
+                # v4/v5 provide no occurrence index. v2/v3 can bind an exact
+                # supplied slice and v6 selects an explicit numbered span.
+                if version in (4, 5):
+                    data, lo, hi = page_bytes[page], unit["start_byte"], unit["end_byte"]
+                    require(data.find(quote, lo, hi) == data.rfind(quote, lo, hi),
+                            "ambiguous verbatim evidence in unit: " + eid)
             except EvaluationError as error:
                 errors.append(str(error))
         require(len(actual_links) == len(set(actual_links)) and set(actual_links) == set(links),
@@ -712,8 +847,11 @@ def _evaluate(reference, errata, candidate, review, notes_root, reference_root, 
     notes = _note_files(notes_root)
     _verify_note_inventory(review, notes)
     expected = _unique(reference.get("atoms"), "reference.atoms")
-    units = _native_units(notes_root, reference, candidate)
-    candidates, mechanical = _candidate_data(reference, candidate, notes, reference_root, units)
+    bundle = _read_native_export(notes_root)
+    units, page_bytes = _native_units(bundle[0]["units"], reference, candidate, reference_root)
+    summary = _object(bundle[1]["处理范围.json"].get("summary"), "native scope summary")
+    candidates, mechanical = _candidate_data(reference, candidate, notes, units, page_bytes,
+                                              summary.get("request_strategy_version"))
     expected_rows = _unique(review.get("expected"), "review.expected")
     candidate_rows = _unique(review.get("candidates"), "review.candidates")
     require(set(expected_rows) == set(expected), "expected review IDs incomplete or unknown")
@@ -728,7 +866,9 @@ def _evaluate(reference, errata, candidate, review, notes_root, reference_root, 
             require(bool(paths) and paths == set(candidates[identity]["note_paths"]),
                     "passing candidate note review needs anchors in every actual note: " + identity)
         candidate_checks[identity] = checks
-    native_export = _native_export(reference, candidate, notes_root, notes, candidates)
+    native_export, windows = _native_export(reference, candidate, bundle, notes, candidates)
+    for identity, row in candidate_rows.items():
+        _claim_anchors(row, [identity], windows)
     candidate_ids = set(native_export["atom_ids"])
     for identity, row in expected_rows.items():
         require(row.get("reference_atom_sha256") == canonical_sha256(expected[identity]),
@@ -740,6 +880,7 @@ def _evaluate(reference, errata, candidate, review, notes_root, reference_root, 
         paths = _note_anchors(row, notes, allowed)
         if checks["note_presence"] == "pass":
             require(bool(paths), "passing expected note review requires an actual note anchor: " + identity)
+            _claim_anchors(row, ids, windows)
         expected_checks[identity], mappings[identity] = checks, ids
     inventory_refs = {(kind, item["id"]): item for kind, collection in
                       (("visual", "visuals"), ("formula", "formulas"), ("unknown", "unknowns"))
@@ -819,6 +960,7 @@ def _evaluate(reference, errata, candidate, review, notes_root, reference_root, 
                 require(paths <= mapped_paths, "resolved inventory anchors must be in mapped candidate notes")
                 require(bool(mapped) and bool(paths) and _accepted(checks),
                         "resolved inventory needs complete independent checks, candidates and notes")
+                _claim_anchors(row, mapped, windows)
                 if all(cid in correct & supported & localized & present for cid in mapped):
                     resolved.add(identity)
             elif disposition == "preserved_unresolved":

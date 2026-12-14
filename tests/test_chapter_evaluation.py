@@ -132,7 +132,26 @@ class ChapterEvaluationTests(unittest.TestCase):
             for name in candidate["note_paths"]:
                 path = self.notes_root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(("# 合成测试\n\n" + candidate["payload"]["atom"]["content"] + "\n").encode("utf-8"))
+                # Author a complete old-style precise note, independently of the evaluator.
+                atom = candidate["payload"]["atom"]
+                parts = ["# 合成 " + path.stem, "## 知识与过程", atom["content"]]
+                if atom["qualifiers"]:
+                    parts.append("适用条件、单位与例外：" + "；".join(atom["qualifiers"]) + "。")
+                m = atom["measurement"]
+                if m:
+                    if m["value_status"] == "known":
+                        parts.append(f"数值：{m['value']} {m['unit']}。")
+                    elif m["value_status"] == "unknown":
+                        parts.append("数值：未知；单位：" + str(m.get("unit") or "未知") + "。")
+                    else:
+                        parts.append("数值：不适用。")
+                    if m["conditions"]:
+                        parts.append("测量条件：" + "；".join(m["conditions"]) + "。")
+                for bound in candidate["payload"]["evidence"]:
+                    labels = {"supports": "来源支持", "qualifies": "限定依据", "refutes": "反证依据，尚待核对"}
+                    ev = bound["evidence"]
+                    parts.append(f"{labels[bound['relation']]}（物理页 {ev['page_number']}）：{ev['quote']}")
+                path.write_bytes(("\n\n".join(parts) + "\n\n").encode("utf-8"))
         notice = ("# 处理范围\n\n### 物理页 34\n\n原件 SHA-256：" + "1" * 64
                   + "；页 SHA-256：" + "3" * 64 + "\n- ORIGINAL\\_REVIEW：原页保留待核对问题。\n"
                   + "V1: 图形细节待复核。\nU1: 三维结构未重建，待专家复核。\n")
@@ -754,6 +773,131 @@ class ChapterEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(evaluation.EvaluationError, "note fingerprint"):
             self.score()
 
+    def test_repinning_a_different_claim_or_just_its_quotation_cannot_recover_presence(self):
+        path = self.notes_root / "知识/C1.md"
+        body = path.read_bytes()
+        claim = self.candidate["atoms"][0]["payload"]["atom"]["content"].encode()
+        self.assertIn(claim, body)
+        for replacement in (b"Other claim.", b"", b"<!-- " + claim + b" -->"):
+            with self.subTest(replacement=replacement):
+                path.write_bytes(body.replace(claim, replacement, 1))
+                self.refresh_native_pins()
+                self.pin_review()
+                with self.assertRaisesRegex(evaluation.EvaluationError, "rendered note"):
+                    self.score()
+
+    def test_one_byte_title_anchor_cannot_sign_off_a_whole_claim(self):
+        anchor = self.review["candidates"][0]["note_anchors"][0]
+        anchor.update(utf8_end=1, sha256=evaluation.sha256(b"#"))
+        with self.assertRaisesRegex(evaluation.EvaluationError, "claim anchor"):
+            self.score()
+
+    def test_modern_marker_and_draft_notice_must_survive_in_every_copy(self):
+        self.candidate["atoms"][0]["note_paths"].append("知识/C1-copy.md")
+        self.render_notes()
+        meta = self.notes_root / "处理范围.json"
+        scope = json.loads(meta.read_bytes())
+        scope["summary"]["dispositions"] = 0
+        meta.write_bytes(json.dumps(scope).encode())
+        notice = "候选草稿，语义未核验。证据位置不代表主张得到支持。\n\n"
+        section = "## 知识与过程\n\n"
+        for item in self.candidate["atoms"]:
+            for name in item["note_paths"]:
+                path = self.notes_root / name
+                marker = f"<!-- noetome-block ordinal=0 atom_id={item['id']} -->\n"
+                path.write_bytes(path.read_bytes().replace(section.encode(), (notice + section + marker).encode()))
+        self.refresh_native_pins()
+        self.pin_review()
+        report = self.score()
+        self.assert_fraction(report, "note_presence", 3, 3)
+        self.assertEqual(report["native_export"]["actual_counts"]["note-blocks"], 4)
+        path = self.notes_root / "知识/C1-copy.md"
+        original = path.read_bytes()
+        for old, new in [(b"atom_id=C1", b"atom_id=C2"), (notice.encode(), b""),
+                         (b"ordinal=0", b"ordinal=1"), ("适用条件".encode(), b"")]:
+            with self.subTest(field=old):
+                path.write_bytes(original.replace(old, new))
+                self.refresh_native_pins()
+                self.pin_review()
+                with self.assertRaisesRegex(evaluation.EvaluationError, "rendered note"):
+                    self.score()
+
+    def test_escaped_claim_bytes_and_pre_notice_markers(self):
+        literal = " 1. tag\r\n2. x_*<b> & &#32;\n- α ($Δ$)\r\t+ y"
+        encoded = "&#32;1. tag  \n2\\. x\\_\\*\\<b\\> \\& \\&\\#32;  \n\\- α \\(\\$Δ\\$\\)  \n&#9;+ y"
+        self.candidate["atoms"][1]["payload"]["atom"]["content"] = literal
+        self.render_notes()
+        for row in self.candidate["atoms"]:
+            path = self.notes_root / row["note_paths"][0]
+            marker = f"<!-- noetome-block ordinal=0 atom_id={row['id']} -->\n"
+            claim = row["payload"]["atom"]["content"]
+            value = encoded if row["id"] == "C2" else claim
+            path.write_bytes(path.read_bytes().replace(claim.encode(), (marker + value).encode(), 1))
+        self.refresh_native_pins()
+        self.pin_review()
+        self.assert_fraction(self.score(), "note_presence", 3, 3)
+
+    def test_claim_with_no_concept_cannot_disappear_from_both_indexes(self):
+        self.candidate["atoms"][0]["note_paths"] = []
+        self.review["candidates"][0]["checks"]["note_presence"] = "fail"
+        self.render_notes()
+        self.pin_review()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "note/concept mapping"):
+            self.score()
+
+    def test_republished_ir_cannot_hide_known_qualifiers_or_contradict_value_status(self):
+        atom = self.candidate["atoms"][0]["payload"]["atom"]
+        for key, value in [("value_status", "unknown"), ("qualifiers", ["25 °C"]),
+                           ("qualifiers", ["kJ mol−1"])]:
+            with self.subTest(key=key, value=value):
+                original = atom[key]
+                atom[key] = value
+                self.render_notes()
+                self.pin_review()
+                with self.assertRaisesRegex(evaluation.EvaluationError, "measurement"):
+                    self.score()
+                atom[key] = original
+
+    def test_measurement_condition_unit_or_symbol_drift_after_repinning_native_ir(self):
+        atom = self.candidate["atoms"][0]["payload"]["atom"]
+        before = copy.deepcopy(atom["measurement"])
+        for key, value in (("conditions", ["45 °C"]), ("value", "ΔH + TΔS"), ("unit", "J mol−1")):
+            with self.subTest(key=key):
+                atom["measurement"] = dict(before, **{key: value})
+                self.write_native_export()
+                self.pin_review()
+                with self.assertRaisesRegex(evaluation.EvaluationError, "rendered note"):
+                    self.score()
+
+    def test_foreign_qualifier_in_only_one_copy_cannot_be_repinned(self):
+        self.candidate["atoms"][0]["note_paths"].append("知识/C1-copy.md")
+        self.render_notes()
+        path = self.notes_root / "知识/C1-copy.md"
+        path.write_bytes(path.read_bytes() + "\n适用条件、单位与例外：例外情况不再适用。\n".encode())
+        self.refresh_native_pins()
+        self.pin_review()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "rendered note"):
+            self.score()
+
+    def test_unused_native_evidence_cannot_be_hidden_behind_correct_counts(self):
+        path = self.notes_root / ".noetome-index/evidence.ndjson"
+        extra = dict(json.loads(path.read_bytes().splitlines()[0]), evidence_id="orphan")
+        path.write_bytes(path.read_bytes() + json.dumps(extra).encode() + b"\n")
+        meta = self.notes_root / "处理范围.json"
+        scope = json.loads(meta.read_bytes())
+        scope["summary"]["evidence"] += 1
+        meta.write_bytes(json.dumps(scope).encode())
+        self.refresh_native_pins()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "unlinked native evidence"):
+            self.score()
+
+    def test_request_identity_cannot_change_between_claims_of_one_accepted_unit(self):
+        self.candidate["atoms"][1]["payload"]["evidence"][0]["evidence"]["request_id"] = "different"
+        self.write_native_export()
+        self.pin_review()
+        with self.assertRaisesRegex(evaluation.EvaluationError, "request"):
+            self.score()
+
     def test_extra_note_file_cannot_be_silently_unreviewed(self):
         (self.notes_root / "unreviewed.md").write_text("An extra unsupported assertion", encoding="utf-8")
         with self.assertRaisesRegex(evaluation.EvaluationError, "note inventory mismatch"):
@@ -796,7 +940,7 @@ class ChapterEvaluationTests(unittest.TestCase):
         candidate = self.candidate["atoms"][2]
         candidate["payload"]["atom"]["evidence_links"][0]["relation"] = "refutes"
         candidate["payload"]["evidence"][0]["relation"] = "refutes"
-        self.write_native_export()
+        self.render_notes()
         self.pin_review()
         report = self.score()
         self.assert_fraction(report, "evidence_support", 2, 3)
@@ -1110,6 +1254,39 @@ class ChapterEvaluationTests(unittest.TestCase):
             self.assert_fraction(report, metric, 3, 3)
         self.assertTrue(report["metric_gate_passed"])
 
+    def test_repinning_unit_revision_digest_or_extended_window_cannot_pass(self):
+        for field, value in (("page_sha256", "4" * 64), ("excerpt_sha256", "5" * 64),
+                             ("end_byte", 1000000)):
+            with self.subTest(field=field):
+                self.write_native_export()
+                self.rewrite_units(lambda rows: rows[0].update({field: value}))
+                with self.assertRaisesRegex(evaluation.EvaluationError, "unit"):
+                    self.score()
+
+    def test_overlap_in_verbatim_quote_strategies_cannot_select_an_occurrence(self):
+        # Replacing the first two ASCII characters by a repeated quote makes the
+        # three leading bytes "aaa". Offsets remain valid and all hashes match.
+        page = self.reference_root / "page-0034.txt"
+        data = b"aaa" + page.read_bytes()[3:]
+        page.write_bytes(data)
+        for item, decision in zip(self.reference["atoms"], self.review["expected"]):
+            span = item["supports"][0]
+            span["page_text_sha256"] = evaluation.sha256(data)
+            span["quote"] = data[span["utf8_start"]:span["utf8_end"]].decode()
+            span["quote_sha256"] = evaluation.sha256(span["quote"].encode())
+            decision["reference_atom_sha256"] = evaluation.canonical_sha256(item)
+        ev = self.candidate["atoms"][0]["payload"]["evidence"][0]["evidence"]
+        ev.update(quote="aa", start_byte=0, end_byte=2, excerpt_sha256=evaluation.sha256(b"aa"))
+        self.render_notes()
+        self.pin_review()
+        for strategy in (2, 4, 5, 6):
+            with self.subTest(strategy=strategy):
+                self.write_native_export(request_strategy_version=strategy)
+                result = self.score()
+                accepted = 2 if strategy in (4, 5) else 3
+                self.assert_fraction(result, "evidence_support", accepted, 3)
+                self.assert_fraction(result, "localization", accepted, 3)
+
     def test_native_units_may_not_overlap_on_a_page(self):
         def mutate(rows):
             extra = dict(rows[0])
@@ -1135,7 +1312,10 @@ class ChapterEvaluationTests(unittest.TestCase):
 
     def test_native_evidence_byte_span_outside_its_unit_is_a_mechanical_failure(self):
         first_end = self.candidate["atoms"][0]["payload"]["evidence"][0]["evidence"]["end_byte"]
-        self.rewrite_units(lambda rows: rows[0].__setitem__("end_byte", first_end))
+        # Keep the shortened unit internally valid. Only the last two quotations are outside it.
+        new_excerpt = (self.reference_root / "page-0034.txt").read_bytes()[:first_end]
+        self.rewrite_units(lambda rows: rows[0].update(end_byte=first_end,
+                                                     excerpt_sha256=evaluation.sha256(new_excerpt)))
         report = self.score()
         self.assert_fraction(report, "localization", 1, 3)
         self.assert_fraction(report, "evidence_support", 1, 3)
