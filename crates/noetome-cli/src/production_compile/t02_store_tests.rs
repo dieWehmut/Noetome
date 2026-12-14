@@ -75,6 +75,197 @@ fn repinning_dispositions_cannot_promote_semantics_or_replace_the_source() {
 }
 
 #[test]
+fn precise_export_rechecks_every_claim_and_index_after_repinning() {
+    let mut accepted = Vec::new();
+    for changed in [
+        "claim",
+        "both",
+        "note-title",
+        "concept",
+        "section",
+        "duplicate-link",
+    ] {
+        let (fixture, output, summary, files) = precise_exported_fixture(changed, "text_ready");
+        let validate = |manifest: &[Value]| {
+            compile::export::validate_export_bundle_with_project(
+                Some(&fixture.project),
+                &output,
+                &summary.run_id,
+                &summary,
+                manifest,
+            )
+        };
+        validate(&files).unwrap();
+        let mut notes = index_lines(&output, "notes");
+        let mut atoms = index_lines(&output, "atoms");
+        let mut concepts = index_lines(&output, "concepts");
+        let mut blocks = index_lines(&output, "note-blocks");
+        let replace = |kind: &str, rows: &[Value]| {
+            rewrite_artifact_and_report(
+                &output,
+                &format!(".noetome-index/{kind}.ndjson"),
+                &ndjson_bytes(rows),
+            )
+        };
+        let files = match changed {
+            "claim" | "both" => {
+                let path = notes[0]["path"].as_str().unwrap();
+                let body = fs::read_to_string(output.join(path)).unwrap();
+                let claim = atoms[0]["content"].as_str().unwrap();
+                assert_eq!(body.matches(claim).count(), 2);
+                let revised = body.replacen(claim, "Unsupported replacement.", 1);
+                if changed == "both" {
+                    atoms[0]["content"] = json!("Unsupported replacement.");
+                    replace("atoms", &atoms);
+                }
+                rewrite_artifact_and_report(&output, path, revised.as_bytes())
+            }
+            "note-title" => {
+                notes[0]["title"] = json!("Other topic");
+                replace("notes", &notes)
+            }
+            "concept" => {
+                concepts[0]["aliases"] = json!(["Synthetic alias"]);
+                replace("concepts", &concepts)
+            }
+            "section" => {
+                blocks[0]["section"] = json!("Other section");
+                replace("note-blocks", &blocks)
+            }
+            "duplicate-link" => {
+                let id = atoms[0]["concept_ids"][0].clone();
+                atoms[0]["concept_ids"] = json!([id, id]);
+                replace("atoms", &atoms)
+            }
+            _ => unreachable!(),
+        };
+        match validate(&files) {
+            Ok(()) => accepted.push(changed),
+            Err(failure) => assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY"),
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted altered exports: {accepted:?}"
+    );
+}
+
+#[test]
+fn one_persisted_claim_reaches_both_related_notes_without_inflating_ir() {
+    let text = "Diffusion and transport.";
+    let mut fixture = Fixture::new(&[(text, "text_ready")]);
+    fixture.config.request_strategy_version = Some(PRECISE_REQUEST_STRATEGY);
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let (attempt, batch) = fixture.sealed(&store, &run, &unit, &[], |candidates| {
+        let mut second = candidates.concepts[0].clone();
+        second.concept_id = "local_transport".into();
+        second.canonical_name = "Transport".into();
+        candidates.atoms[0]
+            .atom
+            .concept_ids
+            .push(second.concept_id.clone());
+        candidates.concepts.push(second);
+    });
+    store.commit_batch(&run, &unit, &attempt, batch).unwrap();
+    compile::finish_run(&store, &run).unwrap();
+    drop(store);
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let atoms = store.query(&run, "atoms", 0, 10, "").unwrap();
+    assert_eq!(atoms["total"], 1);
+    let atom = &atoms["items"][0];
+    let concepts = atom["concept_ids"].as_array().unwrap();
+    assert_eq!(concepts.len(), 2);
+    assert_ne!(concepts[0], concepts[1]);
+    let output = fixture._temp.path().join("associated");
+    compile::export(&fixture.project, &run, &output).unwrap();
+    assert_eq!(index_lines(&output, "atoms"), [atom.clone()]);
+    let blocks = index_lines(&output, "note-blocks");
+    assert_eq!(blocks.len(), 2);
+    for id in concepts {
+        let block = blocks.iter().find(|row| &row["note_id"] == id).unwrap();
+        assert_eq!(block["block_ordinal"], 0);
+        assert_eq!(block["atom_id"], atom["atom_id"]);
+        assert_eq!(block["evidence_links"], atom["evidence_links"]);
+        let body = fs::read_to_string(
+            output
+                .join("知识")
+                .join(format!("{}.md", id.as_str().unwrap())),
+        )
+        .unwrap();
+        assert_eq!(
+            body.matches(&format!(
+                "atom_id={} -->",
+                atom["atom_id"].as_str().unwrap()
+            ))
+            .count(),
+            1
+        );
+        assert_eq!(body.matches(text).count(), 2); // Claim plus supporting excerpt.
+    }
+}
+
+#[test]
+fn invalid_measurement_after_filtering_does_not_leave_accepted_rows() {
+    let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
+    fixture.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+    let mut budget = fixture.authority();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let atom = |name: &str, kind: &str, evidence: Value| json!({"concept":name, "kind":kind, "content":name, "qualifiers":[], "evidence":evidence});
+    let supports = json!([{"relation":"supports","first":1,"last":1}]);
+    let request = finish_indexed_atoms(
+        &fixture,
+        &store,
+        &run,
+        &mut budget,
+        &unit,
+        vec![
+            atom("First sentence.", "statement", supports.clone()),
+            atom("No support.", "statement", json!([])),
+            atom("Incomplete value.", "comparison_value", supports),
+        ],
+        false,
+    );
+    compile::finish_run(&store, &run).unwrap();
+    drop(store);
+    let store = Store::open(&fixture.project).unwrap().unwrap();
+    let summary = store.summary(&run).unwrap();
+    assert_eq!(
+        (
+            summary.dispositions,
+            summary.rejected_candidates,
+            summary.atoms,
+            summary.concepts,
+            summary.evidence
+        ),
+        (3, 3, 0, 0, 0)
+    );
+    let saved = store.query(&run, "dispositions", 0, 3, &request).unwrap();
+    let rows = saved["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row["original_ordinal"], index + 1);
+        assert_eq!(row["disposition"], "rejected");
+        assert_eq!(row["evidence_location"], "not_confirmed");
+        assert!(row["local_id"].is_null() && row["atom_id"].is_null());
+        assert_eq!(
+            row["rejection"]["code"],
+            if index == 1 {
+                "EXTRACT_SUPPORT"
+            } else {
+                "EXTRACT_MEASUREMENT"
+            }
+        );
+    }
+    let output = fixture._temp.path().join("batch-rejected");
+    compile::export(&fixture.project, &run, &output).unwrap();
+    assert_eq!(index_lines(&output, "dispositions"), *rows);
+    assert!(index_lines(&output, "note-blocks").is_empty());
+}
+
+#[test]
 fn missing_support_is_rejected_in_place_and_survives_reopen_and_export() {
     for mixed in [true, false] {
         let mut fixture = Fixture::new(&[("First sentence.\nSecond sentence.\n", "text_ready")]);
@@ -161,6 +352,15 @@ fn missing_support_is_rejected_in_place_and_survives_reopen_and_export() {
         assert_eq!(index_lines(&output, "dispositions"), *rows);
         let notes = index_lines(&output, "note-blocks");
         if mixed {
+            let atoms = index_lines(&output, "atoms");
+            assert_eq!(atoms.len(), 2);
+            for (index, ordinal) in [0, 4].into_iter().enumerate() {
+                assert_eq!(atoms[index]["atom_id"], rows[ordinal]["atom_id"]);
+                assert_eq!(
+                    atoms[index]["content"],
+                    ["First sentence.", "Second sentence."][index]
+                );
+            }
             let page = &index_lines(&output, "pages")[0];
             assert_eq!(
                 page["partial_rejections"][0]["detail"]["rejected_ordinals"],

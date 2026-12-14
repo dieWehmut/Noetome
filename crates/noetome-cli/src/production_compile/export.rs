@@ -1,4 +1,7 @@
 use super::*;
+mod by_concept;
+#[cfg(test)]
+mod t02_tests;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -892,26 +895,37 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
         overview
             .write_all("# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n".as_bytes())
             .map_err(|e| ProjectError::io(&output, e))?;
-        for note in render_notes(
+        let mut total_block_bytes = 0u64;
+        let mut total_blocks = 0usize;
+        render_notes(
             &truth.concepts,
             &truth.atoms,
             &truth.evidence_by_id,
             precise,
-        )? {
-            let path = output.join(&note.path);
-            save_artifact(&path, note.body.as_bytes())?;
-            manifest.push(json!({"path":note.path,"fingerprint":fingerprint(&path)?}));
-            for block in &note.blocks {
-                line(&mut blocks, block)?;
-            }
-            line(
-                &mut notes_index,
-                &json!({"note_id":note.note_id,"revision":note.revision,"title":note.title,
-                    "path":note.path,"blocks":note.blocks.len() as u64}),
-            )?;
-            writeln!(overview, "- [{}]({})", text_literal(&note.title), note.path)
-                .map_err(|e| ProjectError::io(&output, e))?;
-        }
+            |note| {
+                // A shared claim can contribute to many notes. Bound the actual
+                // expanded block index before publishing each additional note.
+                for block in &note.blocks {
+                    let raw =
+                        serde_json::to_string(block).map_err(|_| integrity("笔记块无法编码。"))?;
+                    total_blocks += 1;
+                    total_block_bytes += raw.len() as u64 + 1;
+                    if raw.len() > MAX_INDEX_LINE_BYTES
+                        || total_block_bytes > MAX_INDEX_BYTES
+                        || total_blocks > MAX_INDEX_ROWS
+                    {
+                        return Err(integrity("笔记块索引超过允许的大小或行数上限。"));
+                    }
+                    writeln!(blocks, "{raw}").map_err(|e| ProjectError::io(&index, e))?;
+                }
+                let path = output.join(&note.path);
+                save_artifact(&path, note.body.as_bytes())?;
+                manifest.push(json!({"path":note.path,"fingerprint":fingerprint(&path)?}));
+                line(&mut notes_index, &note.index_entry())?;
+                writeln!(overview, "- [{}]({})", text_literal(&note.title), note.path)
+                    .map_err(|e| ProjectError::io(&output, e))
+            },
+        )?;
         for (path, file) in [
             (index.join("note-blocks.ndjson"), blocks),
             (index.join("notes.ndjson"), notes_index),
@@ -1554,6 +1568,7 @@ pub(super) struct ExportTruth {
     dispositions: Vec<Value>,
     concepts: Vec<Value>,
     atoms: Vec<Value>,
+    atom_concepts: BTreeMap<String, BTreeSet<String>>,
     evidence_by_id: BTreeMap<String, Value>,
     unit_by_id: BTreeMap<String, Value>,
 }
@@ -1623,6 +1638,7 @@ fn load_export_truth(
         dispositions: query_all(snapshot, run_id, "dispositions")?,
         concepts,
         atoms,
+        atom_concepts: snapshot.atom_concept_links(run_id)?,
         evidence_by_id,
         unit_by_id,
     })
@@ -1636,17 +1652,11 @@ fn load_export_truth_from_store(project: &Path, run_id: &str) -> Result<ExportTr
 
 type UnitTruth = ExportTruth;
 
-fn load_unit_truth_from_store(project: &Path, run_id: &str) -> Result<UnitTruth, ProjectError> {
-    load_export_truth_from_store(project, run_id)
-}
-
-fn load_atom_concept_truth(
-    project: &Path,
-    run_id: &str,
-) -> Result<BTreeMap<String, BTreeSet<String>>, ProjectError> {
-    let store = required(project)?;
-    let snapshot = store.read_snapshot()?;
-    snapshot.atom_concept_links(run_id)
+fn check_note_size(body: &str) -> Result<(), ProjectError> {
+    if body.len() as u64 > MAX_NOTE_BYTES {
+        return Err(integrity("生成的笔记正文超过允许的大小上限。"));
+    }
+    Ok(())
 }
 
 fn append_precise_details(
@@ -1695,6 +1705,7 @@ fn append_precise_details(
             let _ = writeln!(text, "测量条件：{}。\n", conditions.join("；"));
         }
     }
+    check_note_size(text)?;
     for link in atom["evidence_links"]
         .as_array()
         .ok_or_else(|| error("COMPILE_EXPORT", "原子证据关系不可读。"))?
@@ -1722,6 +1733,7 @@ fn append_precise_details(
             "{relation}（物理页 {number}）：{}\n",
             precise_literal(quote)
         );
+        check_note_size(text)?;
     }
     Ok(())
 }
@@ -1735,15 +1747,23 @@ struct RenderedNote {
     blocks: Vec<Value>,
 }
 
+impl RenderedNote {
+    fn index_entry(&self) -> Value {
+        json!({"note_id":self.note_id,"revision":self.revision,"title":self.title,
+               "path":self.path,"blocks":self.blocks.len() as u64})
+    }
+}
+
 fn render_notes(
     concepts: &[Value],
     atoms: &[Value],
     evidence_by_id: &BTreeMap<String, Value>,
     precise: bool,
-) -> Result<Vec<RenderedNote>, ProjectError> {
-    let mut emitted_atoms = BTreeSet::<String>::new();
+    mut visit: impl FnMut(RenderedNote) -> Result<(), ProjectError>,
+) -> Result<(), ProjectError> {
+    let mut by_concept = by_concept::group(concepts, atoms, precise)?;
+    let mut legacy_emitted = BTreeSet::new();
     let text_literal = if precise { precise_literal } else { literal };
-    let mut notes = Vec::new();
     for concept in concepts {
         let id = concept["concept_id"]
             .as_str()
@@ -1768,6 +1788,10 @@ fn render_notes(
         if !aliases.is_empty() {
             let _ = writeln!(body, "相关称谓：{}。\n", aliases.join("、"));
         }
+        check_note_size(&body)?;
+        let members = by_concept
+            .remove(id)
+            .ok_or_else(|| integrity("概念关联索引缺失。"))?;
         let mut ordinal = 0u64;
         let mut blocks = Vec::new();
         let sections: &[(&str, &str)] = if precise {
@@ -1781,25 +1805,17 @@ fn render_notes(
         };
         for &(kind, heading) in sections {
             let mut heading_written = false;
-            for atom in atoms {
-                if (!precise && atom["kind"] != kind)
-                    || !atom["concept_ids"]
-                        .as_array()
-                        .is_some_and(|ids| ids.iter().any(|c| c == id))
-                {
+            for &atom in &members {
+                if !precise && atom["kind"] != kind {
                     continue;
                 }
                 let atom_id = atom["atom_id"]
                     .as_str()
                     .ok_or_else(|| error("COMPILE_EXPORT", "原子身份缺失。"))?;
-                if atom_id.is_empty()
-                    || atom_id
-                        .chars()
-                        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
-                {
+                if !valid_marker_atom_id(atom_id) {
                     return Err(error("COMPILE_EXPORT", "原子身份不能写入笔记块标记。"));
                 }
-                if !emitted_atoms.insert(atom_id.to_string()) {
+                if !precise && !legacy_emitted.insert(atom_id) {
                     continue;
                 }
                 if !heading_written {
@@ -1824,6 +1840,7 @@ fn render_notes(
                 if !qualifiers.is_empty() {
                     let _ = writeln!(body, "适用条件、单位与例外：{}。\n", qualifiers.join("；"));
                 }
+                check_note_size(&body)?;
                 if precise {
                     append_precise_details(&mut body, atom, evidence_by_id)?;
                 }
@@ -1832,16 +1849,16 @@ fn render_notes(
                 ordinal += 1;
             }
         }
-        notes.push(RenderedNote {
+        visit(RenderedNote {
             note_id: id.to_string(),
             revision: concept["revision"].clone(),
             title: title.to_string(),
             path,
             body,
             blocks,
-        });
+        })?;
     }
-    Ok(notes)
+    Ok(())
 }
 
 fn page_text_slice<'a>(
@@ -2010,19 +2027,7 @@ pub(super) fn validate_export_bundle_with_project(
         (false, true) => BundlePhase::Final,
         (false, false) => BundlePhase::PreManifest,
     };
-    let unit_truth = match project {
-        Some(project) => Some(load_unit_truth_from_store(project, run_id)?),
-        None => None,
-    };
-    validate_export_bundle_phase(
-        project,
-        output,
-        run_id,
-        summary,
-        manifest,
-        unit_truth.as_ref(),
-        phase,
-    )
+    validate_export_bundle_phase(project, output, run_id, summary, manifest, None, phase)
 }
 
 pub(super) fn validate_publish_bundle(
@@ -2067,7 +2072,7 @@ fn validate_export_bundle_phase(
         return Err(integrity("导出摘要与运行身份不一致。"));
     }
     let stored = match project {
-        Some(project) if unit_truth.is_none() && summary.dispositions > 0 => {
+        Some(project) if unit_truth.is_none() => {
             Some(load_export_truth_from_store(project, run_id)?)
         }
         _ => None,
@@ -2307,11 +2312,10 @@ fn validate_dispositions(
         let mut rejected = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             if !canonical_uuid(request)
-                || row["schema_version"] != 1
+                || !model::disposition_evidence_matches(row)
                 || row["run_id"] != run_id
                 || row["original_count"] != rows.len()
                 || row["original_ordinal"] != index + 1
-                || row["semantic_status"] != "unverified"
                 || [
                     "unit_id",
                     "source_id",
@@ -2328,11 +2332,7 @@ fn validate_dispositions(
                 return Err(integrity("候选处置的请求、来源、原始序号或分母不一致。"));
             }
             match row["disposition"].as_str() {
-                Some("accepted")
-                    if row["rejection"].is_null()
-                        && row["evidence_location"] == "located"
-                        && row["local_id"] == format!("compact-atom-{}", accepted + 1) =>
-                {
+                Some("accepted") if row["local_id"] == format!("compact-atom-{}", accepted + 1) => {
                     let (position, atom) = atoms
                         .remove(&Some(field_nonempty_str(row, "atom_id")?))
                         .ok_or_else(|| integrity("接受处置未唯一绑定导出原子。"))?;
@@ -2353,16 +2353,7 @@ fn validate_dispositions(
                     previous_atom = Some(position);
                     accepted += 1;
                 }
-                Some("rejected")
-                    if row["atom_id"].is_null()
-                        && row["local_id"].is_null()
-                        && matches!(
-                            row["evidence_location"].as_str(),
-                            Some("invalid" | "not_confirmed")
-                        ) =>
-                {
-                    field_nonempty_str(&row["rejection"], "code")?;
-                    field_nonempty_str(&row["rejection"], "reason")?;
+                Some("rejected") if row["atom_id"].is_null() && row["local_id"].is_null() => {
                     rejected.push(field_u32(row, "original_ordinal")?);
                 }
                 _ => return Err(integrity("候选接受映射或拒绝原因无效。")),
@@ -2398,6 +2389,7 @@ fn validate_export_indexes(
     declared: &BTreeMap<String, (u64, String)>,
     unit_truth: Option<&UnitTruth>,
 ) -> Result<(), ProjectError> {
+    let precise = precise_request(summary);
     let mut truth = project.map(PageTruthCache::new);
     let mut page_order = Vec::<(String, u32)>::new();
     let index = output.join(".noetome-index");
@@ -2480,7 +2472,9 @@ fn validate_export_indexes(
             if !concept_ids.contains(concept) {
                 return Err(integrity(format!("原子引用未知概念：{concept}。")));
             }
-            associated.insert(concept.to_string());
+            if !associated.insert(concept.to_string()) && precise {
+                return Err(integrity(format!("原子概念关联重复：{id}。")));
+            }
         }
         let links = field_array(row, "evidence_links")?;
         let mut seen_links = BTreeSet::new();
@@ -2508,26 +2502,8 @@ fn validate_export_indexes(
         atom_concepts.insert(id.to_string(), associated);
         atom_links.insert(id.to_string(), links.clone());
     }
-    if let Some(project) = project {
-        let stored = load_atom_concept_truth(project, run_id)?;
-        let mut mismatch = None;
-        for (id, links) in &atom_concepts {
-            if stored.get(id) != Some(links) {
-                mismatch = Some(id.clone());
-                break;
-            }
-        }
-        if mismatch.is_none() {
-            for id in stored.keys() {
-                if !atom_concepts.contains_key(id) {
-                    mismatch = Some(id.clone());
-                    break;
-                }
-            }
-        }
-        if let Some(id) = mismatch {
-            return Err(integrity(format!("原子概念关联与编译库不一致：{id}。")));
-        }
+    if unit_truth.is_some_and(|saved| saved.atom_concepts != atom_concepts) {
+        return Err(integrity("原子概念关联与编译库不一致。"));
     }
     let mut evidence_by_id = BTreeMap::new();
     for row in &evidence {
@@ -3074,29 +3050,46 @@ fn validate_export_indexes(
         {
             return Err(integrity(format!("笔记块数与笔记索引不一致：{note_id}。")));
         }
-        let blocks = blocks_by_note.get(note_id);
-        for ordinal in 0..*expected_blocks {
-            if !blocks.is_some_and(|blocks| blocks.iter().any(|(value, _)| *value == ordinal)) {
-                return Err(integrity(format!("笔记块序号不连续：{note_id}。")));
-            }
-        }
-        if blocks.is_some_and(|blocks| {
+        if blocks_by_note.get(note_id).is_some_and(|blocks| {
             blocks
                 .iter()
-                .map(|(ordinal, _)| *ordinal)
-                .collect::<BTreeSet<_>>()
-                .len()
-                != blocks.len()
+                .enumerate()
+                .any(|(index, (ordinal, _))| *ordinal != index as u64)
         }) {
-            return Err(integrity(format!("笔记块序号重复：{note_id}。")));
+            return Err(integrity(format!("笔记块序号不连续：{note_id}。")));
         }
     }
-    if atom_block_counts.len() != atom_revisions.len()
-        || atom_block_counts.values().any(|count| *count != 1)
-    {
-        return Err(integrity("原子与笔记块不是一一对应。"));
+    if precise {
+        // A bundle without a project can still be checked for internal
+        // consistency. Publication always binds the indexes to the snapshot.
+        let standalone;
+        let evidence = if let Some(saved) = unit_truth {
+            if saved.concepts != concepts
+                || saved.atoms != atoms
+                || saved.evidence_by_id.len() != evidence_by_id.len()
+                || evidence_by_id
+                    .iter()
+                    .any(|(id, row)| saved.evidence_by_id.get(*id) != Some(*row))
+            {
+                return Err(integrity("概念、原子或证据索引与编译快照不一致。"));
+            }
+            &saved.evidence_by_id
+        } else {
+            standalone = evidence_by_id
+                .iter()
+                .map(|(key, row)| (key.to_string(), (*row).clone()))
+                .collect();
+            &standalone
+        };
+        validate_precise_notes(output, &concepts, &atoms, evidence, &notes, &note_blocks)?;
+    } else {
+        if atom_block_counts.len() != atom_revisions.len()
+            || atom_block_counts.values().any(|count| *count != 1)
+        {
+            return Err(integrity("原子与笔记块不是一一对应。"));
+        }
+        validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
     }
-    validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
     validate_source_index(output, run_id, summary)?;
     validate_overview_links(output, declared, &note_paths)?;
     let mut expected_paths = canonical_expected_paths(&concept_ids, precise_request(summary));
@@ -3137,7 +3130,6 @@ fn validate_export_indexes(
             extra.join("、")
         )));
     }
-    let precise = precise_request(summary);
     let locations = validate_source_locations(
         truth.as_mut(),
         output,
@@ -3159,6 +3151,45 @@ fn validate_export_indexes(
         precise,
     )?;
     validate_scope_report(output, run_id, summary, declared, &expected_paths)?;
+    Ok(())
+}
+
+/// Reproduce one note at a time. Neither a marker nor a matching file
+/// fingerprint is sufficient to establish the content of a claim.
+fn validate_precise_notes(
+    output: &Path,
+    concepts: &[Value],
+    atoms: &[Value],
+    evidence: &BTreeMap<String, Value>,
+    notes: &[Value],
+    blocks: &[Value],
+) -> Result<(), ProjectError> {
+    let mut rows = notes.iter();
+    let mut block_rows = blocks.iter();
+    render_notes(concepts, atoms, evidence, true, |note| {
+        if rows.next() != Some(&note.index_entry())
+            || note
+                .blocks
+                .iter()
+                .any(|block| block_rows.next() != Some(block))
+        {
+            return Err(integrity(format!(
+                "笔记或块与原子关联、顺序或内容不一致：{}。",
+                note.path
+            )));
+        }
+        let actual = read_bounded(&output.join(&note.path), MAX_NOTE_BYTES, "笔记正文")?;
+        if actual != note.body.as_bytes() {
+            return Err(integrity(format!(
+                "笔记正文与精确主张不一致：{}。",
+                note.path
+            )));
+        }
+        Ok(())
+    })?;
+    if rows.next().is_some() || block_rows.next().is_some() {
+        return Err(integrity("索引包含额外的笔记或块。"));
+    }
     Ok(())
 }
 
