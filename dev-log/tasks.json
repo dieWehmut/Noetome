@@ -6018,7 +6018,7 @@
       "id": "B20-T02",
       "title": "当前章文本主张、证据与笔记修复",
       "batch": "B20Q",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B20-T01",
         "B20-R02"
@@ -6101,6 +6101,24 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "离线章节回读已交付，见 doc/validation/B20-T02.md。冻结版本 4b645f94 通过独立只读审查。实核 23 页、173 条参考、176 段引文和 630 个链接，Windows 权限及逐字节重建通过。WSL 全套 Python 1662 通过、56 跳过，T02 专项 WSL 98 通过、Windows 77 通过及 21 跳过。14 条必要缺口中，48 个入样单元合并后完整覆盖 4 条引文、部分覆盖 7 条、未涉及 3 条。具名签署仍为文本 0/173、全表 0/269，无人工有效分母。第 127 次后保持停机，真实复测未获授权、未执行。T03 依赖未解除。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-15T04:19:28Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "人工签署和产品停机仍阻断正式复测。本轮只推进独立的离线具名复核工作副本，保留历史原件与盲审隔离。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-15T04:19:28Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "逐条联读已冻结的原页、参考、历史候选和证据，支持本地未签意见的分次保存、严格回读与交接，验证真实材料和合成交互。不计为人工验收。",
           "validation": [],
           "artifacts": []
         }
