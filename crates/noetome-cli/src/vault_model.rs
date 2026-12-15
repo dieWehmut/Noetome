@@ -8,6 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+mod links;
+mod transition;
+mod wiki;
+pub(crate) use transition::{compare_links, projected_links};
+
 /// 作者包与候选操作共用的策略标识。
 pub const POLICY: &str = "managed-vault-update-v1";
 /// 计划原文、批准文件与操作清单的上限。
@@ -159,7 +164,7 @@ impl Author {
                     format!("托管笔记必须是Markdown：{}。", member.path),
                 ));
             }
-            if !seen.insert(member.path.clone()) {
+            if !seen.insert(member.path.to_lowercase()) {
                 return Err(Refusal::new(
                     CANDIDATE_INVALID,
                     format!("托管路径重复声明：{}。", member.path),
@@ -176,7 +181,7 @@ impl Author {
                     "当前只支持已确认的 image/png 附件。",
                 ));
             }
-            if !seen.insert(resource.path.clone()) {
+            if !seen.insert(resource.path.to_lowercase()) {
                 return Err(Refusal::new(
                     CANDIDATE_INVALID,
                     format!("托管路径重复声明：{}。", resource.path),
@@ -348,6 +353,8 @@ pub struct Analysis {
     pub final_bytes: BTreeMap<String, Option<Vec<u8>>>,
     /// 最终内容里实际存在的链接，用于暂存后逐项对账。
     pub final_links: Vec<ResolvedLink>,
+    /// 直接指向被改文件的来源和改写文件所引用的目标。只做绑定，不可写。
+    pub link_dependencies: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -413,9 +420,9 @@ fn check_relative(path: &str) -> Result<(), Refusal> {
     if path.is_empty()
         || path.starts_with('/')
         || path.contains('\\')
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
+        || path.split('/').any(|part| {
+            part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".obsidian")
+        })
     {
         return Err(Refusal::new(
             PATH_OUTSIDE,
@@ -442,7 +449,7 @@ fn check_digest(digest: &str) -> Result<(), Refusal> {
 /// 从Markdown正文里抽取站内链接目标（原样，未解析）。
 ///
 /// 只认 `[文本](目标)`；外部URL、纯锚点与空目标不算托管集合内的链接。
-pub fn link_targets(text: &str) -> Vec<String> {
+fn link_targets(text: &str) -> Result<Vec<String>, Refusal> {
     let mut out = Vec::new();
     let mut cursor = 0;
     while let Some(offset) = text[cursor..].find("](") {
@@ -459,11 +466,17 @@ pub fn link_targets(text: &str) -> Vec<String> {
         if target.is_empty() {
             continue;
         }
+        if out.len() >= 32768 || target.len() > 4096 {
+            return Err(Refusal::new(
+                CANDIDATE_INVALID,
+                "笔记的 Markdown 链接数量或目标长度超限。",
+            ));
+        }
         out.push(target.to_owned());
     }
     out.sort();
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// 把链接目标解析成托管根内的相对路径。
@@ -522,8 +535,20 @@ pub fn analyze(
     let notes = author.notes_set();
     let allowed_ops: BTreeSet<&str> = author.operations.iter().map(String::as_str).collect();
 
-    let mut introduced = BTreeSet::new();
+    let mut destinations: BTreeSet<_> = managed.iter().map(|p| p.to_lowercase()).collect();
+    let mut moved = BTreeSet::new();
     for operation in &candidate.operations {
+        if let Operation::Rename { from, to } = operation {
+            if !destinations.insert(to.to_lowercase()) || !moved.insert(from) {
+                return Err(Refusal::new(MANAGED_CONFLICT, "重命名重复或目标已被占用。"));
+            }
+            if notes.contains(from) != to.ends_with(".md") {
+                return Err(Refusal::new(
+                    CANDIDATE_INVALID,
+                    "重命名不能切换笔记和附件类型。",
+                ));
+            }
+        }
         if !allowed_ops.contains(operation.kind()) {
             return Err(Refusal::new(
                 PATH_OUTSIDE,
@@ -534,7 +559,6 @@ pub fn analyze(
             check_relative(&path)?;
             let is_target = matches!(operation, Operation::Rename { to, .. } if &path == to);
             if is_target {
-                introduced.insert(path);
                 continue;
             }
             if !managed.contains(&path) {
@@ -560,12 +584,16 @@ pub fn analyze(
         }
     }
 
-    // 一个路径最多被一个操作声明为目标，且重命名不得与既有托管路径或另一次重命名冲突。
-    for path in &introduced {
-        if managed.contains(path) {
+    // 重命名已经提供目标的新字节，不能同时在原位置再次写入。
+    for path in &moved {
+        if candidate
+            .operations
+            .iter()
+            .any(|op| op.candidate_path() == Some(path.as_str()))
+        {
             return Err(Refusal::new(
                 MANAGED_CONFLICT,
-                format!("重命名目标 {path} 已属于托管集合。"),
+                format!("重命名来源 {path} 不能再次写入。"),
             ));
         }
     }
@@ -643,102 +671,7 @@ pub fn analyze(
         .map(|(path, _)| path.clone())
         .collect();
 
-    // 链接：只拒绝本次新造成的断链，既有断链保持原样并记录。
-    let mut final_links = Vec::new();
-    let mut broken: BTreeSet<String> = BTreeSet::new();
-    for path in final_paths.iter().filter(|path| notes.contains(*path)) {
-        let Some(Some(bytes)) = final_bytes.get(path) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(bytes).to_string();
-        for raw in link_targets(&text) {
-            let Some(resolved) = resolve_link(path, &raw) else {
-                continue;
-            };
-            let present = final_paths.contains(&resolved);
-            if !present {
-                broken.insert(format!("{path}→{raw}"));
-            }
-            final_links.push(ResolvedLink {
-                from: path.clone(),
-                raw,
-                resolves_to: resolved,
-                present,
-            });
-        }
-    }
-    // 当前磁盘上已经断链的引用不算本次回归。
-    let mut pre_broken: BTreeSet<String> = BTreeSet::new();
-    for path in managed.iter().filter(|path| notes.contains(*path)) {
-        let Some(bytes) = current.get(path) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(bytes).to_string();
-        for raw in link_targets(&text) {
-            if resolve_link(path, &raw).is_some_and(|resolved| !current.contains_key(&resolved)) {
-                pre_broken.insert(format!("{path}→{raw}"));
-            }
-        }
-    }
-    let newly_broken: Vec<&String> = broken.difference(&pre_broken).collect();
-    if !newly_broken.is_empty() {
-        let mut detail: Vec<&str> = newly_broken.iter().map(|value| value.as_str()).collect();
-        detail.sort();
-        return Err(Refusal::new(
-            LINK_WOULD_BREAK,
-            format!("候选会使这些引用失去目标：{}。", detail.join("、")),
-        ));
-    }
-    // 作者显式声明的链接必须仍然指向同一个逻辑目标。
-    //
-    // 目标可能被本计划重命名，所以「同一个目标」指重命名之后的路径；把
-    // 声明路径按重命名映射前移，再看候选正文是否仍然解析到它。
-    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
-    for operation in &candidate.operations {
-        if let Operation::Rename { from, to } = operation {
-            renamed.insert(from.clone(), to.clone());
-        }
-    }
-    let moved = |path: &str| -> String {
-        renamed
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| path.to_owned())
-    };
-    for declared in &author.links {
-        let from = moved(&declared.from);
-        if !final_paths.contains(&from) {
-            continue;
-        }
-        let Some(Some(bytes)) = final_bytes.get(&from) else {
-            continue;
-        };
-        let expected = moved(&declared.resolves_to);
-        let text = String::from_utf8_lossy(bytes).to_string();
-        let still_declared = link_targets(&text)
-            .into_iter()
-            .any(|raw| resolve_link(&from, &raw).as_deref() == Some(expected.as_str()));
-        if still_declared {
-            continue;
-        }
-        let was_declared = current
-            .get(&declared.from)
-            .map(|bytes| String::from_utf8_lossy(bytes).to_string())
-            .unwrap_or_default();
-        let had = link_targets(&was_declared).into_iter().any(|raw| {
-            resolve_link(&declared.from, &raw).as_deref() == Some(declared.resolves_to.as_str())
-        });
-        if had {
-            return Err(Refusal::new(
-                LINK_WOULD_BREAK,
-                format!(
-                    "声明链接 {}→{} 在候选中失去目标 {expected}。",
-                    declared.from, declared.resolves_to
-                ),
-            ));
-        }
-    }
-    final_links.sort();
+    let link_change = compare_links(author, current, &final_bytes, &candidate.operations)?;
 
     // 影响清单：逐操作、逐类别累加，最后排序去重。
     let mut impacts: BTreeSet<Impact> = BTreeSet::new();
@@ -779,23 +712,9 @@ pub fn analyze(
         if before != after {
             impacts.insert(Impact::new(IMPACT_BODY, path, "内容字节变化"));
         }
-        let before_links: BTreeSet<String> = before
-            .map(|bytes| {
-                link_targets(&String::from_utf8_lossy(bytes))
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let after_links: BTreeSet<String> = after
-            .map(|bytes| {
-                link_targets(&String::from_utf8_lossy(bytes))
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if before_links != after_links {
-            impacts.insert(Impact::new(IMPACT_LINK, path, "链接集合变化"));
-        }
+    }
+    for path in &link_change.changed {
+        impacts.insert(Impact::new(IMPACT_LINK, path, "链接集合变化"));
     }
     for path in &final_paths {
         if !notes.contains(path) && !baseline.contains_key(path) {
@@ -865,7 +784,8 @@ pub fn analyze(
         entries,
         final_paths,
         final_bytes,
-        final_links,
+        final_links: link_change.links,
+        link_dependencies: link_change.dependencies,
     })
 }
 
@@ -873,6 +793,9 @@ pub fn analyze(
 pub fn canonical_impacts(impacts: &[Impact]) -> String {
     serde_json::to_string(impacts).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod reading_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1078,7 +1001,7 @@ mod tests {
     #[test]
     fn link_parsing_ignores_external_and_anchor_targets() {
         assert_eq!(
-            link_targets("[甲](甲.md)\n[乙](https://example.test)\n[丙](#标题)\n"),
+            link_targets("[甲](甲.md)\n[乙](https://example.test)\n[丙](#标题)\n").unwrap(),
             vec!["甲.md".to_owned()]
         );
         assert_eq!(

@@ -1,0 +1,153 @@
+//! 计划和回滚使用同一套链接判据。路径与目标分开比较，避免拼接标识发生碰撞。
+use super::{
+    Author, DeclaredLink, LINK_WOULD_BREAK, Operation, Refusal, ResolvedLink, links::collect_links,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Files = BTreeMap<String, Vec<u8>>;
+type Landing = BTreeMap<String, Option<Vec<u8>>>;
+
+pub(crate) struct LinkChange {
+    pub(crate) links: Vec<ResolvedLink>,
+    pub(crate) changed: BTreeSet<String>,
+    pub(crate) dependencies: BTreeSet<String>,
+}
+
+pub(crate) fn projected_links(
+    author: &Author,
+    landing: &Landing,
+    operations: &[Operation],
+) -> Result<Vec<ResolvedLink>, Refusal> {
+    let mut notes = author.notes_set();
+    for op in operations {
+        if let Operation::Rename { from, to } = op
+            && notes.remove(from)
+        {
+            notes.insert(to.clone());
+        }
+    }
+    collect_links(
+        landing
+            .iter()
+            .filter_map(|(path, body)| Some((path.as_str(), body.as_deref()?))),
+        &notes,
+    )
+}
+
+fn anchor(raw: &str) -> Option<&str> {
+    let target = raw
+        .strip_prefix("[[")
+        .and_then(|r| r.strip_suffix("]]"))
+        .unwrap_or(raw);
+    target
+        .split('|')
+        .next()?
+        .split_once('#')
+        .map(|(_, id)| id.trim())
+}
+
+fn lost_declaration(
+    before: &[ResolvedLink],
+    after: &[ResolvedLink],
+    declared: &DeclaredLink,
+    renamed: &BTreeMap<&str, &str>,
+) -> bool {
+    let matches = |items: &[ResolvedLink], from: &str, to: &str| {
+        let start = items.partition_point(|link| link.from.as_str() < from);
+        items[start..]
+            .iter()
+            .take_while(|link| link.from == from)
+            .any(|link| {
+                link.present
+                    && link.resolves_to == to
+                    && anchor(&declared.raw).is_none_or(|id| anchor(&link.raw) == Some(id))
+            })
+    };
+    let from = declared.from.as_str();
+    let to = declared.resolves_to.as_str();
+    matches(before, from, to)
+        && !matches(
+            after,
+            renamed.get(from).copied().unwrap_or(from),
+            renamed.get(to).copied().unwrap_or(to),
+        )
+}
+
+pub(crate) fn compare_links(
+    author: &Author,
+    current: &Files,
+    landing: &Landing,
+    operations: &[Operation],
+) -> Result<LinkChange, Refusal> {
+    let before = collect_links(
+        current.iter().map(|(p, b)| (p.as_str(), b.as_slice())),
+        &author.notes_set(),
+    )?;
+    let after = projected_links(author, landing, operations)?;
+    let renamed: BTreeMap<_, _> = operations
+        .iter()
+        .filter_map(|op| match op {
+            Operation::Rename { from, to } => Some((from.as_str(), to.as_str())),
+            _ => None,
+        })
+        .collect();
+    // 缺失链接必须和原现场的来源、写法、目标、状态全部相同。旧断链不能替新断链抵数。
+    if let Some(link) = after
+        .iter()
+        .find(|l| !l.present && before.binary_search(l).is_err())
+    {
+        return Err(Refusal::new(
+            LINK_WOULD_BREAK,
+            format!("候选中的引用没有唯一目标：{} → {}。", link.from, link.raw),
+        ));
+    }
+    for declared in &author.links {
+        if lost_declaration(&before, &after, declared, &renamed) {
+            return Err(Refusal::new(
+                LINK_WOULD_BREAK,
+                format!(
+                    "候选未保留已声明的引用：{} → {}。",
+                    declared.from, declared.raw
+                ),
+            ));
+        }
+    }
+    for op in operations {
+        if let Operation::Link { path, target } = op
+            && !after
+                .iter()
+                .any(|l| l.present && l.from == *path && l.resolves_to == *target)
+        {
+            return Err(Refusal::new(
+                LINK_WOULD_BREAK,
+                format!("未找到所列的新增链接：{path} → {target}。"),
+            ));
+        }
+    }
+    let old: BTreeSet<_> = before.iter().collect();
+    let new: BTreeSet<_> = after.iter().collect();
+    let changed: BTreeSet<_> = old
+        .symmetric_difference(&new)
+        .map(|l| l.from.clone())
+        .collect();
+
+    // 对改写集合只扩一跳，同时覆盖增加、保留和移除的引用。只绑定托管内的有效路径，
+    // 禁止把来自正文的任意原始路径传给文件系统。
+    let touched: BTreeSet<_> = landing
+        .iter()
+        .filter(|(path, bytes)| bytes.as_ref() != current.get(*path))
+        .map(|(path, _)| path)
+        .collect();
+    let mut dependencies = BTreeSet::new();
+    for link in before.iter().chain(&after).filter(|l| l.present) {
+        if touched.contains(&link.from) || touched.contains(&link.resolves_to) {
+            dependencies.insert(link.from.clone());
+            dependencies.insert(link.resolves_to.clone());
+        }
+    }
+    Ok(LinkChange {
+        links: after,
+        changed,
+        dependencies,
+    })
+}

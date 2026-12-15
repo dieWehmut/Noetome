@@ -20,7 +20,7 @@ use crate::vault_model::{
     Analysis, Author, CANDIDATE_MISSING, Candidate, DELETE_NEEDS_FLAG, Entry, EntryAction,
     IMPACT_ATTACHMENT, IMPACT_BODY, IMPACT_LINK, Impact, MAX_FILE_BYTES, MAX_PLAN_BYTES, Operation,
     PATH_OUTSIDE, POLICY, ROLLBACK_CONFLICT, ResolvedLink, analyze, canonical_impacts,
-    link_targets, resolve_link,
+    compare_links, projected_links,
 };
 use crate::vault_store::{
     BASELINE, RELEASE_CANDIDATE, RELEASE_LOG, RELEASE_RECORD, SCHEMA_VERSION, StampSlot, VAULT,
@@ -810,8 +810,8 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
             ),
         ));
     }
-    let links = collect_links(&store.author, &landing, &final_paths);
-    if normalized_links(&links) != normalized_links(&payload.final_links) {
+    let links = projected_links(&store.author, &landing, &payload.operations).map_err(refuse)?;
+    if links != payload.final_links {
         return Err(error(
             "VAULT_STAGE_MISMATCH",
             "暂存后重建的链接解析与计划不一致；vault 未写入任何字节，请重新 plan。",
@@ -1058,8 +1058,9 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         .filter(|(_, bytes)| bytes.is_some())
         .map(|(path, _)| path.clone())
         .collect();
-    let final_links = collect_links(&store.author, &landing, &final_paths);
-    let mut affected: BTreeSet<String> = BTreeSet::new();
+    let changes = compare_links(&store.author, &current, &landing, &[]).map_err(refuse)?;
+    let final_links = changes.links;
+    let mut affected = changes.dependencies;
     for entry in &entries {
         affected.insert(entry.path.clone());
     }
@@ -1179,7 +1180,7 @@ fn candidate_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, ProjectErro
 }
 
 fn affected_paths(analysis: &Analysis) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+    let mut out = analysis.link_dependencies.clone();
     for entry in &analysis.entries {
         out.insert(entry.path.clone());
     }
@@ -1316,50 +1317,6 @@ fn validate_png(bytes: &[u8]) -> Result<(), String> {
         .map_err(|failure| failure.to_string())?;
     reader.finish().map_err(|failure| failure.to_string())?;
     Ok(())
-}
-
-fn normalized_links(links: &[ResolvedLink]) -> Vec<(String, String, String, bool)> {
-    let mut out: Vec<(String, String, String, bool)> = links
-        .iter()
-        .map(|link| {
-            (
-                link.from.clone(),
-                link.raw.clone(),
-                link.resolves_to.clone(),
-                link.present,
-            )
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-fn collect_links(
-    author: &Author,
-    state: &BTreeMap<String, Option<Vec<u8>>>,
-    paths: &BTreeSet<String>,
-) -> Vec<ResolvedLink> {
-    let notes = author.notes_set();
-    let mut links: Vec<ResolvedLink> = Vec::new();
-    for path in paths.iter().filter(|path| notes.contains(*path)) {
-        let Some(Some(bytes)) = state.get(path) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(bytes);
-        for raw in link_targets(&text) {
-            let Some(resolved) = resolve_link(path, &raw) else {
-                continue;
-            };
-            links.push(ResolvedLink {
-                from: path.clone(),
-                raw: raw.clone(),
-                resolves_to: resolved.clone(),
-                present: paths.contains(&resolved),
-            });
-        }
-    }
-    links.sort();
-    links
 }
 
 fn compute_final_state(
