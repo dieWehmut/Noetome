@@ -7,6 +7,8 @@ use crate::project::ProjectError;
 use std::time::Duration;
 
 mod audit;
+mod selection;
+pub use selection::validate_reading_ids;
 mod spans;
 #[cfg(test)]
 mod tests;
@@ -123,15 +125,12 @@ pub fn status(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
 
 /// Called with the work lock held by the desktop session or the CLI.
 /// Recheck the exact receipts and bind to the previously displayed edition.
-pub fn local_vault(
+fn local_state(
     work: &Path,
     main: &Path,
     overlap: &Path,
-    output: &Path,
     expected: &str,
-    verify: bool,
-) -> Result<Value> {
-    local_path(output)?;
+) -> Result<(PathBuf, State)> {
     let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
     let audit = audit::load(&root, &initial, &mut budget)?;
     let state = audit.local_edition(&root)?;
@@ -142,6 +141,44 @@ pub fn local_vault(
             .is_some_and(|ed| ed.digest == expected),
         "本地编排在确认后发生变化",
     )?;
+    Ok((root, state))
+}
+
+/// Only this explicit, local action returns the phrasings and shared quote.
+/// Keep private reading material out of ordinary audit and progress reports.
+pub fn local_pairs(work: &Path, main: &Path, overlap: &Path, expected: &str) -> Result<Value> {
+    let (_, state) = local_state(work, main, overlap, expected)?;
+    state.reading_pairs()
+}
+
+/// Keep the original local-edition API and byte format for callers that
+/// do not opt into changing the reading presentation.
+pub fn local_vault(
+    work: &Path,
+    main: &Path,
+    overlap: &Path,
+    output: &Path,
+    expected: &str,
+    verify: bool,
+) -> Result<Value> {
+    local_vault_with_reading(work, main, overlap, output, expected, verify, &[])
+}
+
+pub fn local_vault_with_reading(
+    work: &Path,
+    main: &Path,
+    overlap: &Path,
+    output: &Path,
+    expected: &str,
+    verify: bool,
+    parallel: &[usize],
+) -> Result<Value> {
+    validate_reading_ids(parallel)?;
+    local_path(output)?;
+    let (root, mut state) = local_state(work, main, overlap, expected)?;
+    if !parallel.is_empty() {
+        state.select_reading(parallel)?;
+    }
     if verify {
         vault::verify(&state, output)
     } else {
@@ -318,7 +355,24 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value> {
         return Err(HELP.into());
     };
     match (action.to_str(), rest) {
-        (Some("local-export" | "local-verify"), [work, main, overlap, output, digest]) => {
+        (Some("local-pairs"), [work, main, overlap, digest]) => {
+            let work = Path::new(work);
+            for path in [work, Path::new(main), Path::new(overlap)] {
+                local_path(path)?;
+            }
+            let _lock = lock(&work_root(work)?)?;
+            local_pairs(
+                work,
+                Path::new(main),
+                Path::new(overlap),
+                digest.to_str().ok_or("本地编排摘要无效")?,
+            )
+        }
+        (
+            Some("local-export" | "local-verify"),
+            [work, main, overlap, output, digest, options @ ..],
+        ) => {
+            let parallel = selection::parse(options)?;
             let work = Path::new(work);
             // The CLI acquires its own lock. Reject nonlocal paths before
             // opening the work directory or creating live.lock.
@@ -326,13 +380,14 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value> {
                 local_path(path)?;
             }
             let _lock = lock(&work_root(work)?)?;
-            local_vault(
+            local_vault_with_reading(
                 work,
                 Path::new(main),
                 Path::new(overlap),
                 Path::new(output),
                 digest.to_str().ok_or("本地编排摘要无效")?,
                 action == "local-verify",
+                &parallel,
             )
         }
         (Some("pause"), [work]) => pause(Path::new(work)),

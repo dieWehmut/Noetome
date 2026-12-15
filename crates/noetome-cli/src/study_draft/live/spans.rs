@@ -302,6 +302,7 @@ mod tests {
             support: Default::default(),
             sections: None,
             edition: None,
+            reading: BTreeSet::new(),
             claims: Default::default(),
             risks: Default::default(),
             coordination: None,

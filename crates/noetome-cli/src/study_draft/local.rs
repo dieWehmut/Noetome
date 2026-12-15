@@ -32,48 +32,6 @@ pub(super) struct Edition {
 }
 
 impl State {
-    pub(super) fn parallel(&self, key: usize) -> bool {
-        self.edition
-            .as_ref()
-            .is_some_and(|ed| ed.parallel.contains(&key))
-    }
-
-    // This only moves a second phrasing into the source index, never
-    // deletes it. The outline must explicitly select an existing member.
-    fn same_passage(&self, left_id: usize, right_id: usize) -> bool {
-        let left = self.item(left_id);
-        let right = self.item(right_id);
-        if left.page != right.page || left.run == right.run {
-            return false;
-        }
-        let quotes = |key: usize| {
-            let item = self.item(key);
-            self.claims[&key]
-                .refs
-                .iter()
-                .filter_map(|index| {
-                    let proof = &item.evidence[index - 1];
-                    if proof.relation != "supports" {
-                        return None;
-                    }
-                    let quote = proof
-                        .quote
-                        .chars()
-                        .filter(|ch| !ch.is_whitespace())
-                        .collect::<String>();
-                    (!quote.is_empty()).then_some(quote)
-                })
-                .collect::<Vec<_>>()
-        };
-        let left_quotes = quotes(left_id);
-        let right_quotes = quotes(right_id);
-        left_quotes.iter().any(|left_quote| {
-            right_quotes.iter().any(|right_quote| {
-                left_quote.contains(right_quote) || right_quote.contains(left_quote)
-            })
-        })
-    }
-
     pub(super) fn edition_summary(&self) -> Value {
         self.edition.as_ref().map_or(Value::Null,|ed|json!({
             "digest":ed.digest,"topics":ed.titles.len(),"concepts":self.roots.len(),
@@ -154,7 +112,7 @@ pub(super) fn project(state: &State, bytes: &[u8]) -> Result<State> {
             })
             .ok_or("平行表述必须是已协调的互补或条件成员")?;
         check(
-            parallel.insert(id) && result.same_passage(root, id),
+            parallel.insert(id) && result.passage_quote(root, id, false).is_some(),
             "平行表述不是两份来源中同页同段的主张",
         )?;
     }

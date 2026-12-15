@@ -205,6 +205,7 @@ mod tests {
             support: Default::default(),
             sections: None,
             edition: None,
+            reading: Default::default(),
 
             claims,
             risks,

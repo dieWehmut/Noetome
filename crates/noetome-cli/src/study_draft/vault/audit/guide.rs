@@ -71,11 +71,16 @@ impl Index {
                 }
                 reader.take("- ")?;
                 if let Some(role) = kind {
-                    reader.take(if state.parallel(key) {
-                        "同段对读"
+                    if state.parallel(key) {
+                        reader.take("同段对读")?;
+                        if state.reading.contains(&key) {
+                            reader.take("（")?;
+                            reader.take(role.label())?;
+                            reader.take("）")?;
+                        }
                     } else {
-                        role.label()
-                    })?;
+                        reader.take(role.label())?;
+                    }
                     reader.take(" · ")?;
                 }
                 reader.concept(state, head, key)?;

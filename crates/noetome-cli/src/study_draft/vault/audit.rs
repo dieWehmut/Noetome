@@ -217,6 +217,12 @@ fn read_lessons(
                         note.take("**同段对读** ")?;
                         note.field(&item.name)?;
                         note.limits(item)?;
+                        if state.reading.contains(&key) {
+                            note.take(" · ")?;
+                            note.take(members[position - 1].1.label())?;
+                            note.take(" · ")?;
+                            note.link("来源索引", Some(&format!("alt-{key}")), Some("查看原解释"))?;
+                        }
                         note.citations(state, key)?;
                         continue;
                     }
@@ -306,7 +312,18 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
             if state.parallel(key) {
                 index.take("**同段另一表述** ")?;
                 index.field(&state.claims[&key].detail)?;
-                index.take("\n\n")?;
+                if state.reading.contains(&key) {
+                    let &(head, _) = found.get(&key).ok_or("对读成员缺正文段落")?;
+                    index.take(" · ")?;
+                    index.link(
+                        &topic(state, head),
+                        Some(&state.stable_id(key)),
+                        Some("返回对读段落"),
+                    )?;
+                    index.block(&format!("alt-{key}"))?;
+                } else {
+                    index.take("\n\n")?;
+                }
             }
         }
         check(state.claims.contains_key(&number), "候选没有去向")?;
@@ -399,6 +416,11 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
     home.take(&format!("{GUIDE}\n\n"))?;
     if let Some(ed) = &state.edition {
         home.take(&format!("> **本地编排** · 云端已复核拟入正文的解释，协调完成 {} / {} 批后因单次用量超限停机。其余协调与学习顺序取自本地提纲，未经人工签署。\n\n",ed.confirmed_packets,ed.total_packets))?;
+    }
+    if !state.reading.is_empty() {
+        home.take("> **同段对读** · 本次另收起 ")?;
+        check(home.number()? == state.reading.len(), "对读选择计数不符")?;
+        home.take(" 条解释。点“查看原解释”可对照两种表述。引文重合不代表含义相同。\n\n")?;
     }
     let pages = if guided {
         state.input.physical_pages()?
@@ -501,7 +523,7 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
         )?;
     }
     check(
-        blocks.len() == claims + evidence + total + page_blocks,
+        blocks.len() == claims + evidence + total + page_blocks + state.reading.len(),
         "块分母不符",
     )?;
     Ok(

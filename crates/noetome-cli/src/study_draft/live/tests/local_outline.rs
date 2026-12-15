@@ -51,6 +51,67 @@ fn local_outline_projects_exports_and_keeps_the_projection() {
 }
 
 #[test]
+fn reading_choice_binds_exact_export_without_changing_the_local_outline() {
+    let (fixture, mut state) = checkpoint();
+    let database = fs::read(fixture.work.join("draft.sqlite")).unwrap();
+    state.input.candidates[21].run = "fake-overlap".into();
+    state.input.candidates[21].page = state.item(16).page;
+    state
+        .input
+        .shared
+        .insert((state.item(16).page, hash(b"ExamplecategoryOtherwords.")));
+    let mut value = outline(&state);
+    value["groups"] = json!([[16, [[22, "condition", "同段不同条件按各自来源保留"]]]]);
+    value["topics"][1][2] = json!((15..=21).collect::<Vec<_>>());
+    let original = local::project(&state, value.to_string().as_bytes()).unwrap();
+    let preview = original.reading_pairs().unwrap();
+    assert_eq!(preview["pairs"][0]["member"]["id"], 22);
+    assert_eq!(preview["pairs"][0]["kind"], "条件差异");
+    assert!(!original.parallel(22));
+    let mut chosen = original.clone();
+    chosen.select_reading(&[22]).unwrap();
+    let plain = fixture.root.join("unselected");
+    let compact = fixture.root.join("selected");
+    vault::export(&original, &fixture.work, &plain).unwrap();
+    vault::export(&chosen, &fixture.work, &compact).unwrap();
+    let manifest = |output: &Path| -> Value {
+        serde_json::from_slice(&fs::read(output.join("对账.json")).unwrap()).unwrap()
+    };
+    let a = manifest(&plain);
+    let b = manifest(&compact);
+    let guide = fs::read_to_string(compact.join("按页阅读.md")).unwrap();
+    assert_eq!(guide.matches("同段对读（条件差异） · ").count(), 1);
+    let note = fs::read_to_string(compact.join("02-分类与联系.md")).unwrap();
+    assert!(note.contains(" · 条件差异 · [[来源索引#^alt-22|查看原解释]]"));
+    assert!(a.get("reading").is_none());
+    assert_eq!(
+        b["reading"],
+        json!({"version":1,"digest":preview["digest"],"parallel":[22]})
+    );
+    for key in [
+        "input",
+        "status",
+        "claims",
+        "plan",
+        "coordination",
+        "local_outline",
+        "covered",
+        "partial",
+    ] {
+        assert_eq!(a[key], b[key], "{key}");
+    }
+    vault::verify(&original, &plain).unwrap();
+    vault::verify(&chosen, &compact).unwrap();
+    assert!(vault::verify(&chosen, &plain).is_err());
+    assert!(vault::verify(&original, &compact).is_err());
+    assert_eq!(
+        fs::read(fixture.work.join("draft.sqlite")).unwrap(),
+        database
+    );
+    assert_eq!(store::open(&fixture.work).unwrap().head, state.head);
+}
+
+#[test]
 fn flat_local_edition_is_still_verifiable_but_mixed_layouts_fail() {
     let (fixture, state) = checkpoint();
     let projected = local::project(&state, outline(&state).to_string().as_bytes()).unwrap();

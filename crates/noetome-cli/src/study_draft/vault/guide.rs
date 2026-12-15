@@ -4,7 +4,7 @@ use super::*;
 
 struct Section {
     head: usize,
-    rows: Vec<(usize, Option<&'static str>)>,
+    rows: Vec<(usize, Option<Kind>)>,
 }
 
 pub(super) fn render(
@@ -29,18 +29,11 @@ pub(super) fn render(
                 )?;
                 let page = state.item(key).page;
                 check(pages.contains(&page), "按页阅读缺少正文页")?;
-                let role = kind.map(|kind| {
-                    if state.parallel(key) {
-                        "同段对读"
-                    } else {
-                        kind.label()
-                    }
-                });
                 let section = topic_pages.entry(page).or_insert_with(|| Section {
                     head: *head,
                     rows: Vec::new(),
                 });
-                section.rows.push((key, role));
+                section.rows.push((key, kind));
             }
         }
         for (page, section) in topic_pages {
@@ -70,7 +63,13 @@ pub(super) fn render(
             for (key, role) in rows {
                 note.push_str("- ");
                 if let Some(role) = role {
-                    write!(note, "{role} · ")?;
+                    if state.reading.contains(key) {
+                        write!(note, "同段对读（{}） · ", role.label())?;
+                    } else if state.parallel(*key) {
+                        note.push_str("同段对读 · ");
+                    } else {
+                        write!(note, "{} · ", role.label())?;
+                    }
                 }
                 note.push_str(&concept(state, *head, *key));
                 write_citations(&mut note, state, *key)?;

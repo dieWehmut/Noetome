@@ -2,6 +2,7 @@ use super::super::tests::ready_state_for_vault_tests;
 use super::*;
 
 mod page_guide;
+mod reading;
 mod split_guide;
 
 // Refresh the manifest after each mutation, so byte equality and checksum

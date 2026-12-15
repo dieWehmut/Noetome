@@ -2,6 +2,7 @@ use super::*;
 use import::{Candidate, Evidence};
 
 mod publication;
+mod reading;
 
 struct Fixture {
     root: PathBuf,

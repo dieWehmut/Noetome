@@ -26,6 +26,17 @@ impl Layout {
             manifest.get("local_outline").is_some() == state.edition.is_some(),
             "本地编排标记不符",
         )?;
+        if state.reading.is_empty() {
+            check(manifest.get("reading").is_none(), "草稿含未选择的对读项")?;
+        } else {
+            let edition = state.edition.as_ref().ok_or("对读选择缺少本地提纲")?;
+            check(
+                manifest["page_guide"] == CLAIMS
+                    && manifest["reading"]
+                        == json!({"version":1,"digest":edition.digest,"parallel":state.reading}),
+                "对读选择与草稿不符",
+            )?;
+        }
         match (
             state.edition.is_some(),
             manifest.get("risk_layout"),

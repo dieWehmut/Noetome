@@ -278,6 +278,13 @@ fn lessons(
                             plain(&state.item(key).name),
                             limits(state.item(key))
                         )?;
+                        if state.reading.contains(&key) {
+                            write!(
+                                note,
+                                " · {} · [[来源索引#^alt-{key}|查看原解释]]",
+                                kind.label()
+                            )?;
+                        }
                         finish_block(&mut note, state, key)?;
                         continue;
                     }
@@ -361,11 +368,21 @@ fn sources(state: &State, placements: &Placements) -> Result<String> {
         for slot in 0..3 {
             let key = number + slot * state.input.candidates.len();
             if state.parallel(key) {
-                writeln!(
+                write!(
                     note,
-                    "**同段另一表述** {}\n",
+                    "**同段另一表述** {}",
                     plain(&state.claims[&key].detail)
                 )?;
+                if state.reading.contains(&key) {
+                    let &(head, _) = placements.get(&key).ok_or("对读成员缺正文段落")?;
+                    write!(
+                        note,
+                        " · [[{}#^{}|返回对读段落]] ^alt-{key}",
+                        topic(state, head),
+                        state.stable_id(key)
+                    )?;
+                }
+                note.push_str("\n\n");
             }
             if let Some(&(head, root)) = placements.get(&key) {
                 links.push(concept(state, head, root));
@@ -407,6 +424,14 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
             "> **本地编排** · 云端已复核拟入正文的解释，协调完成 {} / {} 批后因单次用量超限停机。其余协调与学习顺序取自本地提纲，未经人工签署。\n",
             ed.confirmed_packets, ed.total_packets
         )?;
+        if !state.reading.is_empty() {
+            check(layout == Layout::Guide, "旧版草稿不能追加对读选择")?;
+            writeln!(
+                home,
+                "> **同段对读** · 本次另收起 {} 条解释。点“查看原解释”可对照两种表述。引文重合不代表含义相同。\n",
+                state.reading.len()
+            )?;
+        }
     }
     if let Some(ed) = &state.edition
         && !ed.missing_pages.is_empty()
@@ -514,6 +539,9 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
         "covered":covered.len(),"partial":partial,"coordination":state.coordination,"plan":plan});
     if let Some(ed) = &state.edition {
         manifest["local_outline"] = json!(ed);
+        if !state.reading.is_empty() {
+            manifest["reading"] = json!({"version":1,"digest":ed.digest,"parallel":state.reading});
+        }
         layout.stamp(&mut manifest);
     }
     notes.insert("对账.json".into(), manifest.to_string());

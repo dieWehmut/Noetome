@@ -159,6 +159,7 @@ fn initial(input: Snapshot, job: String, pin: String) -> Result<State> {
         support: Default::default(),
         sections: None,
         edition: None,
+        reading: BTreeSet::new(),
         claims: BTreeMap::new(),
         risks: BTreeMap::new(),
         coordination: None,
