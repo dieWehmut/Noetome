@@ -29,6 +29,7 @@ use crate::vault_store::{
 };
 
 mod checks;
+mod legacy;
 use checks::{
     bounded_json, check_names, ensure_available, snapshot_stamps, source_bytes, verify_graph,
     verify_scene,
@@ -71,6 +72,8 @@ struct SourceSpec {
 #[serde(deny_unknown_fields)]
 struct PlanPayload {
     policy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link_scope: Option<String>,
     schema_version: u32,
     kind: String,
     case_id: String,
@@ -213,6 +216,7 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     let final_paths: Vec<String> = analysis.final_paths.iter().cloned().collect();
     let payload = PlanPayload {
         policy: POLICY.to_owned(),
+        link_scope: Some(legacy::DIRECT.to_owned()),
         schema_version: SCHEMA_VERSION,
         kind: KIND_UPDATE.to_owned(),
         case_id: candidate_record.case_id.clone(),
@@ -347,6 +351,7 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
     }
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
+    legacy::require_link_scope(&store, &payload)?;
     if payload.owner_sha256 != store.owner_sha256() {
         return Err(stale("所有权记录 owner.json 在 plan 之后发生了变化"));
     }
@@ -542,6 +547,8 @@ fn publish_inner(
         }
     }
     ensure_available(&store, Some(&approval_sha256))?;
+    // 已发布的旧记录只读返回。其余批准在暂存或续写之前必须足以证明绑定范围。
+    legacy::require_link_scope(&store, &payload)?;
     let mut states: Vec<ReleaseEntryState> = match &release_row {
         Some(current) => {
             let stored: Vec<ReleaseEntryState> = strict(current.entries_json.as_bytes())?;
@@ -927,6 +934,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
     let final_paths: Vec<String> = final_paths.into_iter().collect();
     let payload = PlanPayload {
         policy: POLICY.to_owned(),
+        link_scope: Some(legacy::DIRECT.to_owned()),
         schema_version: SCHEMA_VERSION,
         kind: KIND_ROLLBACK.to_owned(),
         case_id: format!("rollback-{}", latest.release_id),
@@ -1283,6 +1291,7 @@ mod tests {
 
     mod approval;
     mod binding;
+    mod legacy;
     mod reading;
 
     fn fixture() -> PathBuf {

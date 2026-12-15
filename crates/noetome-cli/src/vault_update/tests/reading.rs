@@ -202,3 +202,21 @@ fn a_body_only_change_to_an_independent_note_does_not_invalidate_approval() {
         fs::read(candidate.join(SRC)).unwrap()
     );
 }
+
+#[test]
+fn a_new_same_name_note_in_an_unmanaged_subdirectory_blocks_approval_without_reading_it() {
+    let (base, root) = fresh("approve-subdir-name");
+    let view = prepare(&base, &root);
+    let vault = root.join(VAULT);
+    fs::create_dir_all(vault.join("个人")).unwrap();
+    // 新计划之后、approve 之前出现同名非托管笔记；内容无需打开或解析。
+    fs::write(vault.join("个人").join("力学.md"), [0xff, 0x00]).unwrap();
+    let before = snapshot(&vault);
+    let approval = base.join("approve.json");
+    assert_eq!(
+        approve(&root, &view, &approval).unwrap_err().code(),
+        LINK_WOULD_BREAK
+    );
+    assert!(!approval.exists());
+    assert_eq!(before, snapshot(&vault));
+}
