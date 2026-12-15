@@ -217,9 +217,9 @@ fn preview_then_reviewed_approval_requires_each_choice_and_separate_publish() {
     assert_eq!(file["current"]["text"], current);
     assert_eq!(data["manual_count"], 1);
     let choices = base.join("意见.json");
-    let decide = |decision: &str| {
+    let decide = |decision: &str, p: &Path, fingerprint: &Value| {
         let doc = json!({
-            "policy":data["policy"],"plan_sha256":data["plan_sha256"],
+            "policy":data["policy"],"plan_sha256":fingerprint,
             "decisions":[{
                 "path":file["path"],"current_sha256":file["current"]["sha256"],
                 "candidate_sha256":file["candidate"]["sha256"],"decision":decision
@@ -235,12 +235,33 @@ fn preview_then_reviewed_approval_requires_each_choice_and_separate_publish() {
             arg(&approved),
         ])
     };
-    let r = decide("keep");
+    assert_eq!(tree(&root), before);
+    let r = decide("keep", &p, &data["plan_sha256"]);
     assert_eq!(r.status.code(), Some(3));
     assert!(text(&r).contains("manual-review-kept"));
     assert!(!approved.exists());
-    assert_eq!(tree(&root), before);
-    let r = decide("replace");
+    let held = tree(&root);
+    let mut expected = before;
+    let db = "control/vault.sqlite";
+    assert_ne!(held[db], expected[db]);
+    expected.insert(db.to_string(), held[db].clone());
+    assert_eq!(held, expected);
+    let refused = decide("replace", &p, &data["plan_sha256"]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(text(&refused).contains("manual-review-kept"));
+    assert!(!approved.exists());
+    let another = base.join("new-plan.json");
+    let planned = cli(&[
+        "vault".into(),
+        "plan".into(),
+        arg(&root),
+        arg(&fixture().join("candidates/edit-body")),
+        arg(&another),
+    ]);
+    assert!(planned.status.success(), "{}", text(&planned));
+    let fresh: Value = serde_json::from_slice(&fs::read(&another).unwrap()).unwrap();
+    assert_ne!(fresh["plan_sha256"], data["plan_sha256"]);
+    let r = decide("replace", &another, &fresh["plan_sha256"]);
     assert!(r.status.success(), "{}", text(&r));
     assert_eq!(fs::read_to_string(&note).unwrap(), current);
     let r = cli(&["vault".into(), "publish".into(), arg(&root), arg(&approved)]);

@@ -110,14 +110,78 @@ pub(super) fn load(path: &Path) -> Result<Decisions, ProjectError> {
     serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
 
+const HOLD_POLICY: &str = "managed-vault-hold-v1";
+const KEPT_CHOICES: &str = "managed-vault-kept-choices-v1";
+
+#[derive(Serialize)]
+struct Hold<'a> {
+    policy: &'static str,
+    plan_sha256: &'a str,
+}
+
+fn hold_key(plan_id: &str) -> Result<String, ProjectError> {
+    canonical(&Hold {
+        policy: HOLD_POLICY,
+        plan_sha256: plan_id,
+    })
+}
+
+fn held() -> ProjectError {
+    error(
+        "manual-review-kept",
+        "这份计划已有保留意见，原批准不再适用。请保留原件，另行规划独立变更，或合并批注后重新生成计划。",
+    )
+}
+
+/// 拒绝绑定整个计划的摘要。不会删除原批准或以新的同意文件覆盖保留记录。
+pub(super) fn require_open(store: &VaultStore, plan_id: &str) -> Result<(), ProjectError> {
+    let marker = hold_key(plan_id)?;
+    let key = sha256(marker.as_bytes());
+    if let Some(row) = store.plan_record(&key)? {
+        if row.kind != HOLD_POLICY || row.plan_id != key || row.payload_json != marker {
+            return Err(integrity("计划的保留记录异常，未继续处理。"));
+        }
+        return Err(held());
+    }
+    Ok(())
+}
+
+/// 仅当全部路径和指纹均合法，才接受意见。保留决定与其逐项原文在同一事务中落账。
+pub(super) fn submit(
+    store: &VaultStore,
+    payload: &PlanPayload,
+    plan_id: &str,
+    decisions: Option<&Decisions>,
+) -> Result<(), ProjectError> {
+    let count = validate(payload, plan_id, decisions)?;
+    if count == 0 {
+        return Ok(());
+    }
+    let marker = hold_key(plan_id)?;
+    let details = bounded_json(decisions.ok_or_else(invalid)?)?;
+    store.insert_plan_records(&[(HOLD_POLICY, &marker), (KEPT_CHOICES, &details)], &now()?)?;
+    Err(held())
+}
+
 pub(super) fn confirm(
     payload: &PlanPayload,
     plan_id: &str,
     decisions: Option<&Decisions>,
 ) -> Result<(), ProjectError> {
+    if validate(payload, plan_id, decisions)? != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn validate(
+    payload: &PlanPayload,
+    plan_id: &str,
+    decisions: Option<&Decisions>,
+) -> Result<usize, ProjectError> {
     if payload.manual_edits.is_empty() {
         return if decisions.is_none() {
-            Ok(())
+            Ok(0)
         } else {
             Err(invalid())
         };
@@ -157,15 +221,7 @@ pub(super) fn confirm(
     if !pending.is_empty() {
         return Err(invalid());
     }
-    if keep != 0 {
-        return Err(error(
-            "manual-review-kept",
-            format!(
-                "已选择保留 {keep} 个文件的当前内容。本次不生成批准。请另行规划独立变更，或合并批注后重新对照。"
-            ),
-        ));
-    }
-    Ok(())
+    Ok(keep)
 }
 
 /// 只有 approve-reviewed 成功时才在已有计划表登记逐项批准的确切字节。

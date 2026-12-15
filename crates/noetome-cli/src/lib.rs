@@ -969,7 +969,7 @@ adopt：只接受明确作者包与全新目录；baseline逐字节冻结，vaul
 plan：把候选操作与当前磁盘、基准三方比对，只写计划文件；删除一律要求批准阶段显式携带。
 review 生成离线三稿对照页，包含笔记原文。请保存在托管根和候选目录之外。
 approve 只批准无需逐项决定的计划。批准会绑定计划、受影响文件、影响清单与所有权。
-approve-reviewed 核对整份逐项意见。存在漏项或保留意见时不批准。仍需单独 publish。
+approve-reviewed 拒绝不完整的意见。提交保留意见会使该计划的原批准失效。批准后仍需单独 publish。
 publish：写前重采集指纹，任何变化即approval-stale；stage→verify→commit逐项落盘，中断后status报needs_recovery可续。
 status：只读核对托管根布局、账本与待恢复状态。
 rollback：生成反向计划文件；发布后人工改过的路径以rollback-conflict停止。

@@ -378,6 +378,7 @@ fn checked_plan(
     }
     ensure_available(store, None)?;
     legacy::require_link_scope(store, &payload)?;
+    manual::require_open(store, &view.plan_sha256)?;
     if payload.owner_sha256 != store.owner_sha256() {
         return Err(stale("所有权记录 owner.json 在 plan 之后发生了变化"));
     }
@@ -429,7 +430,7 @@ fn approve_inner(
     let _lock = store.lock()?;
     let CheckedPlan { id, payload, .. } = checked_plan(&store, plan, &approval_path)?;
     let reviewed = decisions.map(manual::load).transpose()?;
-    manual::confirm(&payload, &id, reviewed.as_ref())?;
+    manual::submit(&store, &payload, &id, reviewed.as_ref())?;
     let mut approved_deletions: Vec<String> = payload
         .entries
         .iter()
@@ -618,6 +619,7 @@ fn publish_inner(
     ensure_available(&store, Some(&approval_sha256))?;
     // 已发布的旧记录只读返回。其余批准在暂存或续写之前必须足以证明绑定范围。
     legacy::require_link_scope(&store, &payload)?;
+    manual::require_open(&store, &record.plan_sha256)?;
     manual::verify_history(&store, &payload)?;
     manual::confirm(&payload, &record.plan_id, record.reviewed.as_ref())?;
     if record.reviewed.is_some() {

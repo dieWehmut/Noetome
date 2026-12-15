@@ -114,7 +114,7 @@ fn rejects_missing_duplicate_and_unrelated_choices_and_wrong_digests() {
 }
 
 #[test]
-fn keep_leaves_all_bytes_and_allows_an_independent_replan() {
+fn keep_only_records_the_hold_and_allows_an_independent_replan() {
     let (base, root, plan, mut input) = two();
     let before = snapshot(&root);
     input["decisions"][0]["decision"] = json!("keep");
@@ -122,7 +122,28 @@ fn keep_leaves_all_bytes_and_allows_an_independent_replan() {
         reviewed(&base, &root, &plan, &input).unwrap_err().code(),
         "manual-review-kept"
     );
-    assert_eq!(snapshot(&root), before);
+    let mut expected = before.clone();
+    let database = "control/vault.sqlite";
+    let actual = snapshot(&root);
+    assert_ne!(actual[database], expected[database]);
+    expected.insert(database.to_owned(), actual[database].clone());
+    assert_eq!(actual, expected);
+    let store = VaultStore::open_readonly(&root).unwrap();
+    assert_eq!(
+        manual::require_open(&store, input["plan_sha256"].as_str().unwrap())
+            .unwrap_err()
+            .code(),
+        "manual-review-kept"
+    );
+    let decisions: manual::Decisions = serde_json::from_value(input.clone()).unwrap();
+    let saved = canonical(&decisions).unwrap();
+    let event = store
+        .plan_record(&sha256(saved.as_bytes()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.kind, "managed-vault-kept-choices-v1");
+    assert_eq!(event.payload_json, saved);
+    drop(store);
     assert!(!base.join("a.approval.json").exists());
     let other = publish_full(&base, &root, "replace-attachment");
     publish(&root, &other).unwrap();
@@ -130,6 +151,65 @@ fn keep_leaves_all_bytes_and_allows_an_independent_replan() {
         let file = format!("vault/{name}");
         assert_eq!(fs::read(root.join(&file)).unwrap(), before[&file]);
     }
+}
+
+#[test]
+fn submitting_keep_cancels_all_unpublished_approvals_for_that_plan() {
+    let (base, root, plan, all) = two();
+    let first = reviewed(&base, &root, &plan, &all).unwrap();
+    let second = base.join("second.approval.json");
+    let decisions = base.join("意见.json");
+    approve_reviewed(&root, &plan, &decisions, &second).unwrap();
+    let old = base.join("archived.json");
+    fs::rename(&first, &old).unwrap();
+    let mut keep = all.clone();
+    keep["decisions"][1]["decision"] = json!("keep");
+    let before = snapshot(&root.join(VAULT));
+    assert_eq!(
+        reviewed(&base, &root, &plan, &keep).unwrap_err().code(),
+        "manual-review-kept"
+    );
+    let after_hold = snapshot(&root);
+    for file in [&old, &second] {
+        assert_eq!(
+            publish(&root, file).unwrap_err().code(),
+            "manual-review-kept"
+        );
+    }
+    assert_eq!(
+        reviewed(&base, &root, &plan, &all).unwrap_err().code(),
+        "manual-review-kept"
+    );
+    assert!(!first.exists());
+    assert_eq!(snapshot(&root), after_hold);
+    assert_eq!(snapshot(&root.join(VAULT)), before);
+    let fresh = base.join("another.plan");
+    super::plan(&root, &base.join("input"), &fresh).unwrap();
+    assert_eq!(
+        reviewed(&base, &root, &fresh, &all).unwrap_err().code(),
+        "manual-review-invalid"
+    );
+    let new = reviewed(&base, &root, &fresh, &choices(&json(&fresh))).unwrap();
+    publish(&root, &new).unwrap();
+}
+
+#[test]
+fn an_invalid_keep_file_does_not_cancel_an_existing_approval() {
+    let (base, root, plan, mut input) = two();
+    let approval = reviewed(&base, &root, &plan, &input).unwrap();
+    let before = snapshot(&root);
+    input["decisions"][0]["decision"] = json!("keep");
+    input["decisions"][1]["current_sha256"] = json!("bad");
+    let source = base.join("bad.json");
+    fs::write(&source, serde_json::to_vec(&input).unwrap()).unwrap();
+    assert_eq!(
+        approve_reviewed(&root, &plan, &source, &base.join("refused"))
+            .unwrap_err()
+            .code(),
+        "manual-review-invalid"
+    );
+    assert_eq!(before, snapshot(&root));
+    publish(&root, &approval).unwrap();
 }
 
 #[test]

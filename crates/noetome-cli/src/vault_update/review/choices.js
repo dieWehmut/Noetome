@@ -4,7 +4,7 @@ function showDecision() {
   press(el('replace'),choice==='replace');
   el('clear').disabled=!choice;
   el('nextPending').disabled=manual.length===choices.size;
-  el('choiceHint').textContent=choice==='keep'?'保留此项会阻止整份批准。可先单独处理无关改动。':
+  el('choiceHint').textContent=choice==='keep'?'保存意见后，请用 vault approve-reviewed 提交。提交保留意见会阻止整份批准，已生成的批准也会失效。':
     choice==='replace'?'已记录按本次计划执行的意见。保存后仍需另行批准和发布。':'尚未选择。页面只记录意见，不会更改文件。';
 }
 function decide(value) {
@@ -51,7 +51,7 @@ function save() {
   const left=manual.length-choices.size, keep=out.decisions.filter(d=>d.decision==='keep').length;
   const summary='共 '+manual.length+' 项。已选保留 '+keep+' 项，按计划执行 '+(choices.size-keep)+' 项，余下 '+left+' 项未选。';
   const note=left?'进度文件只能在本计划中继续核对，不能用于批准。':
-    keep?'包含保留意见，无法批准整个计划。可以另行生成只含独立改动的计划。':
+    keep?'保存文件不会撤销批准。请用 vault approve-reviewed 提交，原计划的批准才会失效。请在开始发布前完成这一步。':
     '意见不包含笔记正文。请核对后使用 vault approve-reviewed。批准后还需单独执行发布。';
   ask(left?'保存核对进度':'保存逐项意见',summary,note,'保存 JSON',()=>{
     const blob=new Blob([JSON.stringify(out,null,2)+'\n'],{type:'application/json'});

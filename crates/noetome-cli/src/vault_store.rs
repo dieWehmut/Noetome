@@ -1105,6 +1105,22 @@ impl VaultStore {
         }
     }
 
+    /// 配对的审阅记录必须同时存在。沿用 plans 的按摘要去重与严格回读规则。
+    pub(crate) fn insert_plan_records(
+        &self,
+        records: &[(&str, &str)],
+        at: &str,
+    ) -> Result<(), ProjectError> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(ProjectError::database)?;
+        for (kind, payload) in records {
+            self.insert_plan(kind, payload, at)?;
+        }
+        tx.commit().map_err(ProjectError::database)
+    }
+
     pub(crate) fn release_record(
         &self,
         release_id: &str,
