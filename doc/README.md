@@ -2,7 +2,7 @@
 
 本目录是 Noetome 的需求、技术、设计和执行标准入口。用户已经采纳原需求文档 D01 至 D15 的建议；按已定基线小步执行，不重复询问相同默认策略。
 
-B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R02.md)查看覆盖范围和缺页。恢复、停机和隔离导出按[学习草稿契约](technical/STUDY_DRAFT.md)操作。前序记录见 [T01 冻结样本](validation/assets/B20-T01/closure.md)和 [R01 生产链路](validation/B20-R01.md)。
+B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R02.md)查看覆盖范围和缺页。新版[按页阅读](validation/B20-T02.md#按页阅读学习稿)从物理页直达主题段落和逐条引文。恢复、停机和隔离导出按[学习草稿契约](technical/STUDY_DRAFT.md)操作。前序记录见 [T01 冻结样本](validation/assets/B20-T01/closure.md)和 [R01 生产链路](validation/B20-R01.md)。
 
 [离线章节回读](validation/B20-T02.md#离线章节回读)按物理页或 14 条必要缺口查看连续原文、样本和关联证据。正文仅在本机的私有目录中。[无正文追踪表](validation/assets/B20-T02/text-trace.json)可按 ID 查到请求、单元、证据及实际笔记。人工签署和新运行仍待完成，继续执行第 127 次请求后的停机决定。[具名复核工作台](validation/B20-T02.md#离线工作台)支持分次填写、导出和载入未签意见。工作台、具名打印页、意见文件及回读页均须与盲审者隔离。
 

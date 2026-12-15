@@ -6018,7 +6018,7 @@
       "id": "B20-T02",
       "title": "当前章文本主张、证据与笔记修复",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B20-T01",
         "B20-R02"
@@ -6146,6 +6146,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "先在隔离导出的本地学习稿上实现按页阅读与复验。检查跨页、双来源、分拆和无正文页，保持旧导出可验、原材料与生产 Vault 不动，T03 待开始。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-15T05:40:16Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "已交付按页阅读的 19 篇主题、23 个物理页，逐条核对 167 个段落和 721 处证据。Obsidian 实点 22 次通过，两份旧稿可验，冻结代码 9241447a 单人独立审查 GO。两端结果和兼容边界见 doc/validation/B20-T02.md。正式文本 0/173、全表 0/269 仍待人工签署，14 项必要缺口与真实新运行仍阻断，第 127 次请求后保持停机。",
           "validation": [],
           "artifacts": []
         }
