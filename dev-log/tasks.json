@@ -6332,7 +6332,7 @@
       "id": "B20-R03",
       "title": "学习草稿的 Obsidian 链接保护与隔离更新演练",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B07-T03",
         "B20-R02"
@@ -6358,6 +6358,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "只在明确托管的测试副本中核对 Obsidian 目标及依赖。先冻结断链反例，贯通计划、审批、发布、恢复与回滚。保持原作业停机及 T02/T03 条件，机器清单留在托管范围外。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-15T07:59:22Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "冻结代码 02f30adf 完成两端回归与真实章节副本隔离演练。单名独立 WSL 审查因开发模型用量限制退出且未得报告，前两版静态审查不覆盖本版。待恢复原审查后验收，期间不合并推送。另在生成计划之前已有人工批注的场景复现普通批准可能覆盖原文。",
           "validation": [],
           "artifacts": []
         }
