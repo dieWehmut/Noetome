@@ -943,6 +943,7 @@ fn approved_sources_offline_only() {
     let main = PathBuf::from(std::env::var_os("B20_MAIN_PROJECT").unwrap());
     let overlap = PathBuf::from(std::env::var_os("B20_OVERLAP_PROJECT").unwrap());
     let snapshot = Snapshot::approved(&main, &overlap).unwrap();
+    assert!(snapshot.physical_pages().unwrap().into_iter().eq(34..=56));
     let batches = review::batches(&snapshot).unwrap();
     assert_eq!(
         batches.iter().map(|batch| batch.rows.len()).sum::<usize>(),

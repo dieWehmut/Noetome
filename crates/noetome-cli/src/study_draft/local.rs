@@ -182,13 +182,8 @@ pub(super) fn project(state: &State, bytes: &[u8]) -> Result<State> {
         },
         &ticket,
     )?;
-    let mut missing: BTreeSet<_> = state
-        .input
-        .units
-        .iter()
-        .filter_map(|u| u["page"].as_u64())
-        .map(|p| p as usize)
-        .collect();
+    // The sealed page index includes empty pages with no extracted unit.
+    let mut missing = state.input.physical_pages()?;
     for (root, members) in &result.roots {
         missing.remove(&state.item(*root).page);
         for (id, _, _) in members {

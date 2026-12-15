@@ -1,6 +1,8 @@
 use super::*;
 use rusqlite::params;
 
+mod page_scope;
+
 struct Pin {
     run: &'static str,
     compile: &'static str,
