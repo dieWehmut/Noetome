@@ -111,3 +111,94 @@ fn approval_refuses_a_changed_candidate_or_incomplete_affected_paths() {
         assert_eq!(before, snapshot(&root.join(VAULT)));
     }
 }
+
+#[test]
+fn rollback_lists_only_the_note_with_a_real_link_delta() {
+    let (base, root) = fresh("deltas");
+    let candidate = base.join("pair");
+    fs::create_dir_all(candidate.join("笔记")).unwrap();
+    let ops = serde_json::json!({
+        "policy": POLICY, "case_id": "pair", "summary": "两处正文，一处链接",
+        "operations": [{"kind":"edit","path":SRC},{"kind":"edit","path":DST}]
+    });
+    fs::write(candidate.join("operations.json"), canonical(&ops).unwrap()).unwrap();
+    fs::write(candidate.join(DST), "新段落。 ^a\n\n[光学](光学.md)\n").unwrap();
+    fs::write(candidate.join(SRC), "新说明。[[力学#^a|相关段落]]\n").unwrap();
+    let forward = base.join("forward.json");
+    let reverse = base.join("reverse.json");
+    let approval = base.join("forward-approval.json");
+    plan(&root, &candidate, &forward).unwrap();
+    approve(&root, &forward, &approval).unwrap();
+    publish(&root, &approval).unwrap();
+    rollback(&root, &reverse).unwrap();
+
+    let read = |path: &Path| {
+        let view: PlanView = strict(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(view.entries.len(), 2);
+        let effects: Vec<_> = view
+            .impacts
+            .iter()
+            .filter(|i| i.category == "link")
+            .collect();
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].path, SRC);
+        effects[0].detail.clone()
+    };
+    let undo = read(&reverse);
+    let apply = read(&forward);
+    assert!(apply.contains("新增 [[力学#^a]]"), "{apply}");
+    assert!(undo.contains("移除 [[力学#^a]]"), "{undo}");
+}
+
+#[test]
+fn planning_and_approving_do_not_write_inside_the_vault_or_candidate() {
+    let (base, root) = fresh("review-outputs");
+    let folder = base.join("changes");
+    copy_tree(&fixture().join("candidates/edit-body"), &folder);
+    let plan_file = base.join("outside.json");
+    plan(&root, &folder, &plan_file).unwrap();
+    let vault = root.join(VAULT);
+    fs::create_dir_all(vault.join(".obsidian")).unwrap();
+    let destinations = [vault.join(".obsidian"), vault.clone(), folder.clone()];
+    for dir in &destinations {
+        let out = dir.join("operation.json");
+        let before = snapshot(dir);
+        assert!(plan(&root, &folder, &out).is_err());
+        assert!(approve(&root, &plan_file, &out).is_err());
+        assert_eq!(before, snapshot(dir));
+    }
+    let approval = base.join("allowed.json");
+    approve(&root, &plan_file, &approval).unwrap();
+    publish(&root, &approval).unwrap();
+    let before = snapshot(&vault);
+    assert!(rollback(&root, &vault.join("undo.json")).is_err());
+    assert_eq!(snapshot(&vault), before);
+}
+
+#[test]
+fn a_body_only_change_to_an_independent_note_does_not_invalidate_approval() {
+    let (base, root) = fresh("independent");
+    let target = root.join(VAULT).join(DST);
+    fs::write(&target, "手写内容，已去掉原来的引用。").unwrap();
+    let candidate = base.join("independent");
+    copy_tree(&fixture().join("candidates/add-link"), &candidate);
+    let ops = serde_json::json!({
+        "policy": POLICY, "case_id":"independent", "summary":"只改一篇",
+        "operations":[{"kind":"edit","path":SRC}]
+    });
+    fs::write(candidate.join("operations.json"), canonical(&ops).unwrap()).unwrap();
+    fs::write(candidate.join(SRC), "另一组独立内容。").unwrap();
+    let view = base.join("proposal.json");
+    plan(&root, &candidate, &view).unwrap();
+    let body: PlanView = strict(&fs::read(&view).unwrap()).unwrap();
+    assert_eq!(body.affected_paths, [SRC]);
+    let approval = base.join("approve.json");
+    approve(&root, &view, &approval).unwrap();
+    fs::write(&target, "新的个人内容。").unwrap();
+    publish(&root, &approval).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "新的个人内容。");
+    assert_eq!(
+        fs::read(root.join(VAULT).join(SRC)).unwrap(),
+        fs::read(candidate.join(SRC)).unwrap()
+    );
+}

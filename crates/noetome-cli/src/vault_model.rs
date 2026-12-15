@@ -713,9 +713,7 @@ pub fn analyze(
             impacts.insert(Impact::new(IMPACT_BODY, path, "内容字节变化"));
         }
     }
-    for path in &link_change.changed {
-        impacts.insert(Impact::new(IMPACT_LINK, path, "链接集合变化"));
-    }
+    impacts.extend(link_change.impacts);
     for path in &final_paths {
         if !notes.contains(path) && !baseline.contains_key(path) {
             impacts.insert(Impact::new(IMPACT_STRUCTURE, path, "托管集合新增路径"));
@@ -796,6 +794,8 @@ pub fn canonical_impacts(impacts: &[Impact]) -> String {
 
 #[cfg(test)]
 mod reading_tests;
+#[cfg(test)]
+mod transition_tests;
 
 #[cfg(test)]
 mod tests {

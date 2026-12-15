@@ -18,7 +18,7 @@ use crate::project::{self, ProjectError};
 use crate::text::sha256;
 use crate::vault_model::{
     Analysis, Author, CANDIDATE_MISSING, Candidate, DELETE_NEEDS_FLAG, Entry, EntryAction,
-    IMPACT_ATTACHMENT, IMPACT_BODY, IMPACT_LINK, Impact, MAX_FILE_BYTES, MAX_PLAN_BYTES, Operation,
+    IMPACT_ATTACHMENT, IMPACT_BODY, Impact, MAX_FILE_BYTES, MAX_PLAN_BYTES, Operation,
     PATH_OUTSIDE, POLICY, ROLLBACK_CONFLICT, ResolvedLink, analyze, canonical_impacts,
     compare_links, projected_links,
 };
@@ -185,6 +185,7 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
     require_dir(&candidate_root)?;
+    checks::check_output(&store, &plan_path, Some(&candidate_root))?;
     let operations_path = candidate_root.join(OPERATIONS_FILE);
     if !project::exists(&operations_path)? {
         return Err(ProjectError::new(
@@ -352,6 +353,11 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
     if payload.metadata_sha256 != store.metadata_sha256() {
         return Err(stale("账本元数据在 plan 之后发生了变化"));
     }
+    checks::check_output(
+        &store,
+        &approval_path,
+        (payload.kind == KIND_UPDATE).then(|| Path::new(&payload.source.root)),
+    )?;
     let staged = source_bytes(&store, &payload)?;
     verify_scene(&store, &payload, &states_from(&payload.entries))?;
     verify_graph(&store, &payload, Some(&staged))?;
@@ -764,6 +770,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
     store.require_baseline()?;
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
+    checks::check_output(&store, &plan_path, None)?;
     let latest = store
         .releases()?
         .into_iter()
@@ -878,11 +885,6 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
                 path: path.clone(),
                 detail: "回滚正文到 adopt 冻结的基准字节".to_owned(),
             });
-            impacts.push(Impact {
-                category: IMPACT_LINK.to_owned(),
-                path: path.clone(),
-                detail: "回滚后链接集合回到基准".to_owned(),
-            });
         } else {
             impacts.push(Impact {
                 category: IMPACT_ATTACHMENT.to_owned(),
@@ -891,8 +893,6 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
             });
         }
     }
-    impacts.sort();
-    impacts.dedup();
     let managed = store.author.managed();
     let mut landing: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
     for path in &managed {
@@ -909,6 +909,9 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         .map(|(path, _)| path.clone())
         .collect();
     let changes = compare_links(&store.author, &current, &landing, &[]).map_err(refuse)?;
+    impacts.extend(changes.impacts);
+    impacts.sort();
+    impacts.dedup();
     let final_links = changes.links;
     check_names(&store, &final_paths, &final_links)?;
     let mut affected = changes.dependencies;
@@ -1279,6 +1282,7 @@ mod tests {
     use super::*;
 
     mod approval;
+    mod binding;
     mod reading;
 
     fn fixture() -> PathBuf {

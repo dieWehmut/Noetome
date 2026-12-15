@@ -2,6 +2,33 @@
 use super::*;
 use crate::vault_model::{CANDIDATE_INVALID, LINK_WOULD_BREAK, MANAGED_CONFLICT};
 
+/// 独立审阅文件不属于托管根，也不能混进之后还要核验的候选目录。
+pub(super) fn check_output(
+    store: &VaultStore,
+    out: &Path,
+    candidate: Option<&Path>,
+) -> Result<(), ProjectError> {
+    let folder = |path: &Path| {
+        project::check_components(path)?;
+        fs::canonicalize(path).map_err(|e| ProjectError::io(path, e))
+    };
+    let root = folder(store.root())?;
+    let parent = folder(
+        out.parent()
+            .ok_or_else(|| argument("输出文件没有父目录。"))?,
+    )?;
+    if parent.starts_with(&root) {
+        return Err(argument("计划与批准文件请保存在托管根之外。"));
+    }
+    if let Some(path) = candidate {
+        let source = folder(path)?;
+        if source.starts_with(&root) || root.starts_with(&source) || parent.starts_with(&source) {
+            return Err(argument("候选目录须与托管根分离，计划与批准请另选目录。"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn ensure_available(
     store: &VaultStore,
     resume: Option<&str>,
@@ -33,8 +60,17 @@ pub(super) fn snapshot_stamps(
     affected: &BTreeSet<String>,
     current: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<StampSlot>, ProjectError> {
-    let stamps = store.stamps(affected)?;
     let managed = store.author.managed();
+    for path in affected.difference(&managed) {
+        // 同名非托管文件只查存在性，不能因为一次重命名就打开其内容。
+        if project::exists(&store.vault_path(path))? {
+            return Err(error(
+                MANAGED_CONFLICT,
+                format!("重命名目标已有非托管文件：{path}。"),
+            ));
+        }
+    }
+    let stamps = store.stamps(affected)?;
     for slot in &stamps {
         if slot.stamp.is_some() && !managed.contains(&slot.path) {
             return Err(error(
@@ -187,7 +223,40 @@ pub(super) fn verify_scene(
     if !same_states(states, &payload.entries) {
         return Err(integrity("逐项记录与计划条目不一致。"));
     }
+    let managed = store.author.managed();
     let bound: BTreeSet<_> = payload.stamps.iter().map(|s| s.path.clone()).collect();
+    let previous: BTreeMap<_, _> = payload
+        .entries
+        .iter()
+        .map(|e| (&e.path, e.previous_sha256.as_str()))
+        .collect();
+    for slot in &payload.stamps {
+        if slot.stamp.is_some() && !managed.contains(&slot.path) {
+            return Err(error(
+                MANAGED_CONFLICT,
+                "批准绑定了已经存在的非托管目标，请重新规划。",
+            ));
+        }
+        if let Some(hash) = previous.get(&slot.path)
+            && slot.stamp.as_ref().map_or("", |s| s.sha256.as_str()) != *hash
+        {
+            return Err(integrity("计划的原始内容摘要与现场绑定不一致。"));
+        }
+    }
+    for slot in payload.stamps.iter().filter(|s| s.stamp.is_none()) {
+        if states
+            .iter()
+            .any(|s| s.path == slot.path && s.state == STATE_WRITTEN)
+        {
+            continue;
+        }
+        if project::exists(&store.vault_path(&slot.path))? {
+            return Err(stale(format!(
+                "{} 在审批期间出现新文件，保留现场。",
+                slot.path
+            )));
+        }
+    }
     let actual = store.stamps(&bound)?;
     let by_path: BTreeMap<_, _> = states.iter().map(|entry| (&entry.path, entry)).collect();
     if by_path.len() != states.len()

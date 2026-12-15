@@ -1,6 +1,7 @@
 //! 计划和回滚使用同一套链接判据。路径与目标分开比较，避免拼接标识发生碰撞。
 use super::{
-    Author, DeclaredLink, LINK_WOULD_BREAK, Operation, Refusal, ResolvedLink, links::collect_links,
+    Author, DeclaredLink, IMPACT_LINK, Impact, LINK_WOULD_BREAK, Operation, Refusal, ResolvedLink,
+    links::collect_links,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +10,7 @@ type Landing = BTreeMap<String, Option<Vec<u8>>>;
 
 pub(crate) struct LinkChange {
     pub(crate) links: Vec<ResolvedLink>,
-    pub(crate) changed: BTreeSet<String>,
+    pub(crate) impacts: Vec<Impact>,
     pub(crate) dependencies: BTreeSet<String>,
 }
 
@@ -126,9 +127,33 @@ pub(crate) fn compare_links(
     }
     let old: BTreeSet<_> = before.iter().collect();
     let new: BTreeSet<_> = after.iter().collect();
-    let changed: BTreeSet<_> = old
-        .symmetric_difference(&new)
-        .map(|l| l.from.clone())
+    let mut changes = BTreeMap::<&str, Vec<String>>::new();
+    for (action, previous, next) in [("移除", &old, &new), ("新增", &new, &old)] {
+        for link in previous.difference(next) {
+            let details = changes.entry(&link.from).or_default();
+            if link.raw.starts_with("[[") {
+                let status = if link.present {
+                    ""
+                } else {
+                    "（原未解析）"
+                };
+                details.push(format!(
+                    "{action} {} → {}{status}",
+                    link.raw, link.resolves_to
+                ));
+            }
+        }
+    }
+    let impacts = changes
+        .into_iter()
+        .map(|(path, details)| {
+            let detail = if details.is_empty() {
+                "链接集合变化".to_owned()
+            } else {
+                details.join("，")
+            };
+            Impact::new(IMPACT_LINK, path, detail)
+        })
         .collect();
 
     // 对改写集合只扩一跳，同时覆盖增加、保留和移除的引用。只绑定托管内的有效路径，
@@ -147,7 +172,7 @@ pub(crate) fn compare_links(
     }
     Ok(LinkChange {
         links: after,
-        changed,
+        impacts,
         dependencies,
     })
 }
