@@ -30,7 +30,11 @@ fn current() -> BTreeMap<String, Vec<u8>> {
     .collect()
 }
 
-fn edit(current: &BTreeMap<String, Vec<u8>>, files: &[(&str, &str)]) -> Result<Analysis, Refusal> {
+fn apply(
+    current: &BTreeMap<String, Vec<u8>>,
+    operations: Vec<Operation>,
+    files: &[(&str, &str)],
+) -> Result<Analysis, Refusal> {
     let notes = current
         .iter()
         .map(|(path, bytes)| Member {
@@ -47,7 +51,7 @@ fn edit(current: &BTreeMap<String, Vec<u8>>, files: &[(&str, &str)]) -> Result<A
         notes,
         resources: Vec::new(),
         links: Vec::new(),
-        operations: vec!["edit".to_owned()],
+        operations: vec!["edit".to_owned(), "rename".to_owned()],
         limits: Limits {
             max_notes: 4,
             max_resources: 0,
@@ -57,18 +61,26 @@ fn edit(current: &BTreeMap<String, Vec<u8>>, files: &[(&str, &str)]) -> Result<A
     let candidate = Candidate {
         case_id: "reading-links".to_owned(),
         summary: "合成章节链接更新".to_owned(),
-        operations: files
-            .iter()
-            .map(|(path, _)| Operation::Edit {
-                path: (*path).to_owned(),
-            })
-            .collect(),
+        operations,
         files: files
             .iter()
             .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec()))
             .collect(),
     };
     analyze(&author, &candidate, current, current)
+}
+
+fn edit(current: &BTreeMap<String, Vec<u8>>, files: &[(&str, &str)]) -> Result<Analysis, Refusal> {
+    apply(
+        current,
+        files
+            .iter()
+            .map(|(path, _)| Operation::Edit {
+                path: (*path).to_owned(),
+            })
+            .collect(),
+        files,
+    )
 }
 
 #[test]
@@ -148,4 +160,48 @@ fn unchanged_broken_link_does_not_block_an_unrelated_edit() {
         .collect();
     assert_eq!(broken.len(), 1);
     assert_eq!(broken[0].from, TOPIC);
+}
+
+#[test]
+fn rename_target_in_case_variant_obsidian_directory_is_refused() {
+    let current = current();
+    let target = "归档/.Obsidian/新主题.md";
+    let refusal = apply(
+        &current,
+        vec![Operation::Rename {
+            from: TOPIC.to_owned(),
+            to: target.to_owned(),
+        }],
+        &[(target, TOPIC_TEXT)],
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, PATH_OUTSIDE);
+}
+
+#[test]
+fn moving_a_note_changes_the_source_of_its_old_broken_link() {
+    let mut current = current();
+    current.insert(CHAPTER.to_owned(), CHAPTER_BASE.as_bytes().to_vec());
+    current.insert(TOPIC.to_owned(), TOPIC_BROKEN.as_bytes().to_vec());
+    let target = "03-主题-新.md";
+    let refusal = apply(
+        &current,
+        vec![Operation::Rename {
+            from: TOPIC.to_owned(),
+            to: target.to_owned(),
+        }],
+        &[(target, TOPIC_BROKEN)],
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, LINK_WOULD_BREAK);
+
+    let edited = format!("{TOPIC_BROKEN}补记。\n");
+    let analysis = edit(&current, &[(TOPIC, &edited)]).unwrap();
+    assert!(
+        analysis
+            .final_links
+            .iter()
+            .any(|link| !link.present && link.from == TOPIC),
+        "原处编辑应保留同一旧坏链"
+    );
 }

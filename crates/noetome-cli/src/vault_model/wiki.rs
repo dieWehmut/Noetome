@@ -279,7 +279,7 @@ fn parse_link<'a>(
     Ok(close + 2)
 }
 
-fn target_of(inner: &str) -> &str {
+pub(super) fn target_of(inner: &str) -> &str {
     let bytes = inner.as_bytes();
     let Some(pipe) = bytes.iter().position(|byte| *byte == b'|') else {
         return inner;

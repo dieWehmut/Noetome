@@ -35,14 +35,16 @@ pub(crate) fn projected_links(
     )
 }
 
-fn anchor(raw: &str) -> Option<&str> {
+fn wiki_anchor(raw: &str) -> Option<&str> {
+    // 旧 Markdown 链接在收集时已去掉片段，声明即使带 # 也必须保留文件级保护。
+    // 只有明确的双链或嵌入可以与实际记录中的锚点做精确比较。
+    let raw = raw.trim();
     let target = raw
-        .strip_prefix("[[")
-        .and_then(|r| r.strip_suffix("]]"))
-        .unwrap_or(raw);
-    target
-        .split('|')
-        .next()?
+        .strip_prefix('!')
+        .unwrap_or(raw)
+        .strip_prefix("[[")?
+        .strip_suffix("]]")?;
+    super::wiki::target_of(target)
         .split_once('#')
         .map(|(_, id)| id.trim())
 }
@@ -53,6 +55,7 @@ fn lost_declaration(
     declared: &DeclaredLink,
     renamed: &BTreeMap<&str, &str>,
 ) -> bool {
+    let required_anchor = wiki_anchor(&declared.raw);
     let matches = |items: &[ResolvedLink], from: &str, to: &str| {
         let start = items.partition_point(|link| link.from.as_str() < from);
         items[start..]
@@ -61,7 +64,7 @@ fn lost_declaration(
             .any(|link| {
                 link.present
                     && link.resolves_to == to
-                    && anchor(&declared.raw).is_none_or(|id| anchor(&link.raw) == Some(id))
+                    && required_anchor.is_none_or(|id| wiki_anchor(&link.raw) == Some(id))
             })
     };
     let from = declared.from.as_str();

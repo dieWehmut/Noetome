@@ -57,17 +57,7 @@ fn landing_state(items: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<Vec<
 }
 
 fn edit(declared: &str, next: &str) -> Result<(), Refusal> {
-    let current = note_files(&format!("{declared}\n"));
-    let landing = landing_state(&[(SOURCE, Some(next)), (TARGET, Some(TARGET_TEXT))]);
-    compare_links(
-        &author(declared),
-        &current,
-        &landing,
-        &[Operation::Edit {
-            path: SOURCE.to_owned(),
-        }],
-    )
-    .map(|_| ())
+    edit_declared(declared, &format!("{declared}\n"), next)
 }
 
 fn rename(source: &str, target: &str) -> Result<(), Refusal> {
@@ -127,4 +117,49 @@ fn adjacent_block_ids_are_not_confused() {
         LINK_WOULD_BREAK
     );
     assert!(edit("[[目标#^a-2|标题]]", "[[目标#^a-2|新标题]]\n").is_ok());
+}
+
+fn edit_declared(raw: &str, body: &str, next: &str) -> Result<(), Refusal> {
+    let current = note_files(body);
+    let landing = landing_state(&[(SOURCE, Some(next)), (TARGET, Some(TARGET_TEXT))]);
+    compare_links(
+        &author(raw),
+        &current,
+        &landing,
+        &[Operation::Edit {
+            path: SOURCE.to_owned(),
+        }],
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn ordinary_link_declarations_keep_file_level_protection_with_fragments() {
+    for (raw, body, moved) in [
+        ("目标.md#^a", "[原文](目标.md#^a)\n", "[原文](目标.md#^b)\n"),
+        (
+            "目标.md#标题",
+            "[原文](目标.md#标题)\n",
+            "[原文](目标.md#另一个标题)\n",
+        ),
+    ] {
+        assert_eq!(
+            edit_declared(raw, body, "正文\n").unwrap_err().code,
+            LINK_WOULD_BREAK,
+            "{raw}"
+        );
+        assert!(edit_declared(raw, body, moved).is_ok(), "{raw}");
+    }
+}
+
+#[test]
+fn declarations_follow_embeds_and_table_aliases() {
+    for raw in ["![[目标#^a]]", r"[[目标#^a\|标题]]"] {
+        assert_eq!(
+            edit(raw, "[[目标#^b|另一段]]\n").unwrap_err().code,
+            LINK_WOULD_BREAK,
+            "{raw}"
+        );
+        assert!(edit(raw, "[[目标#^a|另一别名]]\n").is_ok(), "{raw}");
+    }
 }
