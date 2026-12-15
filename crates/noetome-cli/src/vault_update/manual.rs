@@ -85,6 +85,13 @@ pub(super) fn verify_history(
             "计划中对人工改动的记录与上次发布不符。若发布尚未开始，请重新生成计划并逐项对照。若已中断，请保留原件与待恢复记录。",
         ));
     }
+    // 逐项决定需要可复查的上版原文。批准和恢复不能依赖已经损坏或被移走的历史副本。
+    for edit in &edits {
+        let origin = origins
+            .get(&edit.path)
+            .ok_or_else(|| integrity("缺少人工改动对应的生成版本。"))?;
+        generations::read(store, &edit.path, origin)?;
+    }
     Ok(origins)
 }
 

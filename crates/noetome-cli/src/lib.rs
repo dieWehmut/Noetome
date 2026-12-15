@@ -168,7 +168,9 @@ pub const HELP: &str = "Noetome — 个人学科学习知识编译器
       noetome run api status <预算根> <运行根>
       noetome vault adopt <author.json> <尚不存在的托管根>
       noetome vault plan <托管根> <候选目录> <尚不存在的计划文件>
+      noetome vault review <托管根> <计划文件> <新建的预览.html>
       noetome vault approve <托管根> <计划文件> <尚不存在的批准文件>
+      noetome vault approve-reviewed <托管根> <计划文件> <逐项意见.json> <尚不存在的批准文件>
       noetome vault publish <托管根> <批准文件>
       noetome vault status <托管根>
       noetome vault rollback <托管根> <回滚计划文件>
@@ -541,6 +543,17 @@ pub enum CliCommand {
         root: PathBuf,
         candidate: PathBuf,
         plan: PathBuf,
+    },
+    VaultReview {
+        root: PathBuf,
+        plan: PathBuf,
+        output: PathBuf,
+    },
+    VaultApproveReviewed {
+        root: PathBuf,
+        plan: PathBuf,
+        decisions: PathBuf,
+        approval: PathBuf,
     },
     VaultApprove {
         root: PathBuf,
@@ -945,14 +958,18 @@ pub const VAULT_HELP: &str = "Noetome 托管测试集合的人工审批与可恢
 
 用法：noetome vault adopt <author.json> <尚不存在的托管根>
       noetome vault plan <托管根> <候选目录> <尚不存在的计划文件>
+      noetome vault review <托管根> <计划文件> <新建的预览.html>
       noetome vault approve <托管根> <计划文件> <尚不存在的批准文件>
+      noetome vault approve-reviewed <托管根> <计划文件> <逐项意见.json> <尚不存在的批准文件>
       noetome vault publish <托管根> <批准文件>
       noetome vault status <托管根>
       noetome vault rollback <托管根> <回滚计划文件>
 
 adopt：只接受明确作者包与全新目录；baseline逐字节冻结，vault复制为初始已发布态。
 plan：把候选操作与当前磁盘、基准三方比对，只写计划文件；删除一律要求批准阶段显式携带。
-approve：绑定计划、受影响路径当前字节、影响清单与owner指纹；输出批准文件。
+review 生成离线三稿对照页，包含笔记原文。请保存在托管根和候选目录之外。
+approve 只批准无需逐项决定的计划。批准会绑定计划、受影响文件、影响清单与所有权。
+approve-reviewed 核对整份逐项意见。存在漏项或保留意见时不批准。仍需单独 publish。
 publish：写前重采集指纹，任何变化即approval-stale；stage→verify→commit逐项落盘，中断后status报needs_recovery可续。
 status：只读核对托管根布局、账本与待恢复状态。
 rollback：生成反向计划文件；发布后人工改过的路径以rollback-conflict停止。
@@ -960,7 +977,16 @@ rollback：生成反向计划文件；发布后人工改过的路径以rollback-
 ";
 
 fn vault_command(args: &[OsString]) -> Result<CliCommand, &'static str> {
-    const VERBS: [&str; 6] = ["adopt", "plan", "approve", "publish", "status", "rollback"];
+    const VERBS: [&str; 8] = [
+        "adopt",
+        "plan",
+        "review",
+        "approve",
+        "approve-reviewed",
+        "publish",
+        "status",
+        "rollback",
+    ];
     if args.is_empty() || matches!(args, [help] if help == "--help" || help == "-h") {
         return Ok(CliCommand::VaultHelp);
     }
@@ -992,6 +1018,27 @@ fn vault_command(args: &[OsString]) -> Result<CliCommand, &'static str> {
                 root: root.into(),
                 candidate: candidate.into(),
                 plan: plan.into(),
+            })
+        }
+        [root, plan, output] if verb == "review" && valid(root) && valid(plan) && valid(output) => {
+            Ok(CliCommand::VaultReview {
+                root: root.into(),
+                plan: plan.into(),
+                output: output.into(),
+            })
+        }
+        [root, plan, decisions, approval]
+            if verb == "approve-reviewed"
+                && valid(root)
+                && valid(plan)
+                && valid(decisions)
+                && valid(approval) =>
+        {
+            Ok(CliCommand::VaultApproveReviewed {
+                root: root.into(),
+                plan: plan.into(),
+                decisions: decisions.into(),
+                approval: approval.into(),
             })
         }
         [root, plan, approval]
@@ -2663,6 +2710,52 @@ fn retention_command(args: &[OsString]) -> Result<CliCommand, &'static str> {
             root: PathBuf::from(&rest[0]),
         }),
         _ => Err(INVALID_ARGUMENT),
+    }
+}
+
+#[cfg(test)]
+mod vault_review_cli_tests {
+    use super::*;
+
+    fn parse_args(items: &[&str]) -> Result<CliCommand, &'static str> {
+        parse(&items.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn vault_review_help_and_path_forms() {
+        for verb in ["review", "approve-reviewed"] {
+            assert!(matches!(
+                parse_args(&["vault", verb, "--help"]),
+                Ok(CliCommand::VaultHelp)
+            ));
+            for text in [HELP, VAULT_HELP] {
+                assert!(text.contains(&format!("noetome vault {verb} ")));
+            }
+        }
+        assert!(
+            matches!(parse_args(&["vault","review","根","计划","预览.html"]),
+            Ok(CliCommand::VaultReview{root,plan,output}) if root==PathBuf::from("根") && plan==PathBuf::from("计划") && output==PathBuf::from("预览.html"))
+        );
+        assert!(
+            matches!(parse_args(&["vault","approve-reviewed","--","-根","-计划","-意见","-批准"]),
+            Ok(CliCommand::VaultApproveReviewed{root,plan,decisions,approval})
+            if root==PathBuf::from("-根") && plan==PathBuf::from("-计划") && decisions==PathBuf::from("-意见") && approval==PathBuf::from("-批准"))
+        );
+    }
+    #[test]
+    fn vault_review_rejects_missing_extra_empty_and_force_arguments() {
+        for args in [
+            &["vault", "review", "v", "p"][..],
+            &["vault", "review", "v", "p", "h", "extra"],
+            &["vault", "review", "v", "p", "--force"],
+            &["vault", "approve-reviewed", "v", "p", "d"],
+            &["vault", "approve-reviewed", "v", "p", "--force", "a"],
+            &["vault", "approve-reviewed", "v", "p", "d", "a", "--force"],
+            &["vault", "approve-reviewed", "v", "p", "", "a"],
+            &["vault", "approve", "v", "p", "d", "a"],
+        ] {
+            assert!(parse_args(args).is_err(), "{args:?}");
+        }
     }
 }
 

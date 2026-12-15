@@ -179,6 +179,76 @@ fn adopt_refuses_to_create_a_root_with_missing_parent_or_existing_root() {
 }
 
 #[test]
+fn preview_then_reviewed_approval_requires_each_choice_and_separate_publish() {
+    use serde_json::{Value, json};
+    let root = adopt("reviewed");
+    let base = root.parent().unwrap();
+    let note = root.join("vault/笔记/力学.md");
+    let current = format!(
+        "{}\n请保留这条课堂批注。\n",
+        fs::read_to_string(&note).unwrap()
+    );
+    fs::write(&note, &current).unwrap();
+    let (p, r) = plan(&root, "edit-body");
+    assert!(r.status.success(), "{}", text(&r));
+    let before = tree(&root);
+    let (approved, r) = approve(&root, &p);
+    assert_eq!(r.status.code(), Some(3));
+    assert!(text(&r).contains("manual-review-required"));
+    let page = base.join("预览.html");
+    let r = cli(&[
+        "vault".into(),
+        "review".into(),
+        arg(&root),
+        arg(&p),
+        arg(&page),
+    ]);
+    assert!(r.status.success(), "{}", text(&r));
+    let content = fs::read_to_string(&page).unwrap();
+    let raw = content
+        .split_once(r#"<script id="review-data" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let data: Value = serde_json::from_str(raw).unwrap();
+    let file = &data["files"][0];
+    assert_eq!(file["current"]["text"], current);
+    assert_eq!(data["manual_count"], 1);
+    let choices = base.join("意见.json");
+    let decide = |decision: &str| {
+        let doc = json!({
+            "policy":data["policy"],"plan_sha256":data["plan_sha256"],
+            "decisions":[{
+                "path":file["path"],"current_sha256":file["current"]["sha256"],
+                "candidate_sha256":file["candidate"]["sha256"],"decision":decision
+            }]
+        });
+        fs::write(&choices, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        cli(&[
+            "vault".into(),
+            "approve-reviewed".into(),
+            arg(&root),
+            arg(&p),
+            arg(&choices),
+            arg(&approved),
+        ])
+    };
+    let r = decide("keep");
+    assert_eq!(r.status.code(), Some(3));
+    assert!(text(&r).contains("manual-review-kept"));
+    assert!(!approved.exists());
+    assert_eq!(tree(&root), before);
+    let r = decide("replace");
+    assert!(r.status.success(), "{}", text(&r));
+    assert_eq!(fs::read_to_string(&note).unwrap(), current);
+    let r = cli(&["vault".into(), "publish".into(), arg(&root), arg(&approved)]);
+    assert!(r.status.success(), "{}", text(&r));
+    assert_eq!(tree(&root.join("vault")), expected_vault("edit-body"));
+}
+
+#[test]
 fn edit_body_plan_approve_publish_end_to_end() {
     let root = adopt("edit-body");
     let foreign_before = tree(&fixture().join("foreign"));

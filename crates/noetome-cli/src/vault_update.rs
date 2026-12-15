@@ -32,10 +32,12 @@ mod checks;
 mod generations;
 mod legacy;
 mod manual;
+mod review;
 use checks::{
     bounded_json, check_names, ensure_available, snapshot_stamps, source_bytes, verify_graph,
     verify_scene,
 };
+pub use review::review;
 
 const KIND_UPDATE: &str = "update";
 const KIND_ROLLBACK: &str = "rollback";
@@ -1362,6 +1364,7 @@ mod tests {
     mod history;
     mod legacy;
     mod preplan;
+    mod preview;
     mod reading;
 
     fn fixture() -> PathBuf {

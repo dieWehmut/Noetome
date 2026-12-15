@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__NONCE__'; style-src 'nonce-__NONCE__'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>更新对照 · Noetome</title>
+<style nonce="__NONCE__">/*__STYLE__*/</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg aria-hidden="true" width="29" height="30" viewBox="0 0 30 30" fill="none">
+      <rect width="30" height="30" rx="8" fill="currentColor"/>
+      <path d="M7 22V8l8 7 8-7v14l-8-7-8 7Z" stroke="white" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M15 15v9" stroke="#ffd491" stroke-width="1.8"/>
+    </svg>
+    <span>Noetome</span><span class="breadcrumb">更新对照</span>
+  </div>
+  <div class="tools">
+    <span class="offline">离线预览</span>
+    <button id="resume" hidden>载入进度</button><input type="file" id="input" accept=".json,application/json" hidden>
+    <button id="save" class="primary" hidden>保存意见</button>
+  </div>
+</header>
+<noscript>请允许此本地文件运行内嵌脚本以查看差异。无法读取脚本时请保留原件，不要批准。</noscript>
+<div id="notice" role="status" hidden></div>
+<div class="layout">
+  <nav class="side" aria-label="计划文件">
+    <div class="side-head">
+      <button id="toggle" class="mobile" aria-controls="index" aria-expanded="false">浏览文件</button>
+      <h2 id="scope">本次更新</h2>
+      <span id="total"></span>
+    </div>
+    <div id="index">
+      <div id="tracker" hidden>
+        <div class="row"><span id="progressText"></span><span id="remaining"></span></div>
+        <progress max="1" value="0" aria-label="已作决定的进度" id="progress"></progress>
+      </div>
+      <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.75"/><path d="m15 15 6 6"/></svg><input type="search" id="search" placeholder="搜索文件名或路径" aria-label="搜索文件名或路径" autocomplete="off" maxlength="240"></label>
+      <div id="filters" class="filters" role="group" aria-label="筛选">
+        <button data-filter="all" aria-pressed="true">全部</button>
+        <button data-filter="manual" aria-pressed="false">需决定</button>
+        <button data-filter="pending" aria-pressed="false">未选</button>
+      </div>
+      <ul id="list" aria-label="文件列表"></ul>
+      <div class="pages">
+        <button id="back" aria-label="上一页">‹</button>
+        <label>第 <input type="number" min="1" id="page" aria-label="页码"> / <span id="pages"></span> 页</label>
+        <button id="forward" aria-label="下一页">›</button>
+      </div>
+      <div class="index-meta"><span id="results"></span><button id="reset" class="plain">重置筛选</button></div>
+    </div>
+  </nav>
+  <main id="main">
+    <details id="plan">
+      <summary><span id="planCaption">查看计划</span></summary>
+      <div class="detail">
+        <p class="quiet">这里展示计划的原始说明。请按下方的实际差异决定。导出意见不会批准或发布。</p>
+        <p id="reason" class="user"></p>
+        <dl id="planInfo"></dl>
+        <details id="dep"><summary id="depCaption">只读依赖</summary><ul id="dependencies"></ul></details>
+      </div>
+    </details>
+    <p id="empty" hidden>没有符合条件的文件。可调整搜索词或重置筛选。</p>
+    <article id="item" hidden>
+      <div class="row file-bar">
+        <div class="tags"><span id="action"></span><span id="origin"></span><span id="badge"></span></div>
+        <div class="step">
+          <button id="prev" aria-label="上一个文件">‹</button>
+          <span id="position"></span>
+          <button id="next" aria-label="下一个文件">›</button>
+        </div>
+      </div>
+      <h1 id="title" class="user" tabindex="-1"></h1>
+      <p id="path" class="path user"></p>
+      <div class="impacts" id="impacts"></div>
+      <p id="warning" class="warning" hidden></p>
+      <section aria-label="版本对照" id="comparison">
+        <div class="row modes">
+          <div class="tabs" id="views" role="group" aria-label="对照方式">
+            <button data-view="edits" aria-pressed="false">已有改动</button>
+            <button data-view="changes" aria-pressed="true">本次更新</button>
+            <button data-view="full" aria-pressed="false">三份原文</button>
+          </div>
+          <button id="wrap" class="plain" aria-pressed="false">显示行尾</button>
+        </div>
+        <div id="viewer"></div>
+      </section>
+      <div id="choices" hidden>
+        <div class="choice-head">
+          <strong>如何处理这个文件？</strong><button id="clear" class="plain">清除选择</button>
+        </div>
+        <div class="options" role="group" aria-label="此文件的决定">
+          <button id="keep" aria-pressed="false">保留当前</button>
+          <button id="replace" aria-pressed="false">按候选替换</button>
+          <button class="plain" id="nextPending">下一项未选 →</button>
+        </div>
+        <p id="choiceHint" class="quiet" aria-live="polite"></p>
+      </div>
+      <details id="digests">
+        <summary>文件大小与 SHA-256</summary><div id="hashes"></div>
+      </details>
+    </article>
+    <footer>仅供本地核对，页面包含笔记原文。更改选择不会改写文件。<span id="saveTip">离开前请保存进度，页面不会自动保存。</span></footer>
+  </main>
+</div>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">保存逐项意见</h2>
+  <p id="confirmBody"></p>
+  <p class="quiet" id="confirmNote"></p>
+  <div class="tools"><button id="cancel">返回核对</button><button id="download" class="primary">保存 JSON</button></div>
+</dialog>
+<script id="review-data" type="application/json">__REVIEW_DATA__</script>
+<script nonce="__NONCE__">/*__SCRIPT__*/</script>
+</body>
+</html>

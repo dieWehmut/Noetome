@@ -513,6 +513,19 @@ fn main() -> ExitCode {
             vault_update::plan(&root, &candidate, &plan),
             &mut result_code,
         ),
+        CliCommand::VaultReview { root, plan, output } => vault_result(
+            vault_update::review(&root, &plan, &output),
+            &mut result_code,
+        ),
+        CliCommand::VaultApproveReviewed {
+            root,
+            plan,
+            decisions,
+            approval,
+        } => vault_result(
+            vault_update::approve_reviewed(&root, &plan, &decisions, &approval),
+            &mut result_code,
+        ),
         CliCommand::VaultApprove {
             root,
             plan,
