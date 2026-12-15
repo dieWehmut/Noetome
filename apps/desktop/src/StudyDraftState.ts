@@ -4,13 +4,13 @@ import { localError } from "./workbenchTypes";
 
 type Stage = "review" | "coordinate" | "plan" | "ready";
 type Paths = { main: string; overlap: string; work: string; output: string };
-type Operation = "init" | "open" | "status" | "recheck" | "run" | "resume" | "export" | "verify";
+type Operation = "init" | "open" | "status" | "recheck" | "run" | "resume" | "export" | "verify" | "local_pairs";
 type Action =
   | { study_draft: "init" | "open"; work: string; overlap: string }
-  | { study_draft: "progress" | "pause" | "status" | "recheck" }
+  | { study_draft: "progress" | "pause" | "status" | "recheck" | "local_pairs" }
   | { study_draft: "run"; limit: number }
   | { study_draft: "resume"; limit: number; pause_revision: string }
-  | { study_draft: "export" | "verify"; output: string };
+  | { study_draft: "export" | "verify"; output: string; parallel?: number[] };
 
 interface Progress {
   job: string;
@@ -59,6 +59,36 @@ export interface DraftAudit extends Progress {
   } | null;
 }
 
+export type ReadingMeasure = null | boolean | number | string | ReadingMeasure[] | { [key: string]: ReadingMeasure };
+
+export interface ReadingSide {
+  id: number;
+  name: string;
+  detail: string;
+  conditions: string[];
+  measure: ReadingMeasure;
+}
+
+export interface ReadingPair {
+  page: number;
+  kind: "互补" | "条件差异";
+  quote: string;
+  root: ReadingSide;
+  member: ReadingSide;
+}
+
+interface PairReport {
+  job: string;
+  digest: string;
+  pairs: ReadingPair[];
+}
+
+interface ReadingChoice {
+  audit: DraftAudit;
+  pairs: ReadingPair[];
+  parallel: number[];
+}
+
 interface Publication {
   job: string;
   output: string;
@@ -76,6 +106,46 @@ function request<Result>(project: string, runId: string, action: Action) {
 
 function cleanPath(text: string) {
   return text.trim().replace(/^"(.*)"$/, "$1");
+}
+
+function readingMeasure(value: unknown, depth = 0): value is ReadingMeasure {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (depth >= 16 || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.every(item => readingMeasure(item, depth + 1));
+  const prototype = Object.getPrototypeOf(value);
+  return (prototype === Object.prototype || prototype === null)
+    && Object.values(value as Record<string, unknown>).every(item => readingMeasure(item, depth + 1));
+}
+
+function readingSide(value: unknown): value is ReadingSide {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const side = value as Record<string, unknown>;
+  return Number.isSafeInteger(side.id) && (side.id as number) > 0
+    && typeof side.name === "string"
+    && typeof side.detail === "string"
+    && Array.isArray(side.conditions) && side.conditions.every(condition => typeof condition === "string")
+    && Object.hasOwn(side, "measure") && readingMeasure(side.measure);
+}
+
+function readReadingPairs(value: unknown): ReadingPair[] {
+  if (!Array.isArray(value)) throw new Error("同段对读结果结构不符，请重新查看状态。");
+  const members = new Set<number>();
+  return value.map(item => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error("同段对读结果结构不符，请重新查看状态。");
+    }
+    const pair = item as Record<string, unknown>;
+    if (!Number.isSafeInteger(pair.page) || (pair.page as number) < 1
+      || (pair.kind !== "互补" && pair.kind !== "条件差异")
+      || typeof pair.quote !== "string" || pair.quote.length === 0
+      || !readingSide(pair.root) || !readingSide(pair.member)
+      || pair.root.id === pair.member.id || members.has(pair.member.id)) {
+      throw new Error("同段对读结果结构不符，请重新查看状态。");
+    }
+    members.add(pair.member.id);
+    return pair as unknown as ReadingPair;
+  });
 }
 
 export function draftBlockReason(audit: DraftAudit) {
@@ -102,9 +172,13 @@ export function useStudyDraft() {
   const [notice, setNotice] = useState("");
   const [limit, setLimit] = useState(1);
   const [stale, setStale] = useState(false);
+  const [choice, setChoice] = useState<ReadingChoice | null>(null);
+  const latestChoice = useRef<ReadingChoice | null>(null);
   const lock = useRef(false);
   const worker = useRef<Worker | null>(null);
   const observed = useRef<DraftAudit | null>(null);
+  const pairs = choice?.pairs ?? null;
+  const parallel = choice?.parallel ?? [];
   const project = cleanPath(paths.main);
   const running = busy === "run" || busy === "resume";
   const selected = !!(project && cleanPath(paths.work) && cleanPath(paths.overlap));
@@ -123,6 +197,18 @@ export function useStudyDraft() {
     ? typeof audit.budget.remaining_calls === "number" ? Math.min(48, audit.budget.remaining_calls) : 48
     : 1;
 
+  // The next action may arrive before React has rendered the last click.
+  function saveChoice(value: ReadingChoice | null) {
+    latestChoice.current = value;
+    setChoice(value);
+    setPublication(null);
+    setNotice("");
+  }
+
+  function clearPairs() {
+    saveChoice(null);
+  }
+
   function changePath(key: keyof Paths, value: string) {
     if (lock.current) return;
     setPaths(previous => ({ ...previous, [key]: value }));
@@ -135,6 +221,7 @@ export function useStudyDraft() {
       setProgress(null);
       setStale(false);
       setLimit(1);
+      clearPairs();
     }
   }
 
@@ -148,6 +235,7 @@ export function useStudyDraft() {
     setStale(false);
     setProgress(null);
     setLimit(1);
+    clearPairs();
   }
 
   function begin(action: Operation) {
@@ -168,6 +256,7 @@ export function useStudyDraft() {
   async function inspect(action: "init" | "open" | "status" | "recheck") {
     const opening = action === "init" || action === "open";
     if (!selected || (!opening && !audit) || !begin(action)) return;
+    clearPairs();
     try {
       if (opening) {
         observed.current = null;
@@ -188,6 +277,40 @@ export function useStudyDraft() {
     } finally {
       finish();
     }
+  }
+
+  async function inspectPairs() {
+    const digest = audit?.local_outline?.digest;
+    if (!localReady || !audit || !digest || !begin("local_pairs")) return;
+    clearPairs();
+    try {
+      const result = await request<PairReport>(project, audit.session, { study_draft: "local_pairs" });
+      if (observed.current !== audit) return;
+      if (!result || result.job !== audit.job || result.digest !== digest) {
+        throw new Error("同段对读结果与当前作业或提纲不符，请重新查看状态。");
+      }
+      saveChoice({ audit, pairs: readReadingPairs(result.pairs), parallel: [] });
+    } catch (cause) {
+      if (observed.current !== audit) return;
+      setStale(true);
+      setError(localError(cause));
+    } finally {
+      finish();
+    }
+  }
+
+  function closePairs() {
+    if (!lock.current && observed.current === audit) clearPairs();
+  }
+
+  function togglePair(id: number) {
+    const current = latestChoice.current;
+    if (!localReady || lock.current || !current || current.audit !== audit || current.pairs !== pairs) return;
+    if (!current.pairs.some(pair => pair.member.id === id)) return;
+    const next = current.parallel.includes(id)
+      ? current.parallel.filter(item => item !== id)
+      : [...current.parallel, id].sort((left, right) => left - right);
+    saveChoice({ ...current, parallel: next });
   }
 
   useEffect(() => {
@@ -253,6 +376,7 @@ export function useStudyDraft() {
     } catch (cause) {
       setStale(true);
       setNotice("");
+      clearPairs();
       failure += ` 结束后核验失败。${localError(cause)}`;
     } finally {
       if (failure) setError(failure);
@@ -266,13 +390,22 @@ export function useStudyDraft() {
     const output = cleanPath(paths.output);
     if ((!ready && !localReady) || !audit || !output || !begin(action)) return;
     try {
-      const result = await request<Publication>(project, audit.session, { study_draft: action, output });
+      const current = latestChoice.current;
+      if (current && (current.audit !== audit || !localReady)) {
+        throw new Error("同段对读选择已失效，请重新查看状态。");
+      }
+      const chosen = current?.parallel ?? [];
+      const payload: Action = chosen.length > 0
+        ? { study_draft: action, output, parallel: chosen }
+        : { study_draft: action, output };
+      const result = await request<Publication>(project, audit.session, payload);
       if (result.job !== audit.job || result.check.revision !== audit.revision) throw new Error("导出检查点不符。");
       setPublication(result);
       setNotice(action === "export" ? "新目录已导出，暂存校验通过。" : "导出复验通过。");
     } catch (cause) {
       setPublication(null);
       setStale(true);
+      clearPairs();
       setError(localError(cause));
     } finally {
       finish();
@@ -280,7 +413,8 @@ export function useStudyDraft() {
   }
 
   return { paths, changePath, selected, busy, running, pause, pauseState, audit, progress: progress ?? audit,
-    reason, ready, localReady, stale, inspect, start, publish, publication, error, notice, limit, setLimit, maxLimit };
+    reason, ready, localReady, stale, inspect, inspectPairs, closePairs, pairs, parallel, togglePair,
+    start, publish, publication, error, notice, limit, setLimit, maxLimit };
 }
 
 export type StudyDraftState = ReturnType<typeof useStudyDraft>;

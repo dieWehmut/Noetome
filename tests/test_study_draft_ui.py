@@ -568,3 +568,270 @@ class StudyDraftTests(unittest.TestCase):
                 action:{study_draft:'export', output}});
             await change(() => root.unmount());
         """], check=True, cwd=ROOT, timeout=30)
+
+    def test_local_pairs_manual_selection_and_guards(self):
+        node = shutil.which("node")
+        if not node or not (ROOT / "node_modules/react-dom").is_dir():
+            self.skipTest("Desktop Node dependencies are not installed")
+        if subprocess.check_output([node, "-p", "typeof require('node:module').registerHooks"]).strip() != b"function":
+            self.skipTest("Node with synchronous module hooks is not installed")
+        subprocess.run([node, "--experimental-strip-types", "--input-type=module", "-e", r"""
+            import assert from 'node:assert/strict';
+            import { readFileSync } from 'node:fs';
+            import { registerHooks } from 'node:module';
+            import { act, createElement } from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { renderToStaticMarkup } from 'react-dom/server';
+            import { transformWithOxc } from 'vite';
+
+            const component = './apps/desktop/src/StudyDraft.tsx';
+            const { code } = await transformWithOxc(readFileSync(component, 'utf8'), component, {jsx:{runtime:'automatic'}});
+            registerHooks({
+                resolve(name, context, next) {
+                    return next(name === './workbenchTypes' ? name + '.ts' : name, context);
+                },
+                load(url, context, next) {
+                    if (url.endsWith('/StudyDraft.tsx')) return {format:'module', source:code, shortCircuit:true};
+                    return next(url, context);
+                },
+            });
+            const { useStudyDraft } = await import('./apps/desktop/src/StudyDraftState.ts');
+            const { default: StudyDraft } = await import(component);
+            const main = String.raw`D:\离线 示例\同段主`;
+            const overlap = String.raw`D:\离线 示例\同段同章`;
+            const work = String.raw`D:\离线 示例\同段工作`;
+            const output = String.raw`D:\离线 示例\同段导出`;
+            const digest = '0123456789abcdef'.repeat(4);
+            const pairs = [
+                {page:38, kind:'互补', quote:'ATP 水解提供能量。',
+                 root:{id:29, name:'ATP供能', detail:'ATP 水解释放能量。', conditions:['有氧条件'], measure:{value:1, unit:'mol', note:null}},
+                 member:{id:131, name:'能量释放', detail:'释放可用于工作的能量。', conditions:['标准状态'], measure:null}},
+                {page:40, kind:'条件差异', quote:'酶在高温下失活。',
+                 root:{id:30, name:'酶活性', detail:'酶催化反应。', conditions:['适宜温度'], measure:null},
+                 member:{id:140, name:'高温失活', detail:'高温破坏酶的空间结构。', conditions:['高温'], measure:{value:60, unit:'°C', note:null}}},
+            ];
+            const localAudit = {job:'local-job', session:'local-session', mode:'live_audit', stage:'coordinate',
+                supplement:false, sections:{completed:5,total:8}, support_review:{completed:3,total:3},
+                revision:7, reviewed_batches:22, forecast:{review_batches:22}, isolated:2, concepts:12,
+                claims:20, topics:6, attempts:[], runs:[], pause_revision:'7', trial_required:false,
+                resume_required:false, recheck_required:false, paused:false, blocked:true, next_reservation:null,
+                local_outline:{digest, topics:7, concepts:12, isolated:2, confirmed_packets:5, total_packets:8},
+                budget:{calls:50, remaining_calls:0, known_calls:50, unknown_calls:0, pending_calls:0,
+                    reserved_tokens:900000, known_tokens:900000, pending_tokens:0, unknown_tokens:0,
+                    remaining_tokens:0, available_tokens:0, cumulative_remaining_tokens:0,
+                    request_overrun:true}};
+            const readyAudit = {...localAudit, stage:'ready', blocked:false, local_outline:null,
+                support_review:{completed:3,total:3},
+                budget:{...localAudit.budget, request_overrun:false}};
+            let snapshot = localAudit;
+            const calls = [];
+            const pairWaiters = [];
+            async function invoke(command, args) {
+                assert.equal(command, 'compile_control');
+                calls.push(args);
+                switch (args.action.study_draft) {
+                    case 'init': case 'open': case 'recheck': case 'status': return snapshot;
+                    case 'local_pairs': {
+                        const waiting = Promise.withResolvers();
+                        pairWaiters.push(waiting);
+                        return waiting.promise;
+                    }
+                    case 'run': case 'resume': throw Error('本地编排草稿不得发送云端请求');
+                    case 'export': case 'verify':
+                        return {job:snapshot.job, output:args.action.output,
+                            check:{revision:snapshot.revision, files:8, links:13, evidence:60}};
+                    default: throw Error('Unexpected operation');
+                }
+            }
+            const actions = () => calls.map(call => call.action.study_draft);
+            const classCount = (text, name) => [...text.matchAll(/class="([^"]*)"/g)]
+                .filter(match => match[1].split(/\s+/).includes(name)).length;
+            const buttons = text => [...text.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+                .map(match => ({attrs:match[1], text:match[2].replace(/<[^>]*>/g, '').trim()}));
+            const pairButton = text => buttons(text).find(button => button.text === '查看同段对读');
+            const checkboxLabel = (text, id) => [...text.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)]
+                .some(match => match[0].includes(`收起第 ${id} 条解释`))
+                || text.includes(`aria-label="收起第 ${id} 条解释"`);
+            const checkedCount = text => [...text.matchAll(/<input\b[^>]*\btype="checkbox"[^>]*>/g)]
+                .filter(match => /\bchecked\b/.test(match[0])).length;
+            globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            globalThis.window = {__TAURI_INTERNALS__:{invoke}, HTMLIFrameElement:class {},
+                setInterval() { return 1; }, clearInterval() {}};
+            const root = createRoot({nodeType:1, tagName:'DIV', addEventListener(){},
+                ownerDocument:{nodeType:9, defaultView:window, addEventListener(){}}});
+            let hook;
+            function AppProbe() { hook = useStudyDraft(); return null; }
+            const visit = () => act(async () => { root.render(createElement(AppProbe, {})); });
+            const markup = () => renderToStaticMarkup(createElement(StudyDraft, {draft:hook}));
+            const change = callback => act(async () => { await callback(); });
+            await visit();
+            assert.equal(hook.pairs, null);
+            assert.deepEqual(hook.parallel, []);
+            await change(() => hook.inspectPairs());
+            assert.equal(calls.length, 0);
+            assert.equal(hook.pairs, null);
+            assert.equal(pairButton(markup()), undefined);
+            await change(() => {
+                hook.changePath('main', main);
+                hook.changePath('overlap', overlap);
+                hook.changePath('work', work);
+                hook.changePath('output', output);
+            });
+            await change(() => hook.inspect('open'));
+            assert.equal(hook.localReady, true);
+            assert.equal(hook.pairs, null);
+            assert.deepEqual(hook.parallel, []);
+            assert.deepEqual(actions(), ['open']);
+            assert.ok(pairButton(markup()));
+            assert.equal(classCount(markup(), 'draft-pairs'), 0);
+            await change(() => hook.inspect('status'));
+            assert.deepEqual(actions(), ['open', 'status']);
+            assert.equal(hook.pairs, null);
+
+            await change(() => { void hook.inspectPairs(); });
+            assert.equal(hook.busy, 'local_pairs');
+            assert.equal(pairWaiters.length, 1);
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'local_pairs'}});
+            assert.equal(hook.pairs, null);
+            const quiet = calls.length;
+            await change(() => pairWaiters[0].resolve({job:'local-job', digest, pairs}));
+            assert.equal(hook.busy, null);
+            assert.equal(calls.length, quiet);
+            assert.equal(hook.pairs.length, 2);
+            assert.deepEqual(hook.parallel, []);
+            assert.deepEqual(hook.pairs.map(pair => pair.member.id), [131, 140]);
+            assert.equal(hook.pairs[0].root.measure.note, null);
+            const shown = markup();
+            assert.equal(classCount(shown, 'draft-pairs'), 1);
+            assert.equal(classCount(shown, 'draft-pair'), 2);
+            assert.ok(classCount(shown, 'draft-side') >= 4);
+            assert.ok(classCount(shown, 'draft-quote') >= 2);
+            assert.ok(classCount(shown, 'draft-pair-meta') >= 2);
+            for (const text of ['ATP 水解提供能量。', 'ATP供能', '能量释放', 'ATP 水解释放能量。',
+                '有氧条件', '标准状态', '酶在高温下失活。', '条件差异', '互补', '38', '40']) {
+                assert.ok(shown.includes(text), `缺少 ${text}`);
+            }
+            assert.equal([...shown.matchAll(/<input\b[^>]*\btype="checkbox"[^>]*>/g)].length, 2);
+            assert.ok(checkboxLabel(shown, 131));
+            assert.ok(checkboxLabel(shown, 140));
+            assert.ok(!shown.includes('收起第 29 条解释'));
+            assert.ok(!shown.includes('收起第 30 条解释'));
+
+            const beforeToggle = calls.length;
+            await change(() => {
+                hook.togglePair(0);
+                hook.togglePair(-1);
+                hook.togglePair(29);
+                hook.togglePair(30);
+            });
+            assert.deepEqual(hook.parallel, []);
+            await change(() => hook.togglePair(131));
+            assert.deepEqual(hook.parallel, [131]);
+            assert.equal(calls.length, beforeToggle);
+            assert.equal(checkedCount(markup()), 1);
+            assert.ok(markup().includes("本次收起第 131 条解释"));
+            await change(() => hook.publish('export'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'export', output, parallel:[131]}});
+            await change(() => hook.publish('verify'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'verify', output, parallel:[131]}});
+            await change(() => hook.togglePair(131));
+            assert.deepEqual(hook.parallel, []);
+            await change(() => hook.publish('export'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'export', output}});
+            assert.equal(Object.hasOwn(calls.at(-1).action, 'parallel'), false);
+
+            await change(() => hook.togglePair(140));
+            await change(() => hook.changePath('output', output + '2'));
+            assert.equal(hook.pairs.length, 2);
+            assert.deepEqual(hook.parallel, [140]);
+            await change(() => hook.publish('export'));
+            assert.deepEqual(calls.at(-1), {project:main, runId:'local-session',
+                action:{study_draft:'export', output:output + '2', parallel:[140]}});
+
+            await change(() => { void hook.inspectPairs(); });
+            assert.equal(pairWaiters.length, 2);
+            assert.equal(hook.pairs, null);
+            assert.deepEqual(hook.parallel, []);
+            await change(() => pairWaiters[1].resolve({job:'local-job', digest, pairs}));
+            assert.equal(hook.busy, null);
+            assert.equal(hook.pairs.length, 2);
+            assert.deepEqual(hook.parallel, []);
+
+            await change(() => hook.togglePair(131));
+            assert.deepEqual(hook.parallel, [131]);
+            await change(() => hook.changePath('main', main + 'B'));
+            assert.equal(hook.audit, null);
+            assert.equal(hook.pairs, null);
+            assert.deepEqual(hook.parallel, []);
+            assert.equal(pairButton(markup()), undefined);
+            assert.equal(classCount(markup(), 'draft-pairs'), 0);
+
+            await change(() => hook.inspect('open'));
+            assert.equal(hook.localReady, true);
+            assert.equal(hook.pairs, null);
+            // 旧作业的响应属于陈旧返回，不能落成当前选择。
+            await change(() => { void hook.inspectPairs(); });
+            assert.equal(pairWaiters.length, 3);
+            await change(() => pairWaiters[2].resolve({job:'旧作业', digest, pairs}));
+            assert.equal(hook.busy, null);
+            assert.equal(hook.stale, true);
+            assert.equal(hook.localReady, false);
+            assert.equal(hook.pairs, null);
+            assert.deepEqual(hook.parallel, []);
+            assert.match(hook.error, /同段对读/);
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.stale, false);
+            assert.equal(hook.localReady, true);
+
+            // 摘要不符时不能把对读内容或选择写入当前状态。
+            await change(() => { void hook.inspectPairs(); });
+            assert.equal(pairWaiters.length, 4);
+            await change(() => pairWaiters[3].resolve({job:'local-job', digest:'f'.repeat(64), pairs}));
+            assert.equal(hook.busy, null);
+            assert.equal(hook.stale, true);
+            assert.equal(hook.pairs, null);
+            assert.deepEqual(hook.parallel, []);
+            assert.match(hook.error, /同段对读/);
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.localReady, true);
+
+            await change(() => { void hook.inspectPairs(); });
+            assert.equal(pairWaiters.length, 5);
+            await change(() => pairWaiters[4].resolve({job:'local-job', digest, pairs}));
+            assert.equal(hook.pairs.length, 2);
+
+            snapshot = readyAudit;
+            await change(() => hook.inspect('status'));
+            assert.equal(hook.ready, true);
+            assert.equal(hook.localReady, false);
+            assert.equal(pairButton(markup()), undefined);
+            assert.equal(classCount(markup(), 'draft-pairs'), 0);
+            const beforeDenied = calls.length;
+            await change(() => hook.inspectPairs());
+            assert.equal(calls.length, beforeDenied);
+
+            snapshot = localAudit;
+            await change(() => hook.inspect('status'));
+            await change(() => { void hook.inspectPairs(); });
+            await change(() => pairWaiters[5].resolve({job:'local-job', digest, pairs}));
+            await change(async () => {
+                hook.togglePair(140);
+                hook.togglePair(131);
+                await hook.publish('export');
+            });
+            assert.deepEqual(calls.at(-1).action.parallel, [131, 140]);
+            assert.ok(hook.publication);
+            const oldToggle = hook.togglePair;
+            await change(() => hook.closePairs());
+            assert.deepEqual(hook.parallel, []);
+            assert.equal(hook.pairs, null);
+            assert.equal(hook.publication, null);
+            assert.ok(!markup().includes('ATP 水解释放能量。'));
+            await change(() => oldToggle(131));
+            assert.deepEqual(hook.parallel, []);
+            await change(() => root.unmount());
+        """], check=True, cwd=ROOT, timeout=30)

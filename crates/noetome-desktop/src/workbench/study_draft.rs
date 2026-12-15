@@ -12,16 +12,36 @@ const BUSY: &str = "工作目录正在使用，不能同时导出或复验。";
 #[derive(Deserialize)]
 #[serde(tag = "study_draft", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Init { work: String, overlap: String },
-    Open { work: String, overlap: String },
+    Init {
+        work: String,
+        overlap: String,
+    },
+    Open {
+        work: String,
+        overlap: String,
+    },
     Status {},
     Progress {},
     Pause {},
     Recheck {},
-    Run { limit: u32 },
-    Resume { limit: u32, pause_revision: String },
-    Export { output: String },
-    Verify { output: String },
+    Run {
+        limit: u32,
+    },
+    Resume {
+        limit: u32,
+        pause_revision: String,
+    },
+    Export {
+        output: String,
+        #[serde(default)]
+        parallel: Vec<usize>,
+    },
+    Verify {
+        output: String,
+        #[serde(default)]
+        parallel: Vec<usize>,
+    },
+    LocalPairs {},
 }
 
 #[derive(Clone)]
@@ -259,6 +279,46 @@ fn check_send(report: &Value, limit: u32, revision: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+fn check_parallel(parallel: &[usize]) -> Result<(), String> {
+    draft::live::validate_reading_ids(parallel).map_err(core_error)
+}
+
+fn check_selection(report: &Value, parallel: &[usize]) -> Result<(), String> {
+    if local_digest(report).is_none() && !parallel.is_empty() {
+        return Err("仅本地编排草稿可手选同段对读。".into());
+    }
+    Ok(())
+}
+
+fn local_digest(report: &Value) -> Option<&str> {
+    report["local_outline"]["digest"]
+        .as_str()
+        .filter(|digest| !digest.is_empty())
+}
+
+fn local_stopped(report: &Value) -> bool {
+    report["mode"] == "live_audit"
+        && report["budget"]["pending_calls"] == 0
+        && report["local_outline_invalid"] != true
+        && report["stage"] == "coordinate"
+        && report["blocked"] == true
+        && report["budget"]["request_overrun"] == true
+}
+
+fn clean_checkpoint(report: &Value) -> bool {
+    report["unsealed_response"] == false
+        && report["recheck_required"] == false
+        && report["trial_required"] == false
+}
+
+fn bind_pair_report(report: &Value, job: &str, digest: &str) -> Result<(), String> {
+    identify(report, job)?;
+    if report["digest"] != digest {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
 fn bridge_args(
     root: &Path,
     credential: &Path,
@@ -418,8 +478,16 @@ impl Session {
         Ok(report)
     }
 
-    fn publish(&self, output: &str, verify: bool) -> Result<Value, String> {
-        let _held = self.paths.guards()?;
+    fn hold_current(&self) -> Result<(Vec<File>, File, Value), String> {
+        let held = self.paths.guards()?;
+        let lock = guard(&self.paths.work.join("live.lock"), false, true).map_err(|_| BUSY)?;
+        lock.try_lock().map_err(|_| BUSY)?;
+        let report = self.current()?;
+        Ok((held, lock, report))
+    }
+
+    fn publish(&self, output: &str, verify: bool, parallel: &[usize]) -> Result<Value, String> {
+        check_parallel(parallel)?;
         let target = local(output)?;
         outside(&target, false)?;
         let exists = target.try_exists().map_err(io_error)?;
@@ -431,34 +499,25 @@ impl Session {
             }
             .into());
         }
-        let lock = guard(&self.paths.work.join("live.lock"), false, true).map_err(|_| BUSY)?;
-        lock.try_lock().map_err(|_| BUSY)?;
-        let report = self.current()?;
-        let edition = report["local_outline"]["digest"].as_str();
+        let (_held, _lock, report) = self.hold_current()?;
+        check_selection(&report, parallel)?;
+        let edition = local_digest(&report);
         let allowed = match edition {
             None => report["stage"] == "ready" && report["blocked"] == false,
-            Some(_) => {
-                report["stage"] == "coordinate"
-                    && report["blocked"] == true
-                    && report["budget"]["request_overrun"] == true
-            }
+            Some(_) => local_stopped(&report),
         };
-        if !allowed
-            || report["unsealed_response"] != false
-            || report["recheck_required"] != false
-            || report["trial_required"] != false
-            || self.progress()?["head"] != report["head"]
-        {
+        if !allowed || !clean_checkpoint(&report) || self.progress()?["head"] != report["head"] {
             return Err("需完成正式核对、协调、编排并确认全部检查点。".into());
         }
         let checked = if let Some(digest) = edition {
-            draft::live::local_vault(
+            draft::live::local_vault_with_reading(
                 &self.paths.work,
                 &self.paths.main,
                 &self.paths.overlap,
                 &target,
                 digest,
                 verify,
+                parallel,
             )
         } else if verify {
             draft::verify(&self.paths.work, &target)
@@ -470,6 +529,26 @@ impl Session {
             return Err(CHANGED.into());
         }
         Ok(json!({"job":self.job,"output":target,"check":checked}))
+    }
+
+    fn local_pairs(&self) -> Result<Value, String> {
+        let (_held, _lock, report) = self.hold_current()?;
+        let digest = local_digest(&report).ok_or("仅已认证的本地编排停机版可查看同段对读。")?;
+        if !local_stopped(&report)
+            || !clean_checkpoint(&report)
+            || self.progress()?["head"] != report["head"]
+        {
+            return Err("仅已认证的本地编排停机版可查看同段对读。".into());
+        }
+        let pairs = draft::live::local_pairs(
+            &self.paths.work,
+            &self.paths.main,
+            &self.paths.overlap,
+            digest,
+        )
+        .map_err(core_error)?;
+        bind_pair_report(&pairs, &self.job, digest)?;
+        Ok(pairs)
     }
 }
 
@@ -575,8 +654,9 @@ impl WorkbenchState {
                 limit,
                 pause_revision,
             } => session.send(limit, Some(&pause_revision)),
-            Export { output } => session.publish(&output, false),
-            Verify { output } => session.publish(&output, true),
+            Export { output, parallel } => session.publish(&output, false, &parallel),
+            Verify { output, parallel } => session.publish(&output, true, &parallel),
+            LocalPairs {} => session.local_pairs(),
             Init { .. } | Open { .. } => unreachable!(),
         }
     }
@@ -733,5 +813,119 @@ mod tests {
         assert!(visible["attempts"][0].get("request").is_none());
         assert!(visible["attempts"][0].get("ticket").is_none());
         assert!(identify(&visible, "other").is_err());
+    }
+
+    fn local_report() -> Value {
+        let mut view = report();
+        view["stage"] = json!("coordinate");
+        view["blocked"] = json!(true);
+        view["trial_required"] = json!(false);
+        view["budget"]["request_overrun"] = json!(true);
+        view["budget"]["pending_calls"] = json!(0);
+        view["local_outline"] = json!({"digest": "d0"});
+        view
+    }
+
+    #[test]
+    fn local_pairs_are_explicit_and_parallel_fields_stay_closed() {
+        assert!(matches!(
+            serde_json::from_value::<Request>(json!({"study_draft": "local_pairs"})),
+            Ok(Request::LocalPairs {})
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Request>(json!({"study_draft": "export", "output": "vault"})),
+            Ok(Request::Export { output, parallel }) if output == "vault" && parallel.is_empty()
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Request>(
+                json!({"study_draft": "verify", "output": "vault", "parallel": [29, 30, 131]})
+            ),
+            Ok(Request::Verify { output, parallel })
+                if output == "vault" && parallel == vec![29, 30, 131]
+        ));
+        for command in [
+            json!({"study_draft": "local_pairs", "work": "dir"}),
+            json!({"study_draft": "local_pairs", "digest": "d0"}),
+            json!({"study_draft": "export", "output": "vault", "parallel": "29"}),
+            json!({"study_draft": "export", "output": "vault", "parallel": [-1]}),
+            json!({"study_draft": "verify", "output": "vault", "parallel": [1], "extra": true}),
+            json!({"study_draft": "run", "limit": 1, "parallel": [1]}),
+            json!({"study_draft": "status", "parallel": []}),
+        ] {
+            assert!(serde_json::from_value::<Request>(command).is_err());
+        }
+    }
+
+    #[test]
+    fn parallel_selection_is_unique_positive_and_not_normal_export() {
+        assert!(check_parallel(&[]).is_ok());
+        assert!(check_parallel(&[29, 30, 131]).is_ok());
+        assert!(check_parallel(&[131, 29, 30]).is_ok());
+        for parallel in [
+            vec![0],
+            vec![455],
+            vec![1, 1],
+            vec![0, 2],
+            vec![2, 0, 2],
+            vec![1; 455],
+        ] {
+            assert!(check_parallel(&parallel).is_err(), "{parallel:?}");
+        }
+        assert!(check_selection(&report(), &[]).is_ok());
+        assert!(check_selection(&report(), &[29]).is_err());
+        assert!(check_selection(&local_report(), &[]).is_ok());
+        assert!(check_selection(&local_report(), &[29]).is_ok());
+    }
+
+    #[test]
+    fn local_pairs_only_allow_the_authenticated_stopped_checkpoint() {
+        let view = local_report();
+        assert_eq!(local_digest(&view), Some("d0"));
+        assert!(local_stopped(&view));
+        assert!(clean_checkpoint(&view));
+        let normal = report();
+        assert_eq!(local_digest(&normal), None);
+        assert!(!local_stopped(&normal));
+        for field in ["unsealed_response", "recheck_required", "trial_required"] {
+            let mut view = local_report();
+            view[field] = json!(true);
+            assert!(!clean_checkpoint(&view), "{field}");
+        }
+        let mut view = local_report();
+        view["budget"]["pending_calls"] = json!(1);
+        assert!(!local_stopped(&view));
+        let mut view = local_report();
+        view["local_outline_invalid"] = json!(true);
+        assert!(!local_stopped(&view));
+        let mut view = local_report();
+        view["stage"] = json!("ready");
+        assert!(!local_stopped(&view));
+        let mut view = local_report();
+        view["blocked"] = json!(false);
+        assert!(!local_stopped(&view));
+        let mut view = local_report();
+        view["budget"]["request_overrun"] = json!(false);
+        assert!(!local_stopped(&view));
+        let mut view = local_report();
+        view["local_outline"] = Value::Null;
+        assert_eq!(local_digest(&view), None);
+        let mut view = local_report();
+        view["local_outline"]["digest"] = json!("");
+        assert_eq!(local_digest(&view), None);
+        let changed = local_report();
+        let mut other = local_report();
+        other["local_outline"]["digest"] = json!("d1");
+        assert_ne!(fingerprint(&changed), fingerprint(&other));
+    }
+
+    #[test]
+    fn pair_report_binds_job_and_outline_digest() {
+        let pairs = json!({"job": "offline-example", "digest": "d0", "pairs": []});
+        assert!(bind_pair_report(&pairs, "offline-example", "d0").is_ok());
+        assert!(bind_pair_report(&pairs, "other", "d0").is_err());
+        assert!(bind_pair_report(&pairs, "offline-example", "d1").is_err());
+        assert!(
+            bind_pair_report(&json!({"job": "offline-example"}), "offline-example", "d0").is_err()
+        );
     }
 }

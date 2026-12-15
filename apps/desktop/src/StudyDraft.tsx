@@ -1,4 +1,4 @@
-import type { DraftAudit, StudyDraftState } from "./StudyDraftState";
+import type { DraftAudit, ReadingPair, StudyDraftState } from "./StudyDraftState";
 
 const stages = { review: "逐批核对", coordinate: "协调重叠知识", plan: "主题编排", ready: "编排完成" };
 const outcomes: Record<string, string> = {
@@ -10,7 +10,7 @@ const outcomes: Record<string, string> = {
 const operations = {
   init: "正在只读核验来源并创建工作目录…", open: "正在核验来源和已有草稿…", status: "正在查看正式状态…",
   recheck: "正在复核检查点…", run: "正在核对", resume: "正在恢复核对", settling: "正在核实回执和余额…",
-  export: "正在生成并校验新目录…", verify: "正在复验导出…",
+  export: "正在生成并校验新目录…", verify: "正在复验导出…", local_pairs: "正在查看同段对读…",
 };
 const count = (value: number) => value.toLocaleString("zh-CN");
 type Props = { draft: StudyDraftState };
@@ -105,6 +105,54 @@ function Review({ draft }: Props) {
   </section>;
 }
 
+function PairSide({ role, side }: { role: string; side: ReadingPair["root"] }) {
+  const measure = typeof side.measure === "string" ? side.measure : JSON.stringify(side.measure);
+  return <div className="draft-side" role="group" aria-label={`${role} · 第 ${side.id} 条`}>
+    <span>{role} · 第 {side.id} 条</span>
+    <strong><bdi>{side.name}</bdi></strong>
+    <p><bdi>{side.detail}</bdi></p>
+    {!!side.conditions.length && <div className="draft-limits">
+      <strong>限定</strong>
+      <ul>{side.conditions.map((condition, index) => <li key={index}><bdi>{condition}</bdi></li>)}</ul>
+    </div>}
+    {side.measure !== null && <div className="draft-limits"><strong>量值</strong><code>{measure}</code></div>}
+  </div>;
+}
+
+function DraftPairs({ draft }: Props) {
+  const { pairs, parallel, busy } = draft;
+  return <section className="draft-box" aria-labelledby="draft-pairs-title">
+    <div className="draft-row">
+      <h2 id="draft-pairs-title">同段对读</h2>
+      {pairs === null
+        ? <button type="button" className="button button-secondary" disabled={!!busy} onClick={() => void draft.inspectPairs()}>查看同段对读</button>
+        : <button type="button" className="button button-secondary" disabled={!!busy} onClick={draft.closePairs}>清空选择并关闭</button>}
+    </div>
+    {pairs?.length === 0 ? <p>这份草稿没有可新增的同段对读。</p> : <>
+      <p>对照同一页的两种解释，留意各自的限定。勾选后，解释移到来源索引，正文保留限定和引文。</p>
+      {pairs && <ul className="draft-pairs">
+        {pairs.map(pair => <li className="draft-pair" key={pair.member.id}>
+          <div className="draft-pair-meta">
+            <strong>物理页 {pair.page} · {pair.kind}</strong>
+            <span>共同引文</span>
+          </div>
+          <blockquote className="draft-quote" aria-label="共同引文"><bdi>{pair.quote}</bdi></blockquote>
+          <div className="draft-sides">
+            <PairSide role="保留在正文" side={pair.root} />
+            <PairSide role="可收起" side={pair.member} />
+          </div>
+          <label>
+            <input type="checkbox" aria-label={`收起第 ${pair.member.id} 条解释`}
+              checked={parallel.includes(pair.member.id)} disabled={!!busy}
+              onChange={() => draft.togglePair(pair.member.id)} />
+            <span>收起第 {pair.member.id} 条解释</span>
+          </label>
+        </li>)}
+      </ul>}
+    </>}
+  </section>;
+}
+
 function exportHint({ audit, stale, ready, localReady }: StudyDraftState) {
   if (stale) return "状态未确认，旧校验结果已失效。请先点击“查看状态”重新核实。";
   if (ready || localReady || audit?.unsealed_response || audit?.recheck_required) return "";
@@ -146,6 +194,7 @@ export default function StudyDraft({ draft }: Props) {
       <p className="draft-warning">本轮请求用量已超限。导出不会恢复云端发送或解除停机。草稿仍需人工复核。</p>
       <p>云端已协调 {outline.confirmed_packets} / {outline.total_packets} 批。本地编排 {outline.topics} 个主题、{outline.concepts} 个概念，隔离 {outline.isolated} 条主张。</p>
     </section>}
+    {localReady && <DraftPairs draft={draft} />}
     <section className="draft-box" aria-labelledby="draft-export-title">
       <h2 id="draft-export-title">导出隔离 Vault</h2>
       <PathField draft={draft} name="output" label="导出目录" hint="新建时填不存在的完整路径，复验时填已导出的目录" />
@@ -154,6 +203,11 @@ export default function StudyDraft({ draft }: Props) {
         <button className="button button-secondary" disabled={!canPublish} onClick={() => void draft.publish("verify")}>复验导出</button>
       </div>
       <p>{exportHint(draft)}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
+      {localReady && draft.pairs && <p aria-live="polite" className="draft-choice">
+        {draft.parallel.length
+          ? `本次收起第 ${draft.parallel.join("、")} 条解释。复验时请选择相同编号。`
+          : "本次沿用原提纲，不额外收起解释。"}
+      </p>}
       {publication && <output>校验通过 · {publication.output} · 文件 {publication.check.files} · 链接 {publication.check.links} · 证据 {publication.check.evidence} · 待人工复核</output>}
     </section>
   </div>;
