@@ -39,9 +39,12 @@ def summarize(spans, gaps):
             "by_gap": {rid: counts[rid] for rid in gaps}}
 
 
-def deliver(root: Path, raw: bytes, *, create: bool, windows_copy: bool = False):
+def deliver(root: Path, raw: bytes, *, create: bool, windows_copy: bool = False,
+            filename: str = FILE_NAME):
     """Exclusively stage under Linux or compare an existing private copy in place."""
     require(os.name == "posix", "the delivery check requires Linux")
+    require(isinstance(filename, str) and filename in (FILE_NAME, "文本复核工作台.html"),
+            "invalid reader filename")
     require(isinstance(raw, bytes) and 0 < len(raw) <= t02_packet.LIMIT, "invalid reader size")
     if windows_copy:
         require(not create and root.is_relative_to("/mnt/d"), "Windows copy is verify-only")
@@ -50,12 +53,12 @@ def deliver(root: Path, raw: bytes, *, create: bool, windows_copy: bool = False)
             require(not os.path.lexists(root), "reader directory already exists")
             os.mkdir(root.name, 0o700, dir_fd=parent)
             with t02_packet._directory(root, private=True) as output:
-                t02_packet._write(output, FILE_NAME, raw)
+                t02_packet._write(output, filename, raw)
 
     # DrvFS cannot attest the Windows ACL. The native copy is checked separately.
     with t02_packet._directory(root, private=not windows_copy) as output:
-        require(os.listdir(output) == [FILE_NAME], "unexpected reader directory contents")
-        require(t02_packet._read(output, FILE_NAME, private=not windows_copy) == raw, "reader changed")
+        require(os.listdir(output) == [filename], "unexpected reader directory contents")
+        require(t02_packet._read(output, filename, private=not windows_copy) == raw, "reader changed")
 
 
 def build(data):
