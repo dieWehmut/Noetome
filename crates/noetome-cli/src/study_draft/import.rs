@@ -2,6 +2,7 @@ use super::*;
 use rusqlite::params;
 
 mod page_scope;
+mod passages;
 
 struct Pin {
     run: &'static str,
@@ -33,6 +34,9 @@ pub(super) struct Snapshot {
     pub attempts: Vec<Value>,
     pub rejected: Vec<Value>,
     pub candidates: Vec<Candidate>,
+    // Rebuilt from the pinned page revisions, never read from saved JSON.
+    #[serde(skip)]
+    pub shared: BTreeSet<(usize, String)>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -60,6 +64,10 @@ pub(super) struct Evidence {
     pub end: usize,
     pub quote: String,
     pub relation: String,
+}
+
+pub(super) fn normalized_quote(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 fn text(value: &Value) -> Result<&str> {
@@ -116,6 +124,7 @@ impl Snapshot {
             "需要主运行，可附加同书重叠运行",
         )?;
         let mut data = Self::default();
+        let mut pages = passages::Pages::default();
         for ((root, run), pin) in inputs.iter().zip(PINS) {
             check(*run == pin.run, "运行不在授权范围")?;
             let compile = files::directory(&root.join(".noetome-compile"))?;
@@ -128,8 +137,9 @@ impl Snapshot {
                 run: pin.run,
                 attempts: files::directory(&compile.join("runs").join(run).join("attempts"))?,
             };
-            reader.import(&pin, &mut data)?;
+            reader.import(&pin, &mut data, &mut pages)?;
         }
+        pages.finish(&mut data);
         data.candidates.sort_by_key(|item| item.page);
         Ok(data)
     }
@@ -282,7 +292,12 @@ impl Reader {
         })
     }
 
-    fn import(&self, pin: &Pin, data: &mut Snapshot) -> Result<()> {
+    fn import(
+        &self,
+        pin: &Pin,
+        data: &mut Snapshot,
+        witnesses: &mut passages::Pages,
+    ) -> Result<()> {
         let run = self.run;
         let (source, raw, sha): (String,String,String) = self.db.query_row(
             "SELECT source_id,scope_json,scope_sha256 FROM sources JOIN runs USING(run_id) WHERE run_id=? AND stage='finished' AND ordinal=0", [run],
@@ -336,6 +351,9 @@ impl Reader {
                 data.units.push(json!({"run":run,"id":id,"sha":unit_sha,"page":page,"start":start,"end":end,"status":status}));
             }
             check(offset == content.len(), "原页单元未闭合")?;
+            if page <= PINS[1].last {
+                witnesses.add(run, page, content)?;
+            }
             page_index.push(json!({"page":page,"sha":sha,"text_sha":hash(content.as_bytes()),"warnings":original["issues"]}));
         }
         let candidates = data
