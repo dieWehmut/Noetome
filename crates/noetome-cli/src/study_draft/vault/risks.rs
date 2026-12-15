@@ -59,7 +59,7 @@ impl Index {
         finish_block(&mut section.text, state, key)
     }
 
-    pub(super) fn finish(mut self, state: &State) -> Result<String> {
+    pub(super) fn finish(mut self, state: &State) -> Result<(String, BTreeSet<usize>)> {
         let mut note = page("风险清单");
         writeln!(note, "[[首页]] · {RISK_GUIDE}\n")?;
         let by_page = self.by_page;
@@ -95,8 +95,10 @@ impl Index {
                 plain(item["request"].as_str().ok_or("缺历史请求")?),
             )?;
         }
+        let mut risk_pages = BTreeSet::new();
         for (n, section) in self.pages {
             if by_page {
+                risk_pages.insert(n);
                 writeln!(
                     note,
                     "## 第 {n} 页 ^p-{n}\n\n隔离主张 {} 条 · 历史失败 {} 次 · 未入库候选 {} 条\n",
@@ -105,6 +107,6 @@ impl Index {
             }
             note.push_str(&section.text);
         }
-        Ok(note)
+        Ok((note, risk_pages))
     }
 }

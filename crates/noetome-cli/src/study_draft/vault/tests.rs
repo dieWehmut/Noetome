@@ -1,6 +1,9 @@
 use super::super::tests::ready_state_for_vault_tests;
 use super::*;
 
+mod page_guide;
+mod split_guide;
+
 // Refresh the manifest after each mutation, so byte equality and checksum
 // checks alone cannot satisfy these assertions.
 fn reject_edit(state: &State, file: &str, from: &str, to: &str) {
@@ -94,6 +97,16 @@ fn local_edition_risks_use_physical_pages_and_reject_page_drift() {
     audit::check_notes(&state, &notes).unwrap();
     let manifest: Value = serde_json::from_str(&notes["对账.json"]).unwrap();
     assert_eq!(manifest["risk_layout"], json!("physical_pages_v1"));
+    assert_eq!(manifest["page_guide"], "claim_links_v1");
+    let guide = &notes["按页阅读.md"];
+    assert_eq!(guide.matches(" ^read-").count(), 5);
+    assert_eq!(guide.matches("**暂无正文**").count(), 4);
+    for page in [47, 48, 49, 56] {
+        assert!(guide.contains(&format!(
+            "## 第 {page} 页 ^read-{page}\n\n**暂无正文** · [[风险清单#^p-{page}|查看本页风险]]"
+        )));
+    }
+    assert!(!guide.contains("[[风险清单#^p-34|"));
     assert!(notes["首页.md"].contains("[[风险清单#^p-47|47]]"));
 
     let risks = &notes["风险清单.md"];
@@ -153,7 +166,7 @@ fn local_edition_risks_use_physical_pages_and_reject_page_drift() {
         "第 48 页 · 仅失败页",
     );
 
-    let flat = render_layout(&state, false).unwrap();
+    let flat = render_layout(&state, Layout::Flat).unwrap();
     audit::check_notes(&state, &flat).unwrap();
     assert!(!flat["风险清单.md"].contains("^p-"));
     assert!(flat["风险清单.md"].contains("## 原始失败、缺回执和未入库候选\n\n"));
@@ -168,7 +181,7 @@ fn local_edition_risks_use_physical_pages_and_reject_page_drift() {
         .filter(|(name, _)| name.ends_with(".md"))
         .map(|(_, body)| body.matches(" ^").count())
         .sum::<usize>();
-    assert_eq!(blocks, flat_blocks + 4);
+    assert_eq!(blocks, flat_blocks + 4 + 5);
 }
 
 #[test]
@@ -240,7 +253,7 @@ fn local_known_quantity_binds_display_to_conditions_and_keeps_source_json() {
     reject_edit(&state, "风险清单.md", "温度 &#60; 30 °C；", "");
     reject_edit(&state, "风险清单.md", "mmol&#47;L；", "");
 
-    let flat = render_layout(&state, false).unwrap();
+    let flat = render_layout(&state, Layout::Flat).unwrap();
     audit::check_notes(&state, &flat).unwrap();
     assert!(flat["风险清单.md"].contains("**量值**"));
     assert!(!flat["风险清单.md"].contains("**待核量值**"));

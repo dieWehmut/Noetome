@@ -56,11 +56,90 @@ fn flat_local_edition_is_still_verifiable_but_mixed_layouts_fail() {
     let projected = local::project(&state, outline(&state).to_string().as_bytes()).unwrap();
     let output = fixture.root.join("flat");
     vault::export(&projected, &fixture.work, &output).unwrap();
-    let risk = output.join("风险清单.md");
     let path = output.join("对账.json");
-    let current = fs::read_to_string(&risk).unwrap();
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(manifest["risk_layout"], "physical_pages_v1");
+    assert_eq!(manifest["page_guide"], "claim_links_v1");
+
+    let home_path = output.join("首页.md");
+    let home = fs::read_to_string(&home_path).unwrap();
+    let index = "[[按页阅读]] · 物理页 [[按页阅读#^read-34|34]] · [[按页阅读#^read-49|49]]\n\n";
+    assert_eq!(home.matches(index).count(), 1);
+    let guide_path = output.join("按页阅读.md");
+    let guide = fs::read_to_string(&guide_path).unwrap();
+    assert!(guide.contains("## 第 34 页 ^read-34\n\n正文主张 21 条\n\n"));
+    assert!(guide.contains("## 第 49 页 ^read-49\n\n正文主张 2 条\n\n"));
+    let breadcrumb =
+        "[[首页|学习路径]] · 取材页 [[按页阅读#^read-34|34]] · [[按页阅读#^read-49|49]]\n\n";
+    let mut topics = Vec::new();
+    for name in ["01-类别的基础.md", "02-分类与联系.md"] {
+        let body = fs::read_to_string(output.join(name)).unwrap();
+        assert_eq!(body.matches(breadcrumb).count(), 1);
+        let second = body.replacen(breadcrumb, "[[首页|学习路径]]\n\n", 1);
+        topics.push((name, body, second));
+    }
+
+    // Missing or unknown markers, a marker without its page guide, and a
+    // third-layout note mixed with older content are not accepted layouts.
+    let mut bad = manifest.clone();
+    bad.as_object_mut().unwrap().remove("page_guide");
+    fs::write(&path, bad.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    bad = manifest.clone();
+    bad["page_guide"] = json!("unknown");
+    fs::write(&path, bad.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    fs::remove_file(&guide_path).unwrap();
+    bad = manifest.clone();
+    bad["files"].as_object_mut().unwrap().remove("按页阅读.md");
+    fs::write(&path, bad.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    fs::write(&guide_path, &guide).unwrap();
+    let mixed_home = home.replacen(index, "", 1);
+    fs::write(&home_path, &mixed_home).unwrap();
+    bad = manifest.clone();
+    bad["files"]["首页.md"] = json!(hash(mixed_home.as_bytes()));
+    fs::write(&path, bad.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    fs::write(&home_path, &home).unwrap();
+    let (topic_name, topic_body, second_body) = &topics[0];
+    let topic_path = output.join(topic_name);
+    fs::write(&topic_path, second_body).unwrap();
+    bad = manifest.clone();
+    bad["files"][*topic_name] = json!(hash(second_body.as_bytes()));
+    fs::write(&path, bad.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    fs::write(topic_path, topic_body).unwrap();
+    fs::write(output.join("额外.md"), "额外文件").unwrap();
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert!(vault::verify(&projected, &output).is_err());
+    fs::remove_file(output.join("额外.md")).unwrap();
+    vault::verify(&projected, &output).unwrap();
+
+    // Restore the second layout by hand: drop the guide file, marker and hash,
+    // the home page index paragraph, and the two topic source-page breadcrumbs,
+    // then recompute the remaining hashes.
+    let second_home = home.replacen(index, "", 1);
+    fs::write(&home_path, &second_home).unwrap();
+    let mut second = manifest.clone();
+    second["files"]["首页.md"] = json!(hash(second_home.as_bytes()));
+    for (name, _, body) in topics {
+        fs::write(output.join(name), &body).unwrap();
+        second["files"][name] = json!(hash(body.as_bytes()));
+    }
+    second["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("按页阅读.md");
+    second.as_object_mut().unwrap().remove("page_guide");
+    fs::remove_file(&guide_path).unwrap();
+    fs::write(&path, second.to_string()).unwrap();
+    vault::verify(&projected, &output).unwrap();
+    manifest = second;
+    assert_eq!(manifest["risk_layout"], "physical_pages_v1");
+
+    let risk = output.join("风险清单.md");
+    let current = fs::read_to_string(&risk).unwrap();
     // This synthetic checkpoint has no isolated claims or historical failures.
     // Before the page view it ended in exactly one empty history section.
     let flat = format!("{current}## 原始失败、缺回执和未入库候选\n\n");
@@ -78,6 +157,33 @@ fn flat_local_edition_is_still_verifiable_but_mixed_layouts_fail() {
     manifest["risk_layout"] = json!("unknown");
     fs::write(&path, manifest.to_string()).unwrap();
     assert!(vault::verify(&projected, &output).is_err());
+}
+
+#[test]
+fn original_page_without_units_stays_visible_after_local_projection() {
+    let (fixture, mut state) = checkpoint();
+    let sha = state.input.candidates[0].page_sha.clone();
+    state.input.sources.push(json!({
+        "run": "fake",
+        "scope": {"display_name":"合成来源", "source_sha256":hash(b"book")},
+        "pages": [{"page":34,"sha":sha},{"page":40,"sha":hash(b"empty")},{"page":49,"sha":sha}]
+    }));
+    state.input.units = vec![
+        json!({"run":"fake","page":34}),
+        json!({"run":"fake","page":49}),
+    ];
+    let projected = local::project(&state, outline(&state).to_string().as_bytes()).unwrap();
+    assert_eq!(projected.edition.as_ref().unwrap().missing_pages, [40]);
+    let output = fixture.root.join("with-blank");
+    vault::export(&projected, &fixture.work, &output).unwrap();
+    let guide = fs::read_to_string(output.join("按页阅读.md")).unwrap();
+    assert!(
+        guide.contains("## 第 40 页 ^read-40\n\n**暂无正文** · [[风险清单#^p-40|查看本页风险]]")
+    );
+    let risks = fs::read_to_string(output.join("风险清单.md")).unwrap();
+    assert!(risks.contains("## 第 40 页 ^p-40\n\n隔离主张 0 条 · 历史失败 0 次 · 未入库候选 0 条"));
+    let home = fs::read_to_string(output.join("首页.md")).unwrap();
+    assert!(home.contains("物理页 [[风险清单#^p-40|40]] 尚无正文"));
 }
 
 #[test]

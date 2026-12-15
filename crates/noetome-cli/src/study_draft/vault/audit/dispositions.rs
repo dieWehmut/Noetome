@@ -17,7 +17,7 @@ pub(super) fn check_all(
     found: &Placements,
     manifest: &Value,
     by_page: bool,
-) -> Result<usize> {
+) -> Result<BTreeSet<usize>> {
     let mut risk = Reader::open(notes, "风险清单", "风险清单")?;
     risk.link("首页", None, None)?;
     risk.take(&format!(" · {RISK_GUIDE}\n\n"))?;
@@ -79,9 +79,10 @@ pub(super) fn check_all(
             .rejected
             .push(row);
     }
-    let page_blocks = if by_page { pages.len() } else { 0 };
+    let mut page_blocks = BTreeSet::new();
     for (n, expected) in pages {
         if by_page {
+            page_blocks.insert(n);
             risk.take("## 第 ")?;
             check(risk.number()? == n, "风险页次序不符")?;
             risk.take(" 页")?;

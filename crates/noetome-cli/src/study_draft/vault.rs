@@ -4,7 +4,10 @@ use organize::Kind;
 use std::fmt::Write;
 
 mod audit;
+mod guide;
+mod layout;
 mod risks;
+use layout::Layout;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +15,7 @@ const NOTICE: &str = "学习草稿 · 待人工复核";
 const BOUNDARY: &str =
     "科学质量未验。输入可能来自模型或离线记录。导出仅核验本地投影，模型回执请在正式作业中查验。";
 const GUIDE: &str = "从第一节开始，按“下一节”顺读。点〔编号〕查看原文与页码。";
+const PAGE_GUIDE: &str = "页码按教材物理页排列。点主题读整节，点条目定位到对应段落，点〔编号〕核对原文。同一候选拆出的主张分开计数。";
 const SOURCE_GUIDE: &str =
     "按物理页定位，原页 UTF-8 字节范围左闭右开。换行等控制字符显示为空格，逐字原文见对账文件。";
 const RISK_GUIDE: &str =
@@ -145,7 +149,7 @@ fn citation_number(number: usize, item: &Candidate, slot: usize) -> String {
     }
 }
 
-fn finish_block(note: &mut String, state: &State, key: usize) -> Result<()> {
+fn write_citations(note: &mut String, state: &State, key: usize) -> Result<()> {
     let item = state.item(key);
     let number = (key - 1) % state.input.candidates.len() + 1;
     for &slot in &state.claims[&key].refs {
@@ -156,6 +160,11 @@ fn finish_block(note: &mut String, state: &State, key: usize) -> Result<()> {
             citation_number(number, item, slot)
         )?;
     }
+    Ok(())
+}
+
+fn finish_block(note: &mut String, state: &State, key: usize) -> Result<()> {
+    write_citations(note, state, key)?;
     writeln!(note, " ^{}\n", state.stable_id(key))?;
     Ok(())
 }
@@ -212,13 +221,38 @@ fn risk_limits(item: &Candidate, by_page: bool) -> String {
     }
 }
 
-fn lessons(state: &State, plan: &Plan, notes: &mut Notes, home: &mut String) -> Result<Placements> {
+fn page_links(pages: &BTreeSet<usize>) -> String {
+    pages
+        .iter()
+        .map(|n| format!("[[按页阅读#^read-{n}|{n}]]"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn lessons(
+    state: &State,
+    plan: &Plan,
+    notes: &mut Notes,
+    home: &mut String,
+    layout: Layout,
+) -> Result<Placements> {
     let mut placements = Placements::new();
     let mut details = BTreeSet::new();
     for (index, &(head, ref ids, ref after)) in plan.topics.iter().enumerate() {
         writeln!(home, "{}. {}", index + 1, lesson(state, head))?;
         let mut note = page(&lesson_title(state, head));
-        writeln!(note, "[[首页|学习路径]]\n")?;
+        write!(note, "[[首页|学习路径]]")?;
+        if layout == Layout::Guide {
+            let pages = ids
+                .iter()
+                .flat_map(|&root| {
+                    std::iter::once(root).chain(state.roots[&root].iter().map(|m| m.0))
+                })
+                .map(|key| state.item(key).page)
+                .collect();
+            write!(note, " · 取材页 {}", page_links(&pages))?;
+        }
+        note.push_str("\n\n");
         if !after.is_empty() {
             let prerequisites = after
                 .iter()
@@ -358,10 +392,11 @@ fn sources(state: &State, placements: &Placements) -> Result<String> {
 }
 
 fn render(state: &State) -> Result<Notes> {
-    render_layout(state, state.edition.is_some())
+    render_layout(state, Layout::current(state))
 }
 
-fn render_layout(state: &State, by_page: bool) -> Result<Notes> {
+fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
+    let by_page = layout != Layout::Flat;
     let plan = state.plan.as_ref().ok_or("尚未完整编排")?;
     let mut notes = Notes::new();
     let mut home = page("学习路径");
@@ -393,7 +428,14 @@ fn render_layout(state: &State, by_page: bool) -> Result<Notes> {
             "> **阅读缺口** · 物理页 {pages} 尚无正文。请结合原书和[[风险清单]]阅读。\n"
         )?;
     }
-    let placements = lessons(state, plan, &mut notes, &mut home)?;
+    let pages = if layout == Layout::Guide {
+        let pages = state.input.physical_pages()?;
+        writeln!(home, "[[按页阅读]] · 物理页 {}\n", page_links(&pages))?;
+        Some(pages)
+    } else {
+        None
+    };
+    let placements = lessons(state, plan, &mut notes, &mut home, layout)?;
     let mut risk = risks::Index::new(state, by_page);
     let mut covered = BTreeSet::new();
     let mut isolated = BTreeSet::new();
@@ -454,7 +496,14 @@ fn render_layout(state: &State, by_page: bool) -> Result<Notes> {
         "\n{summary}\n\n[[来源索引]] · [[风险清单]] · [[对账]]\n"
     )?;
     notes.insert("首页.md".into(), home);
-    notes.insert("风险清单.md".into(), risk.finish(state)?);
+    let (risks, risk_pages) = risk.finish(state)?;
+    notes.insert("风险清单.md".into(), risks);
+    if let Some(pages) = pages {
+        notes.insert(
+            "按页阅读.md".into(),
+            guide::render(state, plan, &pages, &risk_pages)?,
+        );
+    }
     notes.insert("来源索引.md".into(), sources(state, &placements)?);
     notes.insert("对账.md".into(), account);
     let hashes = notes
@@ -465,9 +514,7 @@ fn render_layout(state: &State, by_page: bool) -> Result<Notes> {
         "covered":covered.len(),"partial":partial,"coordination":state.coordination,"plan":plan});
     if let Some(ed) = &state.edition {
         manifest["local_outline"] = json!(ed);
-        if by_page {
-            manifest["risk_layout"] = json!("physical_pages_v1");
-        }
+        layout.stamp(&mut manifest);
     }
     notes.insert("对账.json".into(), manifest.to_string());
     Ok(notes)
@@ -476,21 +523,23 @@ fn render_layout(state: &State, by_page: bool) -> Result<Notes> {
 pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
     let root = files::directory(output)?;
     let mut expected = render(state)?;
-    // Both versions store fixed-width file hashes. Only the newer version
-    // adds a field, so its manifest bounds the read for either version.
+    // Older layouts omit markers, one file hash and possibly blank page
+    // numbers. The current manifest bounds all reads before format selection.
+    let legacy;
+    let mut projection = state;
     let manifest = String::from_utf8(files::read(
         &root.join("对账.json"),
         expected["对账.json"].len(),
     )?)?;
     if state.edition.is_some() && manifest != expected["对账.json"] {
         let old: Value = serde_json::from_str(&manifest)?;
-        check(
-            old.get("risk_layout").is_none() && old.get("local_outline").is_some(),
-            "未知或已改变的本地清单",
-        )?;
+        let layout = Layout::read(state, &old)?;
+        check(layout != Layout::Guide, "对账清单已改变")?;
         drop(old);
         drop(expected);
-        expected = render_layout(state, false)?;
+        legacy = Layout::legacy_view(state)?;
+        projection = &legacy;
+        expected = render_layout(projection, layout)?;
     }
     check(manifest == expected["对账.json"], "对账清单已改变")?;
     let mut manifest = Some(manifest);
@@ -507,7 +556,7 @@ pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
         actual.insert(name, body);
     }
     check(actual.len() == expected.len(), "导出缺文件")?;
-    let report = audit::check_notes(state, &actual)?;
+    let report = audit::check_notes(projection, &actual)?;
     check(actual == expected, "正文、证据或清单已改变")?;
     Ok(report)
 }

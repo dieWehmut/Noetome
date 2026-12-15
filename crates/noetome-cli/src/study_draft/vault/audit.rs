@@ -1,6 +1,7 @@
 use super::*;
 
 mod dispositions;
+mod guide;
 
 struct Reader<'a> {
     rest: &'a str,
@@ -115,7 +116,17 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn citations(&mut self, state: &State, key: usize) -> Result<()> {
+    fn page_links(&mut self, pages: &BTreeSet<usize>) -> Result<()> {
+        for (index, n) in pages.iter().enumerate() {
+            if index != 0 {
+                self.take(" · ")?;
+            }
+            self.link("按页阅读", Some(&format!("read-{n}")), Some(&n.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn references(&mut self, state: &State, key: usize) -> Result<()> {
         let item = state.item(key);
         let number = (key - 1) % state.input.candidates.len() + 1;
         for &slot in &state.claims[&key].refs {
@@ -123,6 +134,11 @@ impl<'a> Reader<'a> {
             let reference = citation_number(number, item, slot);
             self.link("来源索引", Some(&proof_id(item, slot)), Some(&reference))?;
         }
+        Ok(())
+    }
+
+    fn citations(&mut self, state: &State, key: usize) -> Result<()> {
+        self.references(state, key)?;
         self.block(&state.stable_id(key))
     }
 
@@ -148,7 +164,9 @@ fn read_lessons(
     notes: &Notes,
     plan: &Plan,
     home: &mut Reader,
-) -> Result<Placements> {
+    layout: Layout,
+) -> Result<(Placements, guide::Index)> {
+    let mut index_by_page = guide::Index::default();
     let mut seen = BTreeSet::new();
     let mut found = Placements::new();
     for (index, (head, ids, after)) in plan.topics.iter().enumerate() {
@@ -158,7 +176,10 @@ fn read_lessons(
         home.take("\n")?;
         let mut note = Reader::open(notes, &topic(state, *head), &lesson_title(state, *head))?;
         note.link("首页", None, Some("学习路径"))?;
-        note.take("\n\n")?;
+        // Capture the breadcrumb now and check it against the actual blocks below.
+        let (breadcrumb, body) = note.rest.split_once("\n\n").ok_or("主题导航未独立成段")?;
+        note.rest = body;
+        let mut pages = BTreeSet::new();
         for (position, key) in after.iter().enumerate() {
             check(seen.contains(key), "前置未在先")?;
             note.take(if position == 0 { "先掌握 " } else { " · " })?;
@@ -186,6 +207,11 @@ fn read_lessons(
                     "正文重复或混入隔离主张",
                 )?;
                 let item = state.item(key);
+                if layout == Layout::Guide {
+                    pages.insert(item.page);
+                    let role = (position > 0).then(|| members[position - 1].1);
+                    index_by_page.record(item.page, *head, key, role);
+                }
                 if position > 0 {
                     if state.parallel(key) {
                         note.take("**同段对读** ")?;
@@ -213,6 +239,12 @@ fn read_lessons(
                 note.citations(state, key)?;
             }
         }
+        let mut links = Reader { rest: breadcrumb };
+        if layout == Layout::Guide {
+            links.take(" · 取材页 ")?;
+            links.page_links(&pages)?;
+        }
+        links.finish()?;
         for (position, &root) in ids.iter().enumerate() {
             note.take(if position == 0 {
                 "本节回看 "
@@ -234,7 +266,7 @@ fn read_lessons(
         }
         note.finish()?;
     }
-    Ok(found)
+    Ok((found, index_by_page))
 }
 
 fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usize> {
@@ -352,26 +384,29 @@ fn read_account(state: &State, notes: &Notes, summary: &str) -> Result<()> {
 
 pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
     let plan = state.plan.as_ref().ok_or("缺少编排")?;
-    check(notes.len() == plan.topics.len() + 5, "笔记数量不符")?;
     let manifest: Value = serde_json::from_str(notes.get("对账.json").ok_or("缺对账清单")?)?;
-    let by_page = match manifest.get("risk_layout") {
-        Some(Value::String(layout)) if state.edition.is_some() && layout == "physical_pages_v1" => {
-            true
-        }
-        None => false,
-        _ => return Err("未知风险清单格式".into()),
-    };
+    let layout = Layout::read(state, &manifest)?;
+    let by_page = layout != Layout::Flat;
+    let guided = layout == Layout::Guide;
+    check(
+        notes.len() == plan.topics.len() + 5 + usize::from(guided)
+            && manifest["files"]
+                .as_object()
+                .is_some_and(|files| files.len() + 1 == notes.len()),
+        "笔记数量不符",
+    )?;
     let mut home = Reader::open(notes, "首页", "学习路径")?;
     home.take(&format!("{GUIDE}\n\n"))?;
     if let Some(ed) = &state.edition {
         home.take(&format!("> **本地编排** · 云端已复核拟入正文的解释，协调完成 {} / {} 批后因单次用量超限停机。其余协调与学习顺序取自本地提纲，未经人工签署。\n\n",ed.confirmed_packets,ed.total_packets))?;
     }
-    let mut gaps: BTreeSet<_> = state
-        .input
-        .units
-        .iter()
-        .filter_map(|u| u["page"].as_u64())
-        .collect();
+    let pages = if guided {
+        state.input.physical_pages()?
+    } else if state.edition.is_some() {
+        Layout::unit_pages(state)?
+    } else {
+        BTreeSet::new()
+    };
     if let Some(ed) = &state.edition
         && !ed.missing_pages.is_empty()
     {
@@ -392,20 +427,26 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
         }
         home.take(" 尚无正文。请结合原书和[[风险清单]]阅读。\n\n")?;
     }
-    let found = read_lessons(state, notes, plan, &mut home)?;
+    if guided {
+        home.link("按页阅读", None, None)?;
+        home.take(" · 物理页 ")?;
+        home.page_links(&pages)?;
+        home.take("\n\n")?;
+    }
+    let (found, index_by_page) = read_lessons(state, notes, plan, &mut home, layout)?;
     if let Some(ed) = &state.edition {
-        for &id in found.keys() {
-            gaps.remove(&(state.item(id).page as u64));
-        }
+        let covered: BTreeSet<_> = found.keys().map(|&key| state.item(key).page).collect();
         check(
-            gaps.iter()
-                .copied()
-                .eq(ed.missing_pages.iter().map(|p| *p as u64)),
+            pages.difference(&covered).eq(ed.missing_pages.iter()),
             "缺页对账不符",
         )?;
     }
     let evidence = read_sources(state, notes, &found)?;
-    let page_blocks = dispositions::check_all(state, notes, &found, &manifest, by_page)?;
+    let risk_pages = dispositions::check_all(state, notes, &found, &manifest, by_page)?;
+    if guided {
+        index_by_page.verify(state, notes, &pages, &risk_pages)?;
+    }
+    let page_blocks = risk_pages.len() + if guided { pages.len() } else { 0 };
     let total = state.input.candidates.len();
     let mut covered = 0;
     let mut partial = 0;
