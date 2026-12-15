@@ -1,0 +1,54 @@
+<header class="bar">
+  <div class="brand"><span>NOETOME</span><h1>文本复核工作台</h1></div>
+  <div class="actions">
+    <span id="progress" aria-live="polite">载入中</span>
+    <button id="import">导入草稿</button><input id="file" type="file" accept=".json,application/json" hidden>
+    <button id="export" class="primary">导出未签草稿</button>
+  </div>
+</header>
+<noscript>请在本机启用 JavaScript 打开工作台。无脚本阅读请用独立的文本复核页。</noscript>
+<div class="layout">
+  <aside class="rail">
+    <p class="eyebrow">BERG　/　第 1 章</p>
+    <label class="sr" for="filter">筛选参考</label>
+    <select id="filter">
+      <option value="all">全部文本参考</option><option value="gaps">必要缺口</option>
+      <option value="unmapped">无关联候选</option><option value="todo">待填写</option>
+      <option value="edited">已写草稿</option>
+    </select>
+    <label class="sr" for="search">搜索编号、页码或主张</label>
+    <input type="search" id="search" spellcheck="false" placeholder="搜索编号、页码或主张" autocomplete="off">
+    <details open id="menu"><summary><span id="result-count"></span></summary>
+      <nav id="list" aria-label="参考条目"></nav>
+    </details>
+  </aside>
+  <main id="workspace" tabindex="-1">
+    <div class="pager"><h2 id="record"></h2>
+      <div><button id="opinion">写意见</button><button id="prev" aria-label="上一条">← 上一条</button><button id="next" aria-label="下一条">下一条 →</button></div>
+    </div>
+    <article translate="no" id="evidence" aria-label="主张与证据"></article>
+  </main>
+  <section id="inspector" aria-label="复核意见">
+    <div class="notice"><strong>具名复核 · 未签署</strong><p>仅供审阅人与协调人使用，请与盲审材料分开保管。</p></div>
+    <fieldset id="editor">
+      <legend>对这条参考的意见</legend>
+      <label for="decision">初步判断</label>
+      <select id="decision" autocomplete="off">
+        <option value="">暂不判断</option><option value="accept">接受</option>
+        <option value="accept_with_changes">修订后接受</option><option value="reject">拒绝</option>
+      </select>
+      <label for="reason">理由或待查事项</label>
+      <textarea translate="no" id="reason" rows="6" maxlength="2000" autocomplete="off" spellcheck="false" aria-describedby="hint" placeholder="记录依据、建议修订或仍有疑问的地方"></textarea>
+      <div class="hints"><span id="hint">修订或拒绝须写理由</span><span id="count">0 / 2000</span></div>
+    </fieldset>
+    <button id="back">返回目录与导出 ↑</button>
+    <p id="feedback" role="status" aria-live="polite">意见只留在当前页面。关闭前请导出草稿。</p>
+    <details class="help"><summary>如何续填与交接</summary>
+      <ol>
+        <li>先核对必要缺口。逐段确认主张、条件、单位、符号和例外，查看候选的原文依据。</li>
+        <li>导出后检查下载是否成功，将 JSON 存入私人目录。下次在此页导入同一份草稿。请勿用编辑器改写文件。</li>
+        <li>草稿含意见与来源标识，未加密。正式签署请另用具名复核页和原工作簿的签署流程。</li>
+      </ol>
+    </details>
+  </section>
+</div>

@@ -1,0 +1,145 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root {
+  color-scheme: light;
+  --ink: #193836;
+  --teal: #086656;
+  --muted: #516965;
+  --edge: #d1ddd7;
+  --quiet: #eef4ef;
+  --rust: #934213;
+  font: 16px/1.65 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  color: var(--ink);
+  background: #f6f8f5;
+  overflow-wrap: anywhere;
+}
+body, h1, h2, h3, h4, p, blockquote, dl, dd, fieldset { margin: 0 }
+button, input, select, textarea {
+  font: inherit;
+  font-size: .9rem;
+  line-height: 1.55;
+  color: inherit;
+  padding: .52rem .72rem;
+  border: 1px solid #b8cbc4;
+  background: white;
+  border-radius: .45rem;
+  min-width: 0;
+  max-width: 100%;
+}
+button, select, summary { cursor: pointer }
+button { font-weight: 600 }
+button:disabled { cursor: default; opacity: .5 }
+button:not(:disabled):hover { background: var(--quiet); color: var(--teal) }
+:focus-visible { outline: 3px solid #288fbd; outline-offset: 2px }
+input, select, textarea { display: block; width: 100% }
+textarea { resize: vertical; min-height: 7rem }
+summary { color: var(--teal); font-size: .9rem; font-weight: 600; padding: .4rem 0 }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.bar, .brand, .actions, .pager, .pager > div, .hints {
+  display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
+}
+.bar, .pager, .hints { justify-content: space-between }
+.bar {
+  padding: 1rem clamp(1rem, 3vw, 3.5rem); background: #143d38; color: white;
+}
+h1 { font-size: 1.15rem; letter-spacing: .04em }
+.brand span { color: #b9e4ce; letter-spacing: .2em; font: 600 .8rem/1.5 system-ui }
+.brand { gap: 1.3rem }
+.actions button { background: transparent; color: white; border-color: #83aea2 }
+.actions .primary { background: #cdf3d7; color: #123f35; border-color: transparent }
+#progress { font-size: .9rem; font-variant-numeric: tabular-nums; margin-right: .65rem }
+.layout {
+  display: grid;
+  grid-template-columns: clamp(14rem, 19vw, 19rem) minmax(0, 1fr) clamp(17.5rem, 23vw, 22rem);
+  align-items: start;
+  max-width: 108rem;
+  margin: auto;
+}
+.rail, #inspector { position: sticky; top: 0; max-height: 100dvh; overflow: auto; padding: 1.25rem; min-width: 0 }
+.rail { display: flex; flex-direction: column; gap: .75rem }
+.eyebrow { font-size: .75rem; font-weight: 700; letter-spacing: .12em; color: var(--muted) }
+#menu { min-height: 0 }
+#list { overflow: auto; max-height: calc(100dvh - 15rem); padding: .25rem }
+#list button {
+  display: grid; width: 100%; text-align: left; gap: .28rem .5rem; grid-template-columns: auto 1fr;
+  background: transparent; border: 1px solid transparent; border-bottom-color: var(--edge); border-radius: 0;
+  padding: .8rem .55rem; font-weight: 400;
+}
+#list small { grid-column: 2; grid-row: 1; text-align: right; color: var(--muted) }
+#list span {
+  grid-column: 1 / -1; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+#list button[aria-current=true] {
+  border-color: #a3c8b9; border-left: 4px solid var(--teal); background: #e1f2e9; border-radius: .45rem;
+}
+#workspace {
+  background: white; padding: 0 clamp(1.1rem, 2.5vw, 2.7rem) 2.8rem;
+  min-height: calc(100dvh - 5rem); border-inline: 1px solid var(--edge);
+}
+.pager {
+  position: sticky; top: 0; z-index: 1; background: white; padding: 1rem 0;
+  border-bottom: 1px solid var(--edge);
+}
+.pager h2 { font-size: .98rem; color: var(--teal); font-weight: 700 }
+.pager button { font-size: .82rem; padding: .38rem .6rem }
+#evidence { padding-top: 1.25rem; line-height: 1.85 }
+#evidence h2 { font-size: 1.25rem; line-height: 1.55 }
+#evidence h3 { font-size: 1.1rem; margin: 1.5rem 0 .5rem }
+#evidence h4 { font-size: 1rem; margin-top: .75rem }
+#evidence p { margin-block: .5rem }
+.claim { font-size: 1.16rem; font-weight: 600; line-height: 1.75 }
+.meta, .identity, code, #evidence dt { font-size: .82rem; line-height: 1.7; color: var(--muted) }
+#evidence dl { margin: .8rem 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .35rem .9rem }
+#evidence dd { font-size: .95rem }
+.warning, .notice { padding: .75rem 1rem; background: #fff2df; color: #7f3e16; border-radius: .45rem; font-size: .91rem }
+blockquote, .source, .quote { white-space: pre-wrap; font-family: Georgia, "Songti SC", serif; color: #263f3a; font-size: 1.06rem; line-height: 1.75 }
+blockquote { padding: .9rem 1rem; border-left: 3px solid #70ad96; background: #f0f7f2 }
+mark { background: #fce3a4; color: #392d20 }
+.candidate { margin-top: 1.25rem; padding-top: .5rem; border-top: 1px solid var(--edge) }
+.identity { margin-top: 1.6rem }
+.notice p { margin-top: .2rem }
+#editor { min-inline-size: 0; padding: 0; border: 0; margin: 1.4rem 0 .7rem }
+#editor legend { font-size: 1.05rem; font-weight: 700; padding: 0 }
+#editor label { display: block; margin: .9rem 0 .32rem; font-size: .87rem }
+.hints, #feedback, .help { color: var(--muted); font-size: .8rem; margin-top: .45rem }
+#feedback { color: var(--teal); font-weight: 600; padding: .75rem 0; border-block: 1px solid var(--edge) }
+#feedback[data-error=true] { color: #a53427 }
+.help ol { padding-left: 1.1rem }
+.help li { margin-bottom: .5rem }
+@media (max-width: 1020px) {
+  .layout { grid-template-columns: minmax(0, 1fr) minmax(16rem, 31%) }
+  .rail { position: static; grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem }
+  .eyebrow, #menu { grid-column: 1 / -1 }
+  #list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 12rem }
+}
+@media (max-width: 740px) {
+  :root { font-size: 15px }
+  .layout { display: flex; flex-direction: column }
+  .layout > * { width: 100% }
+  .bar, .actions { gap: .55rem; justify-content: space-between }
+  .actions { width: 100% }
+  .actions button { padding-inline: .45rem }
+  #progress { margin-right: auto; font-size: .8rem }
+  .rail, #inspector { position: static; max-height: none; padding: 1rem }
+  #list { grid-template-columns: minmax(0, 1fr) }
+  #workspace { min-height: auto; padding-bottom: 1.5rem; border-block: 1px solid var(--edge); border-inline: none }
+  .pager { padding: .65rem 0; gap: .4rem }
+  .pager > div { gap: .4rem }
+  .pager h2 { font-size: .9rem }
+  .pager button { padding-inline: .45rem }
+  #evidence dl { display: block }
+  #evidence dt { font-weight: 700; margin-top: .35rem }
+  #editor textarea, select, input { font-size: 16px }
+}
+#opinion, #back { display: none }
+#evidence .source { padding: 1rem; background: #faf8f1; max-height: 28rem; overflow-y: auto }
+#evidence .source mark { box-decoration-break: clone }
+#evidence .passage { padding-bottom: .5rem }
+#evidence .claim { white-space: pre-wrap }
+#evidence dd { white-space: pre-wrap }
+@media (max-width: 740px) {
+  #opinion, #back { display: inline-block }
+  #opinion { background: var(--teal); color: white }
+  #inspector { scroll-margin-top: 7rem }
+  #back { width: 100% }
+}
