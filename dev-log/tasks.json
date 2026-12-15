@@ -6018,7 +6018,7 @@
       "id": "B20-T02",
       "title": "当前章文本主张、证据与笔记修复",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B20-T01",
         "B20-R02"
@@ -6173,6 +6173,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "在现有隔离编排中支持手选同段对读。核对异运行同页原文唯一引文、各自限定和逐条回链。默认导出逐字兼容，复验绑定所选编号。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-15T06:22:23Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "同段对读已完成工程核验。可选 29、30、131，默认逐字兼容。Windows 原生点击、Obsidian 37 次高亮、2,237 处链接、18 项拒绝和单人审查通过。文本具名仍 0/173，全表 0/269，14 条必要缺口待核，第 127 次请求后保持停机。新运行和正式质量验收仍阻塞。",
           "validation": [],
           "artifacts": []
         }
