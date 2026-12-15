@@ -25,7 +25,13 @@ use crate::vault_model::{
 use crate::vault_store::{
     BASELINE, RELEASE_CANDIDATE, RELEASE_LOG, RELEASE_RECORD, SCHEMA_VERSION, StampSlot, VAULT,
     VaultStore, append_bytes, argument, canonical, create_parent_dirs, error, integrity, joined,
-    now, read_bounded, refuse, resolve_caller_path, strict, tree, write_new_file, write_replace,
+    now, read_bounded, refuse, replace_approved, resolve_caller_path, strict, tree, write_new_file,
+};
+
+mod checks;
+use checks::{
+    bounded_json, check_names, ensure_available, snapshot_stamps, source_bytes, verify_graph,
+    verify_scene,
 };
 
 const KIND_UPDATE: &str = "update";
@@ -176,6 +182,8 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     }
     let store = VaultStore::open(root)?;
     store.require_baseline()?;
+    let _lock = store.lock()?;
+    ensure_available(&store, None)?;
     require_dir(&candidate_root)?;
     let operations_path = candidate_root.join(OPERATIONS_FILE);
     if !project::exists(&operations_path)? {
@@ -196,8 +204,9 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     let baseline = store.baseline_bytes()?;
     let analysis =
         analyze(&store.author, &candidate_record, &current, &baseline).map_err(refuse)?;
+    check_names(&store, &analysis.final_paths, &analysis.final_links)?;
     let affected = affected_paths(&analysis);
-    let stamps = store.stamps(&affected)?;
+    let stamps = snapshot_stamps(&store, &affected, &current)?;
     let impacts_sha256 = sha256(canonical_impacts(&analysis.impacts).as_bytes());
     let created_at = now()?;
     let final_paths: Vec<String> = analysis.final_paths.iter().cloned().collect();
@@ -225,7 +234,7 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
         baseline_manifest_sha256: store.owner_file().baseline_manifest_sha256.clone(),
         created_at: created_at.clone(),
     };
-    let payload_json = canonical(&payload)?;
+    let payload_json = bounded_json(&payload)?;
     let plan_sha256 = sha256(payload_json.as_bytes());
     let view = PlanView {
         policy: payload.policy.clone(),
@@ -247,8 +256,7 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
         created_at,
         affected_paths: affected.iter().cloned().collect(),
     };
-    let text = canonical(&view)?;
-    let _lock = store.lock()?;
+    let text = bounded_json(&view)?;
     store.insert_plan(KIND_UPDATE, &payload_json, &payload.created_at)?;
     write_new_file(&plan_path, text.as_bytes())?;
     let writes = analysis
@@ -309,7 +317,11 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
         return Err(integrity("账本里的计划记录与计划文件不一致；未写出批准。"));
     }
     let payload: PlanPayload = strict(row.payload_json.as_bytes())?;
-    if payload.kind != view.kind
+    if view
+        .affected_paths
+        .iter()
+        .ne(payload.stamps.iter().map(|s| &s.path))
+        || payload.kind != view.kind
         || payload.case_id != view.case_id
         || payload.summary != view.summary
         || payload.operations != view.operations
@@ -333,24 +345,16 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
         ));
     }
     let _lock = store.lock()?;
+    ensure_available(&store, None)?;
     if payload.owner_sha256 != store.owner_sha256() {
         return Err(stale("所有权记录 owner.json 在 plan 之后发生了变化"));
     }
     if payload.metadata_sha256 != store.metadata_sha256() {
         return Err(stale("账本元数据在 plan 之后发生了变化"));
     }
-    let mut bound = BTreeSet::new();
-    for slot in &payload.stamps {
-        bound.insert(slot.path.clone());
-    }
-    let actual = store.stamps(&bound)?;
-    let drifted = stamp_drift(&payload.stamps, &actual);
-    if !drifted.is_empty() {
-        return Err(stale(format!(
-            "托管现场在 plan 之后发生变化：{}",
-            drifted.join("、")
-        )));
-    }
+    let staged = source_bytes(&store, &payload)?;
+    verify_scene(&store, &payload, &states_from(&payload.entries))?;
+    verify_graph(&store, &payload, Some(&staged))?;
     let mut approved_deletions: Vec<String> = payload
         .entries
         .iter()
@@ -379,7 +383,7 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
         vault_written: false,
         created_at: now()?,
     };
-    let text = canonical(&record)?;
+    let text = bounded_json(&record)?;
     let digest = sha256(text.as_bytes());
     drop(_lock);
     write_new_file(&approval_path, text.as_bytes())?;
@@ -397,6 +401,14 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
 
 /// `vault publish <root> <批准文件>`：分级暂存、复核、逐项落盘；中断可续。
 pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
+    publish_inner(root, approval, |_| {})
+}
+
+fn publish_inner(
+    root: &Path,
+    approval: &Path,
+    mut checkpoint: impl FnMut(usize),
+) -> Result<String, ProjectError> {
     let approval_path = resolve_caller_path(approval)?;
     let store = VaultStore::open(root)?;
     store.require_baseline()?;
@@ -523,6 +535,7 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
             )));
         }
     }
+    ensure_available(&store, Some(&approval_sha256))?;
     let mut states: Vec<ReleaseEntryState> = match &release_row {
         Some(current) => {
             let stored: Vec<ReleaseEntryState> = strict(current.entries_json.as_bytes())?;
@@ -537,93 +550,7 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
         None => states_from(&record.entries),
     };
 
-    let mut current = store.current_bytes()?;
-    for entry in &record.entries {
-        if current.contains_key(&entry.path) {
-            continue;
-        }
-        let path = store.vault_path(&entry.path);
-        if project::exists(&path)? {
-            current.insert(entry.path.clone(), read_bounded(&path, MAX_FILE_BYTES)?);
-        }
-    }
-    let mut pending_paths = BTreeSet::new();
-    for (state, entry) in states.iter().zip(record.entries.iter()) {
-        match entry.action {
-            EntryAction::Write => match state.state.as_str() {
-                STATE_WRITTEN => {
-                    let landed = current.get(&entry.path);
-                    if landed.map(|bytes| sha256(bytes)).as_deref() != Some(entry.sha256.as_str())
-                        || landed.map(|bytes| bytes.len()).unwrap_or(0) as u64 != entry.byte_length
-                    {
-                        return Err(error(
-                            "VAULT_COMMIT_MISMATCH",
-                            format!(
-                                "已确认条目 {} 的现场字节与候选不一致（可能是发布之外的人工改写）；保留现场，请重新 plan。",
-                                entry.path
-                            ),
-                        ));
-                    }
-                }
-                STATE_PENDING => {
-                    pending_paths.insert(entry.path.clone());
-                }
-                other => {
-                    return Err(integrity(format!(
-                        "条目 {} 的状态 {other} 未知；vault 未写入任何字节。",
-                        entry.path
-                    )));
-                }
-            },
-            EntryAction::Delete => match state.state.as_str() {
-                STATE_DELETED => {
-                    if current.contains_key(&entry.path) {
-                        return Err(error(
-                            "VAULT_COMMIT_MISMATCH",
-                            format!(
-                                "已确认删除的 {} 又出现在 vault/ 里；保留现场，请重新 plan。",
-                                entry.path
-                            ),
-                        ));
-                    }
-                }
-                STATE_PENDING => {
-                    pending_paths.insert(entry.path.clone());
-                }
-                other => {
-                    return Err(integrity(format!(
-                        "条目 {} 的状态 {other} 未知；vault 未写入任何字节。",
-                        entry.path
-                    )));
-                }
-            },
-        }
-    }
-
-    // 现场指纹只核对「接下来真的要写」的路径：已确认的条目字节本来就该变过。
-    if !pending_paths.is_empty() {
-        for path in &pending_paths {
-            if !record.stamps.iter().any(|slot| &slot.path == path) {
-                return Err(integrity(format!(
-                    "批准没有绑定待写路径 {path} 的现场指纹；vault 未写入任何字节。"
-                )));
-            }
-        }
-        let actual = store.stamps(&pending_paths)?;
-        let bound: Vec<StampSlot> = record
-            .stamps
-            .iter()
-            .filter(|slot| pending_paths.contains(&slot.path))
-            .cloned()
-            .collect();
-        let drifted = stamp_drift(&bound, &actual);
-        if !drifted.is_empty() {
-            return Err(stale(format!(
-                "托管现场在 approve 之后发生变化：{}",
-                drifted.join("、")
-            )));
-        }
-    }
+    verify_scene(&store, &payload, &states)?;
 
     // 第一段：把字节读齐并逐项复核摘要，然后分级暂存到 releases/<id>/candidate/。
     let write_entries: Vec<&Entry> = record
@@ -631,71 +558,8 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
         .iter()
         .filter(|entry| entry.action == EntryAction::Write)
         .collect();
-    let mut staged: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    match record.source.kind.as_str() {
-        SOURCE_CANDIDATE => {
-            let source_root = PathBuf::from(&record.source.root);
-            if !source_root.is_absolute() {
-                return Err(argument(
-                    "批准里的候选来源不是绝对路径；vault 未写入任何字节。",
-                ));
-            }
-            for entry in &write_entries {
-                let source_path = joined(&source_root, &entry.path);
-                if !project::exists(&source_path)? {
-                    return Err(ProjectError::new(
-                        CANDIDATE_MISSING,
-                        3,
-                        format!(
-                            "候选源文件 {} 已缺失；vault 未写入任何字节，请重新 plan 与 approve。",
-                            entry.path
-                        ),
-                    ));
-                }
-                project::checked_file(&source_path)?;
-                let bytes = read_bounded(&source_path, MAX_FILE_BYTES)?;
-                if sha256(&bytes) != entry.sha256 || bytes.len() as u64 != entry.byte_length {
-                    return Err(error(
-                        "VAULT_SOURCE_CHANGED",
-                        format!(
-                            "候选源文件 {} 在 plan 之后被改动；vault 未写入任何字节，请重新 plan 与 approve。",
-                            entry.path
-                        ),
-                    ));
-                }
-                staged.insert(entry.path.clone(), bytes);
-            }
-        }
-        SOURCE_BASELINE => {
-            let baseline = store.baseline_bytes()?;
-            for entry in &write_entries {
-                let bytes = baseline.get(&entry.path).cloned().ok_or_else(|| {
-                    error(
-                        "VAULT_NO_BASELINE",
-                        format!(
-                            "基准里没有 {}，无法回滚该路径；vault 未写入任何字节。",
-                            entry.path
-                        ),
-                    )
-                })?;
-                if sha256(&bytes) != entry.sha256 {
-                    return Err(error(
-                        "VAULT_BASELINE_MISMATCH",
-                        format!(
-                            "基准里 {} 的字节与批准不一致；vault 未写入任何字节。",
-                            entry.path
-                        ),
-                    ));
-                }
-                staged.insert(entry.path.clone(), bytes);
-            }
-        }
-        other => {
-            return Err(integrity(format!(
-                "批准里的来源类型 {other} 未知；vault 未写入任何字节。"
-            )));
-        }
-    }
+    let staged = source_bytes(&store, &payload)?;
+    verify_graph(&store, &payload, Some(&staged))?;
 
     let release_dir = store.release_dir(&approval_sha256);
     let candidate_dir = release_dir.join(RELEASE_CANDIDATE);
@@ -793,43 +657,8 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
             ));
         }
     }
-    let landing = compute_final_state(&store.author, &current, &record.entries, &restaged)?;
-    let final_paths: BTreeSet<String> = landing
-        .iter()
-        .filter(|(_, bytes)| bytes.is_some())
-        .map(|(path, _)| path.clone())
-        .collect();
-    let planned: BTreeSet<String> = payload.final_paths.iter().cloned().collect();
-    if final_paths != planned {
-        return Err(error(
-            "VAULT_STAGE_MISMATCH",
-            format!(
-                "暂存后重建的托管路径集合与计划不一致（多 {} 个、少 {} 个）；vault 未写入任何字节。",
-                final_paths.difference(&planned).count(),
-                planned.difference(&final_paths).count()
-            ),
-        ));
-    }
-    let links = projected_links(&store.author, &landing, &payload.operations).map_err(refuse)?;
-    if links != payload.final_links {
-        return Err(error(
-            "VAULT_STAGE_MISMATCH",
-            "暂存后重建的链接解析与计划不一致；vault 未写入任何字节，请重新 plan。",
-        ));
-    }
-    for impact in &record.impacts {
-        if !landing.contains_key(&impact.path)
-            && !record.entries.iter().any(|entry| entry.path == impact.path)
-        {
-            return Err(error(
-                "VAULT_STAGE_MISMATCH",
-                format!(
-                    "影响清单里的 {} 既不在逐项条目也不在终局托管集合中；vault 未写入任何字节。",
-                    impact.path
-                ),
-            ));
-        }
-    }
+    verify_graph(&store, &payload, Some(&restaged))?;
+    verify_scene(&store, &payload, &states)?;
 
     // 第三段：先登记 pending，再逐项落盘；每落一项就把状态写回账本。
     let entries_json = canonical(&states)?;
@@ -848,9 +677,24 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
         .filter(|state| state.state != STATE_PENDING)
         .count();
     pause_after_pending();
+    checkpoint(confirmed);
+    verify_scene(&store, &payload, &states)?;
+    verify_graph(&store, &payload, Some(&restaged))?;
     for (index, entry) in record.entries.iter().enumerate() {
         if states[index].state != STATE_PENDING {
             continue;
+        }
+        let expected = record
+            .stamps
+            .binary_search_by(|s| s.path.cmp(&entry.path))
+            .map(|at| &record.stamps[at])
+            .map_err(|_| integrity("待写条目没有现场指纹。"))?;
+        let actual = store.stamps(&BTreeSet::from([entry.path.clone()]))?;
+        if actual.first() != Some(expected) {
+            return Err(stale(format!(
+                "{} 在逐项发布期间发生变化。保留现场。",
+                entry.path
+            )));
         }
         match entry.action {
             EntryAction::Write => {
@@ -860,7 +704,7 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
                         entry.path
                     )));
                 };
-                write_vault_file(&store, &entry.path, bytes)?;
+                write_vault_file(&store, &entry.path, bytes, expected.stamp.as_ref())?;
                 let landed = read_bounded(&store.vault_path(&entry.path), MAX_FILE_BYTES)?;
                 if sha256(&landed) != entry.sha256 || landed.len() as u64 != entry.byte_length {
                     return Err(error(
@@ -887,7 +731,12 @@ pub fn publish(root: &Path, approval: &Path) -> Result<String, ProjectError> {
         append_log(&release_dir, sequence, index, entry, &states[index].state)?;
         confirmed += 1;
         crash_after_entries(confirmed);
+        checkpoint(confirmed);
     }
+    // 先准确报告已写文件被改动，再对读回的图和最终指纹共同确认。
+    verify_scene(&store, &payload, &states)?;
+    verify_graph(&store, &payload, None)?;
+    verify_scene(&store, &payload, &states)?;
     store.finish_release(&approval_sha256, STATUS_PUBLISHED)?;
     let at = release_row
         .as_ref()
@@ -914,6 +763,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
     let store = VaultStore::open(root)?;
     store.require_baseline()?;
     let _lock = store.lock()?;
+    ensure_available(&store, None)?;
     let latest = store
         .releases()?
         .into_iter()
@@ -1060,6 +910,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         .collect();
     let changes = compare_links(&store.author, &current, &landing, &[]).map_err(refuse)?;
     let final_links = changes.links;
+    check_names(&store, &final_paths, &final_links)?;
     let mut affected = changes.dependencies;
     for entry in &entries {
         affected.insert(entry.path.clone());
@@ -1067,7 +918,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
     for impact in &impacts {
         affected.insert(impact.path.clone());
     }
-    let stamps = store.stamps(&affected)?;
+    let stamps = snapshot_stamps(&store, &affected, &current)?;
     let impacts_sha256 = sha256(canonical_impacts(&impacts).as_bytes());
     let created_at = now()?;
     let final_paths: Vec<String> = final_paths.into_iter().collect();
@@ -1098,7 +949,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         baseline_manifest_sha256: store.owner_file().baseline_manifest_sha256.clone(),
         created_at: created_at.clone(),
     };
-    let payload_json = canonical(&payload)?;
+    let payload_json = bounded_json(&payload)?;
     let plan_sha256 = sha256(payload_json.as_bytes());
     let view = PlanView {
         policy: payload.policy.clone(),
@@ -1120,7 +971,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         created_at,
         affected_paths: affected.iter().cloned().collect(),
     };
-    let text = canonical(&view)?;
+    let text = bounded_json(&view)?;
     store.insert_plan(KIND_ROLLBACK, &payload_json, &payload.created_at)?;
     write_new_file(&plan_path, text.as_bytes())?;
     Ok(format!(
@@ -1224,21 +1075,6 @@ fn same_states(states: &[ReleaseEntryState], entries: &[Entry]) -> bool {
                 && state.sha256 == entry.sha256
                 && state.byte_length == entry.byte_length
         })
-}
-
-fn stamp_drift(bound: &[StampSlot], actual: &[StampSlot]) -> Vec<String> {
-    let observed: BTreeMap<&str, &Option<crate::run_model::FileStamp>> = actual
-        .iter()
-        .map(|slot| (slot.path.as_str(), &slot.stamp))
-        .collect();
-    let mut drifted = Vec::new();
-    for slot in bound {
-        match observed.get(slot.path.as_str()) {
-            Some(stamp) if **stamp == slot.stamp => {}
-            _ => drifted.push(slot.path.clone()),
-        }
-    }
-    drifted
 }
 
 fn categories(impacts: &[Impact]) -> String {
@@ -1348,7 +1184,12 @@ fn compute_final_state(
     Ok(state)
 }
 
-fn write_vault_file(store: &VaultStore, relative: &str, bytes: &[u8]) -> Result<(), ProjectError> {
+fn write_vault_file(
+    store: &VaultStore,
+    relative: &str,
+    bytes: &[u8],
+    expected: Option<&crate::run_model::FileStamp>,
+) -> Result<(), ProjectError> {
     // Reject unsafe spellings before PathBuf::push can normalize them on
     // Windows verbatim roots. The persisted contract always uses `/`.
     if relative.is_empty()
@@ -1369,11 +1210,9 @@ fn write_vault_file(store: &VaultStore, relative: &str, bytes: &[u8]) -> Result<
         )));
     }
     create_parent_dirs(&safe)?;
-    if project::exists(&safe)? {
-        project::checked_file(&safe)?;
-        write_replace(&safe, bytes)
-    } else {
-        write_new_file(&safe, bytes)
+    match expected {
+        Some(stamp) => replace_approved(&safe, bytes, stamp),
+        None => write_new_file(&safe, bytes),
     }
 }
 
@@ -1438,6 +1277,9 @@ fn crash_after_entries(_confirmed: usize) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod approval;
+    mod reading;
 
     fn fixture() -> PathBuf {
         fs::canonicalize(
@@ -1572,7 +1414,7 @@ mod tests {
             "笔记\\..\\outside.md",
         ] {
             assert!(
-                write_vault_file(&store, relative, b"must not land").is_err(),
+                write_vault_file(&store, relative, b"must not land", None).is_err(),
                 "{relative}"
             );
             assert_eq!(

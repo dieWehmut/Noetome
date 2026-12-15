@@ -30,6 +30,9 @@ use crate::{
     vault_model::{Author, Refusal},
 };
 
+mod approved;
+pub(crate) use approved::replace_approved;
+
 /// 托管账本的 application_id，对应 ASCII `NVUL`。
 pub(crate) const APP: i64 = 0x4e56554c;
 /// 唯一的账本结构版本；出现别的版本只读拒绝，不迁移。
@@ -253,8 +256,7 @@ pub(crate) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), ProjectErr
     Ok(())
 }
 
-/// 覆盖已有文件的内容（保留 inode，供 owner.json 与逐项落盘使用），
-/// 同样写完 sync 再读回比对。
+/// 工作区自有文件写完 sync 再读回比对。发布到已有笔记时用 replace_approved。
 pub(crate) fn write_replace(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
     project::check_components(path)?;
     project::checked_file(path)?;
@@ -1060,11 +1062,19 @@ impl VaultStore {
             .query(params![plan_sha256])
             .map_err(ProjectError::database)?;
         match rows.next().map_err(ProjectError::database)? {
-            Some(row) => Ok(Some(PlanRow {
-                plan_id: row.get(0).map_err(ProjectError::database)?,
-                kind: row.get(1).map_err(ProjectError::database)?,
-                payload_json: row.get(2).map_err(ProjectError::database)?,
-            })),
+            Some(row) => {
+                let payload_json: String = row.get(2).map_err(ProjectError::database)?;
+                if payload_json.len() as u64 > crate::vault_model::MAX_PLAN_BYTES
+                    || sha256(payload_json.as_bytes()) != plan_sha256
+                {
+                    return Err(integrity("计划正文过大或与账本摘要不一致。"));
+                }
+                Ok(Some(PlanRow {
+                    plan_id: row.get(0).map_err(ProjectError::database)?,
+                    kind: row.get(1).map_err(ProjectError::database)?,
+                    payload_json,
+                }))
+            }
             None => Ok(None),
         }
     }
