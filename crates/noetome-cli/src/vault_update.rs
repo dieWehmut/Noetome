@@ -29,7 +29,9 @@ use crate::vault_store::{
 };
 
 mod checks;
+mod generations;
 mod legacy;
+mod manual;
 use checks::{
     bounded_json, check_names, ensure_available, snapshot_stamps, source_bytes, verify_graph,
     verify_scene,
@@ -91,6 +93,8 @@ struct PlanPayload {
     author_manifest_sha256: String,
     baseline_manifest_sha256: String,
     created_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    manual_edits: Vec<manual::ManualEdit>,
 }
 
 /// 人看的那份计划文件；`approve` 读它，并逐项与账本正文对照。
@@ -115,6 +119,8 @@ struct PlanView {
     metadata_sha256: String,
     created_at: String,
     affected_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    manual_edits: Vec<manual::ManualEdit>,
 }
 
 /// 批准：计划正文摘要 + 四样绑定 + 显式删除清单 + 「是否已写过」标记。
@@ -140,6 +146,8 @@ struct ApprovalRecord {
     approved_deletions: Vec<String>,
     vault_written: bool,
     created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed: Option<manual::Decisions>,
 }
 
 /// 一次发布留在 `releases/<id>/release.json` 里的自证材料。
@@ -225,6 +233,10 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
         impacts: analysis.impacts.clone(),
         impacts_sha256,
         entries: analysis.entries.clone(),
+        manual_edits: manual::detect(
+            &analysis.entries,
+            &generations::latest(&store, &analysis.entries)?,
+        )?,
         stamps: stamps.clone(),
         final_paths: final_paths.clone(),
         final_links: analysis.final_links.clone(),
@@ -260,6 +272,7 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
         metadata_sha256: payload.metadata_sha256.clone(),
         created_at,
         affected_paths: affected.iter().cloned().collect(),
+        manual_edits: payload.manual_edits.clone(),
     };
     let text = bounded_json(&view)?;
     store.insert_plan(KIND_UPDATE, &payload_json, &payload.created_at)?;
@@ -270,13 +283,14 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
         .filter(|entry| entry.action == EntryAction::Write)
         .count();
     Ok(format!(
-        "计划已写出：plan_id={plan_sha256}（{KIND_UPDATE}）\n候选：{}（{} 项操作）\n影响：{} 项（{}）\n条目：{} 条（写入 {writes}、删除 {}）\n未批准覆盖：0\n",
+        "计划已写出：plan_id={plan_sha256}（{KIND_UPDATE}）\n候选：{}（{} 项操作）\n影响：{} 项（{}）\n条目：{} 条（写入 {writes}、删除 {}）\n与上次生成内容不同，须逐项决定：{} 个文件\n未批准覆盖：0\n",
         payload.case_id,
         payload.operations.len(),
         payload.impacts.len(),
         categories(&payload.impacts),
         payload.entries.len(),
         payload.entries.len() - writes,
+        payload.manual_edits.len(),
     ))
 }
 
@@ -284,17 +298,21 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
 // approve
 // ---------------------------------------------------------------------------
 
-/// `vault approve <root> <计划文件> <批准文件>`：把计划正文与现场字节绑在一起，
-/// 不写 `vault/` 一个字节。
-pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, ProjectError> {
+/// 预览与两种批准共享完整的计划、现场、来源、历史和链接核对。
+struct CheckedPlan {
+    id: String,
+    payload: PlanPayload,
+    origins: manual::Origins,
+    staged: BTreeMap<String, Vec<u8>>,
+}
+
+/// 调用者在检查和输出期间持有更新锁。
+fn checked_plan(
+    store: &VaultStore,
+    plan: &Path,
+    output: &Path,
+) -> Result<CheckedPlan, ProjectError> {
     let plan_path = resolve_caller_path(plan)?;
-    let approval_path = resolve_caller_path(approval_out)?;
-    require_new_file(&approval_path)?;
-    if approval_path == plan_path {
-        return Err(argument("批准文件不能就是计划文件本身；未写出任何字节。"));
-    }
-    let store = VaultStore::open(root)?;
-    store.require_baseline()?;
     project::checked_file(&plan_path)?;
     let plan_bytes = read_bounded(&plan_path, MAX_PLAN_BYTES)?;
     let view: PlanView = strict(&plan_bytes)?;
@@ -322,6 +340,12 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
         return Err(integrity("账本里的计划记录与计划文件不一致；未写出批准。"));
     }
     let payload: PlanPayload = strict(row.payload_json.as_bytes())?;
+    if payload.policy != POLICY
+        || payload.schema_version != SCHEMA_VERSION
+        || !matches!(payload.kind.as_str(), KIND_UPDATE | KIND_ROLLBACK)
+    {
+        return Err(integrity("计划正文的策略、类型或版本不受支持。"));
+    }
     if view
         .affected_paths
         .iter()
@@ -333,6 +357,7 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
         || payload.impacts != view.impacts
         || payload.impacts_sha256 != view.impacts_sha256
         || payload.entries != view.entries
+        || payload.manual_edits != view.manual_edits
         || payload.stamps != view.stamps
         || payload.final_paths != view.final_paths
         || payload.source != view.source
@@ -349,9 +374,8 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
             "计划里的影响清单摘要与影响清单本身不一致；未写出批准。",
         ));
     }
-    let _lock = store.lock()?;
-    ensure_available(&store, None)?;
-    legacy::require_link_scope(&store, &payload)?;
+    ensure_available(store, None)?;
+    legacy::require_link_scope(store, &payload)?;
     if payload.owner_sha256 != store.owner_sha256() {
         return Err(stale("所有权记录 owner.json 在 plan 之后发生了变化"));
     }
@@ -359,13 +383,51 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
         return Err(stale("账本元数据在 plan 之后发生了变化"));
     }
     checks::check_output(
-        &store,
-        &approval_path,
+        store,
+        output,
         (payload.kind == KIND_UPDATE).then(|| Path::new(&payload.source.root)),
     )?;
-    let staged = source_bytes(&store, &payload)?;
-    verify_scene(&store, &payload, &states_from(&payload.entries))?;
-    verify_graph(&store, &payload, Some(&staged))?;
+    let staged = source_bytes(store, &payload)?;
+    verify_scene(store, &payload, &states_from(&payload.entries))?;
+    verify_graph(store, &payload, Some(&staged))?;
+    let origins = manual::verify_history(store, &payload)?;
+    Ok(CheckedPlan {
+        id: view.plan_sha256,
+        payload,
+        origins,
+        staged,
+    })
+}
+
+/// 普通批准只处理不会覆盖任何计划前人工改动的计划。
+pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, ProjectError> {
+    approve_inner(root, plan, None, approval_out)
+}
+
+/// 在批准之前逐项核对外部意见文件。保留任一版本都会中止这一整份批准。
+pub fn approve_reviewed(
+    root: &Path,
+    plan: &Path,
+    decisions: &Path,
+    approval_out: &Path,
+) -> Result<String, ProjectError> {
+    approve_inner(root, plan, Some(decisions), approval_out)
+}
+
+fn approve_inner(
+    root: &Path,
+    plan: &Path,
+    decisions: Option<&Path>,
+    approval_out: &Path,
+) -> Result<String, ProjectError> {
+    let approval_path = resolve_caller_path(approval_out)?;
+    require_new_file(&approval_path)?;
+    let store = VaultStore::open(root)?;
+    store.require_baseline()?;
+    let _lock = store.lock()?;
+    let CheckedPlan { id, payload, .. } = checked_plan(&store, plan, &approval_path)?;
+    let reviewed = decisions.map(manual::load).transpose()?;
+    manual::confirm(&payload, &id, reviewed.as_ref())?;
     let mut approved_deletions: Vec<String> = payload
         .entries
         .iter()
@@ -377,8 +439,9 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
     let record = ApprovalRecord {
         policy: POLICY.to_owned(),
         schema_version: SCHEMA_VERSION,
-        plan_id: view.plan_sha256.clone(),
-        plan_sha256: view.plan_sha256.clone(),
+        plan_id: id.clone(),
+        plan_sha256: id,
+        reviewed,
         kind: payload.kind.clone(),
         case_id: payload.case_id.clone(),
         summary: payload.summary.clone(),
@@ -396,7 +459,9 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
     };
     let text = bounded_json(&record)?;
     let digest = sha256(text.as_bytes());
-    drop(_lock);
+    if record.reviewed.is_some() {
+        store.insert_plan(manual::REVIEW_POLICY, &text, &record.created_at)?;
+    }
     write_new_file(&approval_path, text.as_bytes())?;
     Ok(format!(
         "批准已写出：approval={digest}（绑定计划 {}）\n绑定：计划正文 SHA256、{} 个受影响路径的现场指纹、{} 项影响清单、所有权与账本摘要\n说明：approve 未写入 vault/；publish 会在写入任何字节前再次核对，任何差异都会拒绝。\n未批准覆盖：0\n",
@@ -500,7 +565,9 @@ fn publish_inner(
         ));
     }
     let payload: PlanPayload = strict(row.payload_json.as_bytes())?;
-    if payload.kind != record.kind
+    if payload.policy != POLICY
+        || payload.schema_version != SCHEMA_VERSION
+        || payload.kind != record.kind
         || payload.case_id != record.case_id
         || payload.summary != record.summary
         || payload.operations != record.operations
@@ -549,6 +616,11 @@ fn publish_inner(
     ensure_available(&store, Some(&approval_sha256))?;
     // 已发布的旧记录只读返回。其余批准在暂存或续写之前必须足以证明绑定范围。
     legacy::require_link_scope(&store, &payload)?;
+    manual::verify_history(&store, &payload)?;
+    manual::confirm(&payload, &record.plan_id, record.reviewed.as_ref())?;
+    if record.reviewed.is_some() {
+        manual::check_receipt(&store, &approval_sha256, &record.plan_id, &payload)?;
+    }
     let mut states: Vec<ReleaseEntryState> = match &release_row {
         Some(current) => {
             let stored: Vec<ReleaseEntryState> = strict(current.entries_json.as_bytes())?;
@@ -582,8 +654,18 @@ fn publish_inner(
         let existing: ReleaseRecord = strict(&read_bounded(&record_path, MAX_PLAN_BYTES)?)?;
         if existing.release_id != approval_sha256
             || existing.approval_sha256 != approval_sha256
+            || existing.policy != POLICY
+            || existing.schema_version != SCHEMA_VERSION
             || existing.plan_sha256 != record.plan_sha256
+            || existing.plan_id != record.plan_id
+            || existing.kind != record.kind
+            || existing.case_id != record.case_id
+            || existing.source != record.source
+            || existing.impacts != record.impacts
             || existing.entries != record.entries
+            || release_row
+                .as_ref()
+                .is_some_and(|row| row.at != existing.created_at)
         {
             return Err(integrity(format!(
                 "releases/{approval_sha256}/{RELEASE_RECORD} 与本次批准不一致；vault 未写入任何字节。"
@@ -591,6 +673,9 @@ fn publish_inner(
         }
         existing.created_at
     } else {
+        if release_row.is_some() {
+            return Err(integrity("恢复记录缺少原发布文件，请保留现场并核对备份。"));
+        }
         let at = now()?;
         let release_record = ReleaseRecord {
             policy: POLICY.to_owned(),
@@ -606,7 +691,7 @@ fn publish_inner(
             source: record.source.clone(),
             created_at: at.clone(),
         };
-        write_new_file(&record_path, canonical(&release_record)?.as_bytes())?;
+        write_new_file(&record_path, bounded_json(&release_record)?.as_bytes())?;
         at
     };
     for (path, bytes) in &staged {
@@ -778,37 +863,15 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
     checks::check_output(&store, &plan_path, None)?;
-    let latest = store
-        .releases()?
-        .into_iter()
-        .filter(|row| row.status == STATUS_PUBLISHED)
-        .next_back()
-        .ok_or_else(|| {
-            error(
-                "VAULT_NO_RELEASE",
-                "还没有已发布版本，无法生成回滚计划；未写出任何字节。",
-            )
-        })?;
-    let release_dir = store.release_dir(&latest.release_id);
-    let record_path = release_dir.join(RELEASE_RECORD);
-    if !project::exists(&record_path)? {
-        return Err(integrity(format!(
-            "releases/{}/{RELEASE_RECORD} 缺失，无法确定该版本写过什么；未写出任何字节。",
-            latest.release_id
-        )));
-    }
-    project::checked_file(&record_path)?;
-    let release: ReleaseRecord = strict(&read_bounded(&record_path, MAX_PLAN_BYTES)?)?;
-    let stored: Vec<ReleaseEntryState> = strict(latest.entries_json.as_bytes())?;
-    if release.release_id != latest.release_id
-        || !same_states(&stored, &release.entries)
-        || release.approval_sha256 != latest.release_id
-    {
-        return Err(integrity(format!(
-            "releases/{} 的自证材料与账本不一致；未写出任何字节。",
-            latest.release_id
-        )));
-    }
+    let rows = store.releases()?;
+    store.check_release_index(&rows)?;
+    let latest = rows.last().ok_or_else(|| {
+        error(
+            "VAULT_NO_RELEASE",
+            "还没有已发布版本，无法生成回滚计划；未写出任何字节。",
+        )
+    })?;
+    let release = generations::published(&store, latest)?;
     let current = store.current_bytes()?;
     let baseline = store.baseline_bytes()?;
     let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -946,6 +1009,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         impacts: impacts.clone(),
         impacts_sha256,
         entries: entries.clone(),
+        manual_edits: Vec::new(),
         stamps: stamps.clone(),
         final_paths: final_paths.clone(),
         final_links,
@@ -981,7 +1045,9 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         metadata_sha256: payload.metadata_sha256.clone(),
         created_at,
         affected_paths: affected.iter().cloned().collect(),
+        manual_edits: payload.manual_edits.clone(),
     };
+    manual::verify_history(&store, &payload)?;
     let text = bounded_json(&view)?;
     store.insert_plan(KIND_ROLLBACK, &payload_json, &payload.created_at)?;
     write_new_file(&plan_path, text.as_bytes())?;
@@ -1291,7 +1357,11 @@ mod tests {
 
     mod approval;
     mod binding;
+    mod decisions;
+    mod generations;
+    mod history;
     mod legacy;
+    mod preplan;
     mod reading;
 
     fn fixture() -> PathBuf {

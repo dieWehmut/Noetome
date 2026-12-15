@@ -1,0 +1,98 @@
+//! 受管文件的最后生成版本随已完成的写入变化，不能只盯接管副本或最新一次发布。
+use super::preplan::{NOTE, annotate, json};
+use super::*;
+
+fn setup(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let (base, root) = fresh(tag);
+    let first = publish_full(&base, &root, "edit-body");
+    publish(&root, &first).unwrap();
+    let input = base.join("next");
+    copy_tree(&fixture().join("candidates/edit-body"), &input);
+    let path = input.join(NOTE);
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("\n新一版的内容。\n");
+    fs::write(&path, text).unwrap();
+    (base, root, input)
+}
+
+#[test]
+fn prior_publication_is_generated_even_after_an_unrelated_update() {
+    let (base, root, input) = setup("gen-other");
+    let second = publish_full(&base, &root, "add-link");
+    publish(&root, &second).unwrap();
+    let path = plans(&base).join("third.json");
+    plan(&root, &input, &path).unwrap();
+    assert!(json(&path).get("manual_edits").is_none());
+    let approved = base.join("approval.json");
+    approve(&root, &path, &approved).unwrap();
+    publish(&root, &approved).unwrap();
+    assert_eq!(
+        fs::read(root.join(VAULT).join(NOTE)).unwrap(),
+        fs::read(input.join(NOTE)).unwrap()
+    );
+}
+
+#[test]
+fn manual_restore_to_adopted_contents_is_an_edit_since_publication() {
+    let (base, root, input) = setup("gen-restore");
+    let note = root.join(VAULT).join(NOTE);
+    let generated = fs::read(&note).unwrap();
+    let second = publish_full(&base, &root, "add-link");
+    publish(&root, &second).unwrap();
+    let original = fs::read(fixture().join("baseline").join(NOTE)).unwrap();
+    assert_ne!(original, generated);
+    fs::write(&note, &original).unwrap();
+    let path = plans(&base).join("new.json");
+    plan(&root, &input, &path).unwrap();
+    let value = json(&path);
+    assert_eq!(
+        value["manual_edits"],
+        serde_json::json!([{
+            "path":NOTE, "generation":1,"generated_sha256":sha256(&generated),
+            "current_sha256":sha256(&original),
+            "candidate_sha256":sha256(&fs::read(input.join(NOTE)).unwrap())
+        }])
+    );
+    let out = base.join("refused.json");
+    assert_eq!(
+        approve(&root, &path, &out).unwrap_err().code(),
+        "manual-review-required"
+    );
+    assert!(!out.exists());
+    assert_eq!(fs::read(note).unwrap(), original);
+}
+
+#[test]
+fn successful_rollback_is_a_new_generation_and_later_edits_are_protected() {
+    let (base, root, input) = setup("gen-rollback");
+    let reverse = plans(&base).join("rb.json");
+    let approved = base.join("reverse.approval");
+    rollback(&root, &reverse).unwrap();
+    approve(&root, &reverse, &approved).unwrap();
+    publish(&root, &approved).unwrap();
+    let clean = plans(&base).join("clean.json");
+    plan(&root, &input, &clean).unwrap();
+    assert!(json(&clean).get("manual_edits").is_none());
+    approve(&root, &clean, &base.join("clean.approval")).unwrap();
+    let original = fs::read(root.join(VAULT).join(NOTE)).unwrap();
+    let current = annotate(&root, NOTE);
+    let edited = plans(&base).join("edited.json");
+    plan(&root, &input, &edited).unwrap();
+    let value = json(&edited);
+    assert_eq!(value["manual_edits"][0]["generation"], 2);
+    assert_eq!(
+        value["manual_edits"][0]["generated_sha256"],
+        sha256(&original)
+    );
+    assert_eq!(value["manual_edits"][0]["current_sha256"], sha256(&current));
+    assert_eq!(
+        approve(&root, &edited, &base.join("refused"))
+            .unwrap_err()
+            .code(),
+        "manual-review-required"
+    );
+    assert_eq!(
+        rollback(&root, &base.join("rb-fail")).unwrap_err().code(),
+        ROLLBACK_CONFLICT
+    );
+}

@@ -1,0 +1,216 @@
+//! 逐项决定的绑定、拒绝与发布重试。
+use super::preplan::{NOTE, OTHER, annotate, json};
+use super::*;
+use serde_json::{Value, json};
+
+fn two() -> (PathBuf, PathBuf, PathBuf, Value) {
+    let (base, root) = fresh("decisions");
+    for name in [NOTE, OTHER] {
+        annotate(&root, name);
+    }
+    let input = base.join("input");
+    copy_tree(&fixture().join("candidates/edit-body"), &input);
+    let ops = input.join(OPERATIONS_FILE);
+    let mut updated = json(&ops);
+    updated["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"edit","path":OTHER}));
+    fs::write(ops, serde_json::to_vec(&updated).unwrap()).unwrap();
+    fs::copy(
+        fixture().join("candidates/add-link").join(OTHER),
+        input.join(OTHER),
+    )
+    .unwrap();
+    let path = plans(&base).join("p.json");
+    plan(&root, &input, &path).unwrap();
+    let plan = json(&path);
+    let decisions = choices(&plan);
+    assert_eq!(decisions["decisions"].as_array().unwrap().len(), 2);
+    (base, root, path, decisions)
+}
+
+pub(super) fn choices(plan: &Value) -> Value {
+    let list: Vec<_> = plan["manual_edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .map(|item| {
+            json!({"path":item["path"],"current_sha256":item["current_sha256"],
+            "candidate_sha256":item["candidate_sha256"],"decision":"replace"})
+        })
+        .collect();
+    json!({"policy":"managed-vault-review-v1","plan_sha256":plan["plan_sha256"],"decisions":list})
+}
+
+pub(super) fn reviewed(
+    base: &Path,
+    root: &Path,
+    plan: &Path,
+    input: &Value,
+) -> Result<PathBuf, ProjectError> {
+    let decisions = base.join("意见.json");
+    fs::write(&decisions, serde_json::to_vec_pretty(&input).unwrap()).unwrap();
+    let approval = base.join("a.approval.json");
+    approve_reviewed(root, plan, &decisions, &approval)?;
+    Ok(approval)
+}
+
+#[test]
+fn rejects_missing_duplicate_and_unrelated_choices_and_wrong_digests() {
+    let (base, root, plan, good) = two();
+    let before = snapshot(&root);
+    let mut mutations = Vec::new();
+    for pointer in [
+        "/policy",
+        "/plan_sha256",
+        "/decisions/0/path",
+        "/decisions/1/current_sha256",
+        "/decisions/1/candidate_sha256",
+        "/decisions/1/decision",
+    ] {
+        let mut input = good.clone();
+        *input.pointer_mut(pointer).unwrap() = json!("incorrect");
+        mutations.push(input);
+    }
+    let mut extra = good.clone();
+    extra["forced"] = json!(true);
+    mutations.push(extra);
+    for items in [
+        json!([]),
+        json!([good["decisions"][0]]),
+        json!([good["decisions"][0], good["decisions"][0]]),
+        json!([
+            good["decisions"][0],
+            good["decisions"][1],
+            good["decisions"][1]
+        ]),
+    ] {
+        let mut input = good.clone();
+        input["decisions"] = items;
+        mutations.push(input);
+    }
+    for input in mutations {
+        assert_eq!(
+            reviewed(&base, &root, &plan, &input).unwrap_err().code(),
+            "manual-review-invalid"
+        );
+        assert!(!base.join("a.approval.json").exists());
+    }
+    let next = base.join("second.json");
+    super::plan(&root, &base.join("input"), &next).unwrap();
+    assert_ne!(json(&next)["plan_id"], good["plan_sha256"]);
+    let snap_after_plan = snapshot(&root);
+    assert_eq!(
+        reviewed(&base, &root, &next, &good).unwrap_err().code(),
+        "manual-review-invalid"
+    );
+    assert_eq!(snap_after_plan, snapshot(&root));
+    assert_eq!(
+        before.get(&format!("vault/{NOTE}")),
+        snap_after_plan.get(&format!("vault/{NOTE}"))
+    );
+}
+
+#[test]
+fn keep_leaves_all_bytes_and_allows_an_independent_replan() {
+    let (base, root, plan, mut input) = two();
+    let before = snapshot(&root);
+    input["decisions"][0]["decision"] = json!("keep");
+    assert_eq!(
+        reviewed(&base, &root, &plan, &input).unwrap_err().code(),
+        "manual-review-kept"
+    );
+    assert_eq!(snapshot(&root), before);
+    assert!(!base.join("a.approval.json").exists());
+    let other = publish_full(&base, &root, "replace-attachment");
+    publish(&root, &other).unwrap();
+    for name in [NOTE, OTHER] {
+        let file = format!("vault/{name}");
+        assert_eq!(fs::read(root.join(&file)).unwrap(), before[&file]);
+    }
+}
+
+#[test]
+fn cannot_hide_manual_edits_or_forge_an_approval_by_rewriting_its_json() {
+    let (base, root, plan, input) = two();
+    let mut bad: PlanView = strict(&fs::read(&plan).unwrap()).unwrap();
+    bad.manual_edits.clear();
+    let fake = base.join("altered.json");
+    fs::write(&fake, canonical(&bad).unwrap()).unwrap();
+    assert!(approve(&root, &fake, &base.join("approval")).is_err());
+    let good = reviewed(&base, &root, &plan, &input).unwrap();
+    let before = snapshot(&root);
+    let original: ApprovalRecord = strict(&fs::read(&good).unwrap()).unwrap();
+    let mut missing = original.clone();
+    missing.reviewed = None;
+    fs::write(&fake, canonical(&missing).unwrap()).unwrap();
+    assert_eq!(
+        publish(&root, &fake).unwrap_err().code(),
+        "manual-review-required"
+    );
+    let mut changed = original;
+    changed.created_at.push('0');
+    fs::write(&fake, canonical(&changed).unwrap()).unwrap();
+    assert_eq!(
+        publish(&root, &fake).unwrap_err().code(),
+        "manual-review-invalid"
+    );
+    assert_eq!(snapshot(&root), before);
+    publish(&root, &good).unwrap();
+    let after = snapshot(&root);
+    assert!(publish(&root, &good).unwrap().contains("已发布过"));
+    assert_eq!(snapshot(&root), after);
+}
+
+#[test]
+fn changes_after_an_explicit_choice_are_still_stale() {
+    let (base, root, plan, input) = two();
+    let good = reviewed(&base, &root, &plan, &input).unwrap();
+    annotate(&root, OTHER);
+    let before = snapshot(&root);
+    assert_eq!(publish(&root, &good).unwrap_err().code(), "approval-stale");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn reviewed_approval_resumes_after_one_written_entry_with_original_decisions() {
+    let (base, root, plan, input) = two();
+    let good = reviewed(&base, &root, &plan, &input).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "vault_update::tests::crash_worker", "--ignored"])
+        .env("NOETOME_VAULT_CRASH_ROOT", &root)
+        .env("NOETOME_VAULT_CRASH_APPROVAL", &good)
+        .env("NOETOME_VAULT_CRASH_AFTER_ENTRIES", "1")
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    assert!(
+        crate::vault_store::status(&root)
+            .unwrap()
+            .contains("needs_recovery")
+    );
+    let pending = snapshot(&root);
+    let mut bad: ApprovalRecord = strict(&fs::read(&good).unwrap()).unwrap();
+    bad.reviewed = None;
+    let fake = base.join("bad.json");
+    fs::write(&fake, canonical(&bad).unwrap()).unwrap();
+    assert!(publish(&root, &fake).is_err());
+    assert_eq!(pending, snapshot(&root));
+    let id = release_id(&publish(&root, &good).unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join("releases").join(&id).join(RELEASE_LOG))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    for name in [NOTE, OTHER] {
+        assert_eq!(
+            fs::read(root.join(VAULT).join(name)).unwrap(),
+            fs::read(base.join("input").join(name)).unwrap()
+        );
+    }
+    rollback(&root, &base.join("reverse")).unwrap();
+}

@@ -386,7 +386,7 @@ fn name_set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
-fn is_release_id(value: &str) -> bool {
+pub(crate) fn is_release_id(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -459,6 +459,7 @@ pub(crate) struct PlanRow {
 pub(crate) struct ReleaseRow {
     pub(crate) sequence: u64,
     pub(crate) release_id: String,
+    pub(crate) approval_sha256: String,
     pub(crate) status: String,
     pub(crate) entries_json: String,
     pub(crate) at: String,
@@ -1111,7 +1112,7 @@ impl VaultStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT sequence,release_id,status,entries_json,at FROM releases WHERE release_id=?1",
+                "SELECT sequence,release_id,status,entries_json,at,approval_sha256 FROM releases WHERE release_id=?1",
             )
             .map_err(ProjectError::database)?;
         let mut rows = statement
@@ -1124,6 +1125,7 @@ impl VaultStore {
                 status: row.get(2).map_err(ProjectError::database)?,
                 entries_json: row.get(3).map_err(ProjectError::database)?,
                 at: row.get(4).map_err(ProjectError::database)?,
+                approval_sha256: row.get(5).map_err(ProjectError::database)?,
             })),
             None => Ok(None),
         }
@@ -1133,7 +1135,7 @@ impl VaultStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT sequence,release_id,status,entries_json,at FROM releases ORDER BY sequence",
+                "SELECT sequence,release_id,status,entries_json,at,approval_sha256 FROM releases ORDER BY sequence",
             )
             .map_err(ProjectError::database)?;
         let rows = statement
@@ -1144,12 +1146,44 @@ impl VaultStore {
                     status: row.get(2)?,
                     entries_json: row.get(3)?,
                     at: row.get(4)?,
+                    approval_sha256: row.get(5)?,
                 })
             })
             .map_err(ProjectError::database)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(ProjectError::database)?;
         Ok(rows)
+    }
+
+    /// 已发布的条目不能因账本缺行而退回接管基准。只有末行可处于待恢复状态。
+    /// 首次暂存可以先于 begin_release，此时还没有逐项 commit.log。
+    pub(crate) fn check_release_index(&self, rows: &[ReleaseRow]) -> Result<(), ProjectError> {
+        let mut known = BTreeSet::new();
+        for (i, row) in rows.iter().enumerate() {
+            if row.sequence != (i + 1) as u64
+                || !is_release_id(&row.release_id)
+                || row.release_id != row.approval_sha256
+                || !(row.status == "published" || (row.status == "pending" && i + 1 == rows.len()))
+            {
+                return Err(integrity(
+                    "发布序号、批准指纹或状态异常，无法确认生成基准。",
+                ));
+            }
+            known.insert(row.release_id.as_str());
+        }
+        let releases = self.root.join(RELEASES);
+        if project::exists(&releases)? {
+            for id in names(&releases)? {
+                if !known.contains(id.as_str())
+                    && project::exists(&releases.join(id).join(RELEASE_LOG))?
+                {
+                    return Err(integrity(
+                        "存在已开始写入却缺少账本记录的版本，请保留现场。",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 先写 pending 记录再动 `vault/`：中断后账本仍能说明这次发布停在哪。
