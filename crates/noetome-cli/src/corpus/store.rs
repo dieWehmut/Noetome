@@ -71,9 +71,7 @@ impl Repository {
         }
         // WAL belongs to this mutable repository; the legacy project database
         // remains untouched and keeps its read-only snapshot contract.
-        for suffix in ["-wal", "-shm", "-journal"] {
-            project::check_components(&root.join(format!("corpus.sqlite{suffix}")))?;
-        }
+        crate::compile_identity::sqlite_sidecars(&path)?;
         let connection = Connection::open(&path).map_err(ProjectError::database)?;
         connection
             .busy_timeout(Duration::from_secs(5))

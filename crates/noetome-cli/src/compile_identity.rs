@@ -50,9 +50,29 @@ pub(crate) fn sqlite_sidecars(database: &Path) -> Result<(), ProjectError> {
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut name = database.as_os_str().to_os_string();
         name.push(suffix);
-        check_sidecar(Path::new(&name), sqlite_identity)?;
+        retry_sidecar(|| check_sidecar(Path::new(&name), sqlite_identity))?;
     }
     Ok(())
+}
+
+// Windows can briefly return ACCESS_DENIED, SHARING_VIOLATION,
+// LOCK_VIOLATION or DELETE_PENDING as another SQLite connection closes.
+// Re-run the entire check, including path and link validation. Do not retry
+// integrity failures, a database open, a transaction or a provider call.
+fn retry_sidecar(mut check: impl FnMut() -> Result<(), ProjectError>) -> Result<(), ProjectError> {
+    let mut result = check();
+    if cfg!(windows) {
+        for delay_ms in [1, 4, 16, 32] {
+            match &result {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33 | 303)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    result = check();
+                }
+                _ => break,
+            }
+        }
+    }
+    result
 }
 
 fn sidecar_present(path: &Path) -> Result<bool, ProjectError> {
@@ -272,6 +292,35 @@ mod write_read_tests {
         .unwrap_err();
         assert_eq!(denied.code(), "PROJECT_IO_ERROR");
         assert!(!denied.is_not_found());
+    }
+
+    #[test]
+    fn sqlite_transient_file_busy_must_resolve_or_still_fail() {
+        let path = Path::new("corpus.sqlite-wal");
+        let busy = || ProjectError::file_io(path, std::io::Error::from_raw_os_error(5));
+        let mut count = 0;
+        let resolved = retry_sidecar(|| {
+            count += 1;
+            if count == 1 { Err(busy()) } else { Ok(()) }
+        });
+        assert_eq!(resolved.is_ok(), cfg!(windows));
+        assert_eq!(count, if cfg!(windows) { 2 } else { 1 });
+        count = 0;
+        let denied = retry_sidecar(|| {
+            count += 1;
+            Err(busy())
+        })
+        .unwrap_err();
+        assert_eq!(denied.raw_os_error(), Some(5));
+        assert_eq!(count, if cfg!(windows) { 5 } else { 1 });
+        count = 0;
+        let unsafe_path = retry_sidecar(|| {
+            count += 1;
+            Err(ProjectError::unsafe_path(path))
+        })
+        .unwrap_err();
+        assert_eq!(count, 1);
+        assert_eq!(unsafe_path.code(), "PROJECT_UNSAFE_PATH");
     }
 
     #[test]

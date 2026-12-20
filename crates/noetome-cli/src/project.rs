@@ -44,7 +44,7 @@ pub struct ProjectError {
     code: &'static str,
     exit_code: u8,
     message: String,
-    io_kind: Option<io::ErrorKind>,
+    file_error: Option<io::Error>,
 }
 
 impl ProjectError {
@@ -59,7 +59,7 @@ impl ProjectError {
             code,
             exit_code,
             message: message.into(),
-            io_kind: None,
+            file_error: None,
         }
     }
     pub(crate) fn io(path: &Path, error: impl fmt::Display) -> Self {
@@ -70,14 +70,17 @@ impl ProjectError {
         )
     }
     pub(crate) fn file_io(path: &Path, error: io::Error) -> Self {
-        let io_kind = Some(error.kind());
-        Self {
-            io_kind,
-            ..Self::io(path, error)
-        }
+        let mut failure = Self::io(path, &error);
+        failure.file_error = Some(error);
+        failure
     }
     pub(crate) fn is_not_found(&self) -> bool {
-        self.io_kind == Some(io::ErrorKind::NotFound)
+        self.file_error
+            .as_ref()
+            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+    }
+    pub(crate) fn raw_os_error(&self) -> Option<i32> {
+        self.file_error.as_ref().and_then(io::Error::raw_os_error)
     }
     pub(crate) fn incomplete(path: &Path) -> Self {
         Self::new(
@@ -253,7 +256,7 @@ pub(crate) fn check_components(path: &Path) -> Result<PathBuf, ProjectError> {
             Ok(metadata) if is_link(&metadata) => return Err(ProjectError::unsafe_path(&cursor)),
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ProjectError::io(&cursor, error)),
+            Err(error) => return Err(ProjectError::file_io(&cursor, error)),
         }
     }
     Ok(absolute)
