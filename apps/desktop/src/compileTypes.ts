@@ -41,10 +41,15 @@ export const compileStatusLabel: Record<string, string> = {
 };
 export function isCompileActive(run: CompileRun | null) { return !!run && ["running", "preparing"].includes(run.status); }
 export function compileNeedsRetry(run: CompileRun | null) { return run?.error != null; }
+export function isCompileBudgetStopped(run: CompileRun) {
+  return ["budget_stop", "budget_stopped"].includes(run.status) || run.error?.code === "COMPILE_BUDGET_STOP";
+}
 export function compileBudgetAllowsWork(run: CompileRun) {
+  if (isCompileBudgetStopped(run)) return false;
   return !!run.budget && (run.has_recoverable_attempt === true || (!run.budget.stopped && run.budget.remaining_tokens > 0));
 }
 export function compileBlockReason(run: CompileRun) {
+  if (isCompileBudgetStopped(run)) return "用量超限，任务已停机。已保存的内容仍可查看，不能恢复或重试。";
   if (run.status === "cancelled") return "任务已取消，不能恢复。";
   if (!run.bound_provider || !["live", "local_openai"].includes(run.bound_provider.mode)) return "无法确认桌面可用的原服务绑定。";
   if (!run.budget) return "原服务的权威余额尚不可读。";

@@ -37,10 +37,15 @@ export default function useCorpus(project: ProjectSummary | null) {
   const listLock = useRef<number | null>(null);
   const processLocks = useRef(new Map<string, { scope: string; id: string }>());
   const pageRequest = useRef(0);
+  const receiptVersion = useRef(0);
+  const latestReceipts = useRef(new Map<string, { version: number; source: CorpusSource }>());
+  const pauseVersion = useRef(0);
+  const pauseReceipts = useRef(new Map<string, { version: number; generation: number }>());
   const pageSourceId = dataIsCurrent ? selectedId : null;
   const selected = dataIsCurrent ? sources.find((source) => source.source_id === selectedId) ?? null : null;
 
   function acceptSource(source: CorpusSource) {
+    latestReceipts.current.set(source.source_id, { version: ++receiptVersion.current, source });
     setSources((previous) => {
       const index = previous.findIndex((item) => item.source_id === source.source_id);
       return index < 0 ? [source, ...previous] : previous.map((item, at) => at === index ? source : item);
@@ -51,13 +56,18 @@ export default function useCorpus(project: ProjectSummary | null) {
     if (!projectPath || listLock.current === generation) return;
     listLock.current = generation;
     setListBusy(true);
+    const receiptMark = receiptVersion.current;
+    const pauseMark = pauseVersion.current;
     try {
       const result = await invoke<CorpusSource[]>("corpus_list", { project: projectPath });
       if (generationRef.current !== generation) return;
-      setSources(result);
+      const receiptMap = new Map([...latestReceipts.current.values()].filter((entry) => entry.version > receiptMark).map((entry) => [entry.source.source_id, entry.source] as const));
+      const merged = result.map((source) => receiptMap.get(source.source_id) ?? source);
+      for (const source of [...receiptMap.values()]) if (!merged.some((item) => item.source_id === source.source_id)) merged.unshift(source);
+      setSources(merged);
       setListError("");
-      setSelectedId((previous) => result.some((source) => source.source_id === previous) ? previous : result[0]?.source_id ?? null);
-      setPauseIds((previous) => previous.filter((id) => processLocks.current.has(`${scope}:${id}`) || result.some((source) => source.source_id === id && source.status === "running")));
+      setSelectedId((previous) => merged.some((source) => source.source_id === previous) ? previous : merged[0]?.source_id ?? null);
+      setPauseIds((previous) => previous.filter((id) => processLocks.current.has(`${scope}:${id}`) || (pauseReceipts.current.get(id)?.version ?? 0) > pauseMark || merged.some((source) => source.source_id === id && source.status === "running")));
     } catch (cause) {
       if (generationRef.current === generation) setListError(localError(cause));
     } finally {
@@ -68,6 +78,10 @@ export default function useCorpus(project: ProjectSummary | null) {
 
   useEffect(() => {
     setDataGeneration(generation);
+    receiptVersion.current = 0;
+    latestReceipts.current.clear();
+    pauseVersion.current = 0;
+    pauseReceipts.current.clear();
     setPath(""); setPreflight(null); setSources([]); setSelectedId(null); setOffset(0); setPages(null);
     setError(""); setListError(""); setPagesError(""); setNotice(""); setInputBusy(null);
     setRunningIds([...processLocks.current.values()].filter((task) => task.scope === scope).map((task) => task.id));
@@ -150,34 +164,52 @@ export default function useCorpus(project: ProjectSummary | null) {
       processLocks.current.delete(key);
       if (scopeRef.current === scope) {
         setRunningIds((previous) => previous.filter((item) => item !== id));
-        setPauseIds((previous) => previous.filter((item) => item !== id));
+        const pause = pauseReceipts.current.get(id);
+        if (!pause || pause.generation === generation) pauseReceipts.current.delete(id);
+        setPauseIds((previous) => previous.filter((item) => item !== id || (pauseReceipts.current.get(item)?.generation ?? 0) > generation));
         if (isCurrent()) void refreshList();
       }
     }
   }
-  function importPdf() {
-    if (!projectPath || preflight?.status !== "ready") return;
-    return inputOperation("import", async () => {
-      const result = await invoke<CorpusSource>("corpus_import", { project: projectPath, path });
-      if (!isCurrent()) return;
-      acceptSource(result); selectSource(result.source_id); setPath(""); setPreflight(null);
-      if (result.status === "queued" || result.status === "paused") void processSource(result.source_id);
-      else if (result.status === "failed") setError(result.error ? `${result.error.code}：${result.error.message}` : "原件已登记，但解析准备未完成。请查看资料记录。");
-      else setNotice("资料已登记，请查看已保存的状态。");
-      void refreshList();
-    });
+  async function importPdf(candidate?: { path: string; info: CorpusPreflight }): Promise<CorpusSource | null> {
+    const nextPath = candidate?.path ?? path;
+    const nextPreflight = candidate?.info ?? preflight;
+    if (!projectPath || nextPreflight?.status !== "ready") return null;
+    let receipt: CorpusSource | null = null;
+    try {
+      await inputOperation("import", async () => {
+        const result = await invoke<CorpusSource>("corpus_import", { project: projectPath, path: nextPath });
+        if (!isCurrent()) return;
+        receipt = result;
+        acceptSource(result); selectSource(result.source_id);
+        if (!candidate) { setPath(""); setPreflight(null); }
+        if (result.status === "queued" || result.status === "paused") void processSource(result.source_id);
+        else if (result.status === "failed") setError(result.error ? `${result.error.code}：${result.error.message}` : "原件已登记，但解析准备未完成。请查看资料记录。");
+        else setNotice("资料已登记，请查看已保存的状态。");
+        void refreshList();
+      });
+    } catch (cause) {
+      if (isCurrent()) setError(localError(cause));
+    }
+    return isCurrent() ? receipt : null;
   }
   async function pauseSource(id: string) {
     if (!projectPath || pauseIds.includes(id)) return;
+    pauseReceipts.current.set(id, { version: ++pauseVersion.current, generation });
     setPauseIds((previous) => [...previous, id]); setError("");
     try {
       const result = await invoke<CorpusSource>("corpus_pause", { project: projectPath, sourceId: id });
       if (!isCurrent()) return;
+      pauseReceipts.current.set(id, { version: ++pauseVersion.current, generation });
       acceptSource(result);
       setNotice(result.status === "paused" ? "已暂停，已保存页面会在继续时复用。" : "已请求暂停，正在等待解析停止并保存状态。");
-      if (result.status !== "running" && !processLocks.current.has(`${scope}:${id}`)) setPauseIds((previous) => previous.filter((item) => item !== id));
+      if (result.status !== "running" && !processLocks.current.has(`${scope}:${id}`)) {
+        pauseReceipts.current.delete(id);
+        setPauseIds((previous) => previous.filter((item) => item !== id));
+      }
     } catch (cause) {
       if (isCurrent()) {
+        pauseReceipts.current.delete(id);
         setError(localError(cause)); setPauseIds((previous) => previous.filter((item) => item !== id));
       }
     }

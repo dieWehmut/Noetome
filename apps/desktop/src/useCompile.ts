@@ -22,8 +22,8 @@ export default function useCompile(project: ProjectSummary | null) {
   const [kind, setKind] = useState<CompileKind>("concepts");
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
-  const [query, setQuery] = useState<CompileQuery | null>(null);
-  const [evidence, setEvidence] = useState<CompileEvidence | null>(null);
+  const [queryBinding, setQueryBinding] = useState<{ key: string; value: CompileQuery } | null>(null);
+  const [evidenceBinding, setEvidenceBinding] = useState<{ key: string; value: CompileEvidence } | null>(null);
   const [error, setError] = useState("");
   const [queryError, setQueryError] = useState("");
   const [evidenceError, setEvidenceError] = useState("");
@@ -32,7 +32,7 @@ export default function useCompile(project: ProjectSummary | null) {
   const [queryBusy, setQueryBusy] = useState(false);
   const [evidenceBusy, setEvidenceBusy] = useState(false);
   const [runningIds, setRunningIds] = useState<string[]>([]);
-  const [exportResult, setExportResult] = useState<unknown>(null);
+  const [exportBinding, setExportBinding] = useState<{ key: string; value: unknown } | null>(null);
   const operationLock = useRef<number | null>(null);
   const listLock = useRef<number | null>(null);
   const listRequest = useRef(0);
@@ -42,6 +42,17 @@ export default function useCompile(project: ProjectSummary | null) {
   const selectedRef = useRef(selectedId);
   selectedRef.current = dataGeneration === generation ? selectedId : null;
   const selected = dataGeneration === generation ? runs.find((run) => run.run_id === selectedId) ?? null : null;
+  const runId = selected?.run_id ?? null;
+  const revision = selected?.ir_revision ?? 0;
+  const queryKey = JSON.stringify([generation, runId, revision, kind, offset, search]);
+  const exportKey = JSON.stringify([generation, runId, revision]);
+  const queryKeyRef = useRef(queryKey);
+  queryKeyRef.current = queryKey;
+  const exportKeyRef = useRef(exportKey);
+  exportKeyRef.current = exportKey;
+  const query = queryBinding && queryBinding.key === queryKey ? queryBinding.value : null;
+  const evidence = evidenceBinding && evidenceBinding.key === queryKey ? evidenceBinding.value : null;
+  const exportResult = exportBinding && exportBinding.key === exportKey ? exportBinding.value : null;
 
   const syncRunningIds = useCallback(() => {
     if (scopeRef.current !== scope) return;
@@ -82,8 +93,8 @@ export default function useCompile(project: ProjectSummary | null) {
   }, [projectPath, generation]);
   useEffect(() => {
     setDataGeneration(generation); setRuns([]); setSelectedId(null); setKind("concepts"); setOffset(0); setSearch("");
-    setQuery(null); setEvidence(null); setError(""); setQueryError(""); setEvidenceError(""); setNotice("");
-    setBusy(null); setQueryBusy(false); setEvidenceBusy(false); setExportResult(null);
+    setQueryBinding(null); setEvidenceBinding(null); setError(""); setQueryError(""); setEvidenceError(""); setNotice("");
+    setBusy(null); setQueryBusy(false); setEvidenceBusy(false); setExportBinding(null);
     syncRunningIds();
     operationLock.current = null;
     void refresh();
@@ -92,22 +103,22 @@ export default function useCompile(project: ProjectSummary | null) {
     return () => window.clearInterval(timer);
   }, [projectPath, generation, syncRunningIds, refresh]);
 
-  const runId = selected?.run_id ?? null;
-  const revision = selected?.ir_revision ?? 0;
   const refreshQuery = useCallback(async () => {
     const request = ++queryRequest.current;
-    if (!projectPath || !runId) { setQuery(null); setQueryBusy(false); return; }
+    const owner = queryKey;
+    if (!projectPath || !runId) { setQueryBinding(null); setQueryBusy(false); return; }
     setQueryBusy(true);
     try {
       const result = await invoke<CompileQuery>("compile_query", { project: projectPath, runId, kind, offset, limit: PAGE_SIZE, search });
-      if (generationRef.current !== generation || queryRequest.current !== request) return;
+      if (generationRef.current !== generation || queryRequest.current !== request || queryKeyRef.current !== owner) return;
       if (result.run_id !== runId || result.kind !== kind || result.offset !== offset || !Array.isArray(result.items) || result.items.length > PAGE_SIZE) throw new Error("DESKTOP_COMPILE_BINDING：查询结果与所选任务或范围不符。");
-      setQuery(result); setQueryError("");
-    } catch (cause) { if (generationRef.current === generation && queryRequest.current === request) setQueryError(localError(cause)); }
-    finally { if (generationRef.current === generation && queryRequest.current === request) setQueryBusy(false); }
-  }, [projectPath, generation, runId, kind, offset, search]);
-  useEffect(() => { setQuery(null); setQueryError(""); void refreshQuery(); return () => { queryRequest.current += 1; }; }, [refreshQuery, revision]);
-  useEffect(() => { evidenceRequest.current += 1; setEvidence(null); setEvidenceError(""); setEvidenceBusy(false); setExportResult(null); }, [generation, runId]);
+      setQueryBinding({ key: owner, value: result }); setQueryError("");
+    } catch (cause) { if (generationRef.current === generation && queryRequest.current === request && queryKeyRef.current === owner) setQueryError(localError(cause)); }
+    finally { if (generationRef.current === generation && queryRequest.current === request && queryKeyRef.current === owner) setQueryBusy(false); }
+  }, [projectPath, generation, runId, kind, offset, search, queryKey]);
+  useEffect(() => { setQueryBinding(null); setQueryError(""); void refreshQuery(); return () => { queryRequest.current += 1; }; }, [refreshQuery, revision]);
+  useEffect(() => { evidenceRequest.current += 1; setEvidenceBinding(null); setEvidenceError(""); setEvidenceBusy(false); }, [queryKey]);
+  useEffect(() => { setExportBinding(null); }, [exportKey]);
 
   async function operation(name: string, action: () => Promise<void>) {
     if (!projectPath || operationLock.current === generation) return;
@@ -115,12 +126,21 @@ export default function useCompile(project: ProjectSummary | null) {
     try { await action(); } catch (cause) { if (current()) setError(localError(cause)); }
     finally { if (operationLock.current === generation) operationLock.current = null; if (current()) setBusy(null); }
   }
-  function create(sourceIds: string[], selection: CompileScope | null = null) {
-    return operation("create", async () => {
+  async function create(sourceIds: string[], selection: CompileScope | null = null): Promise<CompileRun | null> {
+    if (!projectPath || operationLock.current === generation) return null;
+    operationLock.current = generation; setBusy("create"); setError(""); setNotice("");
+    try {
       const result = await invoke<CompileRun>("compile_create", { project: projectPath, sourceIds, scope: selection });
-      if (!current()) return;
+      if (!current()) return null;
       acceptRun(result); setSelectedId(result.run_id); setOffset(0); setSearch(""); setNotice(selection ? "所选物理页范围已固定保存。点击开始后分批整理；更改范围请建立新任务。" : "整本任务已保存。开始后会分批整理全部物理页，缺失页面仍显示问题。");
-    });
+      return result;
+    } catch (cause) {
+      if (current()) setError(localError(cause));
+      return null;
+    } finally {
+      if (operationLock.current === generation) operationLock.current = null;
+      if (current()) setBusy(null);
+    }
   }
   async function start(id: string) {
     const key = `${scope}\0${id}`;
@@ -161,21 +181,23 @@ export default function useCompile(project: ProjectSummary | null) {
   async function showEvidence(id: string) {
     const targetRun = selected?.run_id;
     if (!targetRun) return;
-    const request = ++evidenceRequest.current; setEvidence(null); setEvidenceError(""); setEvidenceBusy(true);
+    const owner = queryKey;
+    const request = ++evidenceRequest.current; setEvidenceBinding(null); setEvidenceError(""); setEvidenceBusy(true);
     try {
       const result = await invoke<CompileEvidence>("compile_evidence", { project: projectPath, runId: targetRun, evidenceId: id });
-      if (!current() || selectedRef.current !== targetRun || evidenceRequest.current !== request) return;
+      if (!current() || selectedRef.current !== targetRun || queryKeyRef.current !== owner || evidenceRequest.current !== request) return;
       if (result.evidence?.evidence_id !== id || !result.page || result.evidence.page_number !== result.page.page_number || result.page.source_id !== undefined && result.evidence.source_id !== result.page.source_id) throw new Error("DESKTOP_COMPILE_BINDING：来源证据身份不符。");
-      setEvidence(result);
-    } catch (cause) { if (current() && selectedRef.current === targetRun && evidenceRequest.current === request) setEvidenceError(localError(cause)); }
-    finally { if (current() && evidenceRequest.current === request) setEvidenceBusy(false); }
+      setEvidenceBinding({ key: owner, value: result });
+    } catch (cause) { if (current() && selectedRef.current === targetRun && queryKeyRef.current === owner && evidenceRequest.current === request) setEvidenceError(localError(cause)); }
+    finally { if (current() && queryKeyRef.current === owner && evidenceRequest.current === request) setEvidenceBusy(false); }
   }
   function exportNotes(parent: string, name: string) {
     const id = selected?.run_id;
+    const owner = exportKey;
     return operation("export", async () => {
       if (!id) return;
       const result = await invoke<unknown>("compile_export", { project: projectPath, runId: id, parent, name });
-      if (current() && selectedRef.current === id) { setExportResult(result); setNotice("未核验笔记已导出到新目录。来源证据绑定固定页面版本。"); }
+      if (current() && selectedRef.current === id && exportKeyRef.current === owner) { setExportBinding({ key: owner, value: result }); setNotice("未核验笔记已导出到新目录。来源证据绑定固定页面版本。"); }
     });
   }
   function select(id: string) { setSelectedId(id); setOffset(0); setSearch(""); }

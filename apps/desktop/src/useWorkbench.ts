@@ -83,8 +83,8 @@ export default function useWorkbench() {
     } catch (cause) { setProjectForm((form) => ({ ...form, error: localError(cause) })); }
     finally { projectLock.current = false; setProjectBusy(false); }
   }
-  async function openProject() {
-    if (projectLock.current) return;
+  async function openProject(): Promise<ProjectSummary | null> {
+    if (projectLock.current) return null;
     projectLock.current = true; setProjectBusy(true);
     setProjectForm((form) => ({ ...form, error: "", notice: "" }));
     try {
@@ -93,7 +93,8 @@ export default function useWorkbench() {
         : await invoke<ProjectSummary>("project_open", { path: projectForm.path });
       const remembered = acceptProject(next);
       setProjectForm((form) => ({ ...form, path: next.path, notice: remembered ? "当前项目已载入，可以前往资料页。" : "项目已载入，但无法记住路径；下次启动请重新打开项目。" }));
-    } catch (cause) { setProjectForm((form) => ({ ...form, error: localError(cause) })); }
+      return next;
+    } catch (cause) { setProjectForm((form) => ({ ...form, error: localError(cause) })); return null; }
     finally { projectLock.current = false; setProjectBusy(false); }
   }
   function editSource(patch: Partial<SourceState>) { setSource((previous) => ({ ...previous, ...patch })); }
