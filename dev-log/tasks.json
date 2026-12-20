@@ -6701,7 +6701,7 @@
       "id": "B20-R08",
       "title": "交付从新 PDF 到可读 Obsidian 草稿的 Windows 试用版",
       "batch": "B20D",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B20-R07"
       ],
@@ -6729,6 +6729,36 @@
           "note": "本周试用版。首页直接选择 PDF，经本地解析、选页、模型确认、暂停恢复、候选对读和隔离导出进入 Obsidian。仅新任务使用既有 diesw DeepSeek-Flash、max、300 秒、8192 输出上限及原账本。开发只发送自编测试 PDF，旧任务停机。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T11:43:39Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "交付 Windows x64 便携试用版 0.3.0。工作台支持新 PDF 选页、明确确认、暂停恢复、逐条对读和独立 Obsidian 导出。保留旧作业停机与未核验标识。既有安装和个人仓库未改。",
+          "validation": [
+            "Windows 实发自编地图第 1–2 页 2 次，累计增加 10,636 Token，6 条证据逐条核对。最终 eb215298 重开原作业并重导出，另用本机模拟服务走通新增、暂停恢复、超限和计量缺失。6 份草稿的 21 个文件一致，Obsidian 1.15.1 与 1.6.7 隔离实点各 13 个链接。",
+            "cargo fmt、check、构建、npm run web:build 通过。cargo test --workspace 两端各忽略 4，Windows 2,025 通过，WSL 1,866 通过、118 项既有失败逐项对齐。Python unittest Windows 1,823 通过、57 跳过，WSL 1,763 通过、56 跳过。工作台 33 项、编译 9 项、旧界面 54 项、原生旧流程 12 项通过。",
+            "scripts/b20/extract_t01_fixtures.py 冻结 48/48，replay_r01.py 五页 46=41+5，双端历史来源只读复核通过。Windows 载荷 4,484 项、桌面包 125 项与交付 4,410 个文件校验通过。b2e1e089 及最终增量分别获一次独立 WSL GO。Berg 正式质量和人工签署待验。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R08.md",
+              "sha256": "5169b3a0ca504cc0308541640212f658596d182d29640a43eeefa59edd3db444"
+            },
+            {
+              "path": "apps/desktop/src/StudyGuide.tsx",
+              "sha256": "b222855204bcc324fde426c5728d33f58ccf1251f7e5aaa7c86d6af90ff4e51e"
+            },
+            {
+              "path": "crates/noetome-cli/src/production_compile/export.rs",
+              "sha256": "b62772093454a34db82c94ab0ba2a1f433e514670a0d2e37d0aca491d1f787ee"
+            },
+            {
+              "path": "scripts/check_desktop_guide_ui.js",
+              "sha256": "7b1235c96b55994bb07c3ec4a9faced8b09817f4f5fd7374ee05917667ad2027"
+            }
+          ]
         }
       ]
     }
