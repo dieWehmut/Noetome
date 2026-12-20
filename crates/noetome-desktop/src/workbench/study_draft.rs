@@ -3,6 +3,8 @@ use crate::external_path::{argument, normalize};
 use noetome_cli::{study_draft as draft, text::sha256};
 use std::fs::File;
 
+mod reader;
+
 const MAIN: &str = "210dde0b-2f51-4012-8ed5-d2ed64325b9b";
 const OVERLAP: &str = "aeedb009-610b-41fc-b73c-7fbf6e133965";
 const CHANGED: &str = "草稿作业、来源路径或检查点已变化，请重新查看状态后确认。";
@@ -42,6 +44,14 @@ pub enum Request {
         parallel: Vec<usize>,
     },
     LocalPairs {},
+    Read {
+        output: String,
+        #[serde(default)]
+        parallel: Vec<usize>,
+    },
+    ReadCheck {
+        manifest: String,
+    },
 }
 
 #[derive(Clone)]
@@ -58,6 +68,7 @@ pub(super) struct Session {
     id: String,
     snapshot: String,
     spent: bool,
+    reader: Option<reader::Binding>,
 }
 
 fn local(text: &str) -> Result<PathBuf, String> {
@@ -171,6 +182,13 @@ fn guard(path: &Path, directory: bool, writable: bool) -> Result<File, String> {
             != 1
     {
         return Err("不允许多硬链接文件。".into());
+    }
+    #[cfg(unix)]
+    if !directory {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err("不允许多硬链接文件。".into());
+        }
     }
     Ok(file)
 }
@@ -568,6 +586,7 @@ impl WorkbenchState {
             id,
             snapshot,
             spent: false,
+            reader: None,
         });
         Ok(view)
     }
@@ -619,11 +638,15 @@ impl WorkbenchState {
             return self.observe(paths, report);
         }
         let sending = matches!(request, Run { .. } | Resume { .. });
-        let session = self
-            .draft_session()?
-            .as_mut()
-            .ok_or(CHANGED)?
-            .claim(&run_id, &main, sending)?;
+        let session = {
+            let mut current = self.draft_session()?;
+            let active = current.as_mut().ok_or(CHANGED)?;
+            let claimed = active.claim(&run_id, &main, sending)?;
+            if !matches!(request, ReadCheck { .. }) {
+                active.reader = None;
+            }
+            claimed
+        };
         match request {
             Progress {} => {
                 let _held = session.paths.guards()?;
@@ -657,6 +680,30 @@ impl WorkbenchState {
             Export { output, parallel } => session.publish(&output, false, &parallel),
             Verify { output, parallel } => session.publish(&output, true, &parallel),
             LocalPairs {} => session.local_pairs(),
+            Read { output, parallel } => {
+                let (data, binding) = session.read(&output, &parallel)?;
+                let mut current = self.draft_session()?;
+                current
+                    .as_mut()
+                    .filter(|s| s.id == session.id)
+                    .ok_or(CHANGED)?
+                    .reader = Some(binding);
+                Ok(data)
+            }
+            ReadCheck { manifest } => {
+                let binding = session.reader.as_ref().ok_or(reader::EXPIRED)?;
+                if binding.confirm(&session.paths, &manifest).is_err() {
+                    if let Some(s) = self
+                        .draft_session()?
+                        .as_mut()
+                        .filter(|s| s.id == session.id)
+                    {
+                        s.reader = None;
+                    }
+                    return Err(reader::EXPIRED.into());
+                }
+                Ok(json!({"session":session.id,"manifest":manifest}))
+            }
             Init { .. } | Open { .. } => unreachable!(),
         }
     }
@@ -744,6 +791,7 @@ mod tests {
             id: "view".into(),
             snapshot: fingerprint(&report()),
             spent: false,
+            reader: None,
         };
         let main = Path::new("main");
         assert!(session.claim("view", Path::new("other"), true).is_err());
