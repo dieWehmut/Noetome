@@ -2,6 +2,15 @@ use super::*;
 use rusqlite::{TransactionBehavior, params};
 
 pub(super) fn create(work: &Path, roots: &[PathBuf], input: Snapshot) -> Result<Value> {
+    create_with(work, roots, input, |stage| open(stage)?.status())
+}
+
+pub(super) fn create_with(
+    work: &Path,
+    roots: &[PathBuf],
+    input: Snapshot,
+    finish: impl FnOnce(&Path) -> Result<Value>,
+) -> Result<Value> {
     files::publish(work, roots, |stage| {
         let raw = serde_json::to_vec(&input)?;
         let job = uuid::Uuid::new_v4().to_string();
@@ -16,7 +25,7 @@ pub(super) fn create(work: &Path, roots: &[PathBuf], input: Snapshot) -> Result<
             params![job, raw, pin],
         )?;
         drop(db);
-        open(stage)?.status()
+        finish(stage)
     })
 }
 
@@ -150,6 +159,7 @@ pub(super) fn change_pause(work: &Path, job: &str, resume: Option<i64>) -> Resul
 fn initial(input: Snapshot, job: String, pin: String) -> Result<State> {
     let batches = review::batches(&input)?;
     Ok(State {
+        chapter: chapter::bind(&input)?,
         input,
         job,
         head: pin,
@@ -199,6 +209,14 @@ fn replay(db: &Connection, pin: String) -> Result<State> {
         "输入快照指纹不符",
     )?;
     let mut state = initial(serde_json::from_slice(&raw)?, job, pin)?;
+    if state.chapter.is_some() {
+        // Snapshot also reads older, extensible inputs. For a bundled example
+        // no unknown JSON field may disappear during typed deserialization.
+        check(
+            raw == serde_json::to_vec(&state.input)?,
+            "样例输入含非标准字段或编码",
+        )?;
+    }
     let mut statement =
         db.prepare("SELECT revision,action,response,head FROM events ORDER BY revision")?;
     let mut rows = statement.query([])?;

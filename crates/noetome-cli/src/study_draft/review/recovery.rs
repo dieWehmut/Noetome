@@ -196,6 +196,7 @@ mod tests {
         let mut risks = BTreeMap::new();
         risks.insert(1, weak_reason(MODEL_FAILURE));
         State {
+            chapter: None,
             input,
             job: String::new(),
             head: String::new(),

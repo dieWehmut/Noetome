@@ -2,11 +2,13 @@ use super::*;
 use import::Candidate;
 mod parallel_text;
 mod recovery;
+#[cfg(test)]
+mod visual_tests;
 pub(super) use parallel_text::alternatives;
 
 pub(super) const INSTRUCTION: &str = r#"独立核对。输入[编号,物理页,概念,原主张,限定,量值,证据数组]，证据为[关系,英文原文]。逐条穷尽拆分1至3个主张，只据所列原文核实对象、关系、条件、单位、电荷、否定、例外及必要英文；定位合法不等于支持，错列、漏字、无关或靠图猜测均不可通过。只答JSON {"ticket":"照抄","items":[[编号,[[裁决,对象,关系,宾语,中文详解,[证据序号],逐字短引,疑点]]]]}。各编号恰一次。裁决ok/number/formula/conflict/visual/weak/unrelated；仅完全支持且无风险用ok。ok时对象取概念或主张中连续2至18字，宾语取主张或原文连续2至20字；详解含对象、宾语和原主张英文缩写，30至80字，保留限制，不添加原文外知识；证据从1起，覆盖每条，短引逐字取自所引supports，至少8字符。非ok可用空串和空数组但必须写疑点。无疑点用空串。"#;
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Verdict {
     Ok,
@@ -223,6 +225,21 @@ pub(super) fn chinese(value: &str) -> usize {
 }
 
 fn science_risk(value: &str) -> Option<&'static str> {
+    science_risk_in(value, false)
+}
+
+// Only a pinned verbatim paragraph can describe comparing generic maps.
+// A standalone 图中, a specific figure or a second unresolved reference
+// still requires the original visual. Keep historical model reviews strict.
+fn generic_maps(prefix: &str) -> bool {
+    let Some(before) = prefix.strip_suffix("幅地") else {
+        return false;
+    };
+    let mut chars = before.chars().rev();
+    matches!(chars.next(), Some('两' | '多' | '几' | '每' | '各')) && chars.next() == Some('在')
+}
+
+fn science_risk_in(value: &str, verbatim: bool) -> Option<&'static str> {
     if value.chars().any(|letter| letter.is_numeric())
         || value.contains(['%', '％', '‰', '°', 'Å', '℃', 'μ', '±', '≈', '倍'])
         || [
@@ -266,10 +283,28 @@ fn science_risk(value: &str) -> Option<&'static str> {
         return Some("公式、单位或电荷");
     }
     if [
-        "如图", "图示", "见图", "如表", "上图", "下图", "图中", "Figure ", "Table ",
+        "如图", "图示", "见图", "如表", "上图", "下图", "Figure ", "Table ",
     ]
     .iter()
     .any(|term| value.contains(term))
+        || value
+            .match_indices("图中")
+            .any(|(i, _)| !verbatim || !generic_maps(&value[..i]))
+        || (verbatim
+            && [
+                "此图",
+                "附图",
+                "配图",
+                "图内",
+                "参见",
+                "所示",
+                "标出的",
+                "左图",
+                "右图",
+                "箭头",
+            ]
+            .iter()
+            .any(|term| value.contains(term)))
     {
         return Some("依赖视觉");
     }
@@ -327,6 +362,10 @@ impl Claim {
     }
 
     pub(super) fn assess(&self, item: &Candidate) -> Result<Option<String>> {
+        self.assess_in(item, false)
+    }
+
+    fn assess_in(&self, item: &Candidate, verbatim: bool) -> Result<Option<String>> {
         check(
             self.subject.len() <= 128
                 && self.object.len() <= 160
@@ -357,6 +396,9 @@ impl Claim {
                         .any(|index| item.evidence[index - 1].quote.contains(&self.excerpt)),
                     "隔离短引不符",
                 )?;
+            }
+            if verbatim {
+                return Ok(Some(self.doubt.clone()));
             }
             return Ok(Some(format!(
                 "{}：{}",
@@ -436,7 +478,7 @@ impl Claim {
         .chain(item.conditions.iter())
         .chain(item.evidence.iter().map(|proof| &proof.quote))
         {
-            if let Some(risk) = science_risk(value) {
+            if let Some(risk) = science_risk_in(value, verbatim) {
                 return Ok(Some(risk.into()));
             }
         }
@@ -531,7 +573,7 @@ impl Review {
             let mut unique = BTreeSet::new();
             for claim in &claims {
                 check(unique.insert(serde_json::to_vec(claim)?), "重复主张")?;
-                if let Some(reason) = claim.assess(item)? {
+                if let Some(reason) = claim.assess_in(item, state.chapter.is_some())? {
                     reasons.insert(reason);
                 }
                 cited.extend(claim.refs.iter().copied());

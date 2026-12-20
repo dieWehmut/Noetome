@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
 mod chapter;
 mod files;
 mod import;
@@ -79,6 +78,7 @@ struct Envelope {
 #[derive(Clone)]
 struct State {
     input: Snapshot,
+    chapter: Option<std::sync::Arc<chapter::Prepared>>,
     job: String,
     head: String,
     revision: u32,
@@ -188,12 +188,16 @@ impl State {
         } else {
             "ready"
         };
-        Ok(
-            json!({"version":1,"mode":"offline_unverified","human_review":"pending","job":self.job,"revision":self.revision,"head":self.head,"stage":stage,
+        let mut status = json!({"version":1,"mode":"offline_unverified","human_review":"pending","job":self.job,"revision":self.revision,"head":self.head,"stage":stage,
             "sections":self.section_status(),"support_review":self.support_status(),"supplement":self.apply_action()==review::SUPPLEMENT,"runs":self.input.counts(),"reviewed_batches":self.reviewed,"claims":self.claims.len(),"isolated":self.risks.len()+self.holds.len(),"concepts":self.roots.len(),
             "topics":self.plan.as_ref().map_or(0,|plan|plan.topics.len()),
-            "forecast":{"review_batches":self.batches.len(),"review_request_bytes":bytes,"peak_review_bytes":peak,"requests":self.batches.len()+2,"reserve":reserve}}),
-        )
+            "forecast":{"review_batches":self.batches.len(),"review_request_bytes":bytes,"peak_review_bytes":peak,"requests":self.batches.len()+2,"reserve":reserve}});
+        if let Some(chapter) = &self.chapter {
+            status["example"] = chapter.description();
+            // The in-process exercise neither reserves tokens nor calls a provider.
+            status["forecast"] = json!({"requests":0, "reserve":0});
+        }
+        Ok(status)
     }
 
     fn process(&mut self, action: &str, bytes: &[u8]) -> Result<()> {
@@ -205,13 +209,26 @@ impl State {
             self.sections.is_none() || action == sections::ACTION,
             "请先完成分批协调或编排",
         )?;
+        if let Some(chapter) = &self.chapter {
+            check(action == chapter::VERSION, "内置样例只允许离线重放")?;
+            let request = self.next()?.ok_or("内置样例已就绪")?;
+            check(
+                bytes == chapter.answer(self, &request)?,
+                "离线样例事件与原材料不符",
+            )?;
+        }
         if action == "undo" {
             check(bytes == self.head.as_bytes(), "撤销版本过期")?;
             let prior = self.previous.pop().ok_or("没有可撤销的身份更正")?;
             let ticket = prior.ticket.clone();
             self.coordinate(prior, &ticket)?;
         } else {
-            self.accept(action, bytes)?;
+            let operation = if self.chapter.is_some() {
+                "apply"
+            } else {
+                action
+            };
+            self.accept(operation, bytes)?;
         }
         self.head = hash(&[self.head.as_bytes(), action.as_bytes(), bytes].concat());
         self.revision += 1;
@@ -310,7 +327,7 @@ pub fn verify(work: &Path, output: &Path) -> Result<Value> {
     vault::verify(&store::open(work)?, output)
 }
 
-const HELP: &str = "noetome draft init <新工作目录> <原项目> <run> [<重叠项目> <run>]\nnoetome draft status|next|identities <工作目录>\nnoetome draft apply|correct <工作目录> <响应.json>\nnoetome draft undo <工作目录> <head>\nnoetome draft export|verify <工作目录> <隔离 Vault>\nnoetome draft live run|resume <工作目录> <次数> <主项目> <重叠项目>\nnoetome draft live status|recheck <工作目录> <主项目> <重叠项目>\nnoetome draft live pause <工作目录>\nnoetome draft live local-pairs <工作目录> <主项目> <重叠项目> <编排摘要>\nnoetome draft live local-export|local-verify <工作目录> <主项目> <重叠项目> <隔离 Vault> <编排摘要> [--parallel <成员编号,成员编号…>]\n仅 Windows live run/resume 调用模型。均待人工复核。";
+const HELP: &str = "noetome draft example atlas|echo <新工作目录>（内置多来源工程样例，不调用模型）\nnoetome draft init <新工作目录> <原项目> <run> [<重叠项目> <run>]\nnoetome draft status|next|identities <工作目录>\nnoetome draft apply|correct <工作目录> <响应.json>\nnoetome draft undo <工作目录> <head>\nnoetome draft export|verify <工作目录> <隔离 Vault>\nnoetome draft live run|resume <工作目录> <次数> <主项目> <重叠项目>\nnoetome draft live status|recheck <工作目录> <主项目> <重叠项目>\nnoetome draft live pause <工作目录>\nnoetome draft live local-pairs <工作目录> <主项目> <重叠项目> <编排摘要>\nnoetome draft live local-export|local-verify <工作目录> <主项目> <重叠项目> <隔离 Vault> <编排摘要> [--parallel <成员编号,成员编号…>]\n仅 Windows live run/resume 调用模型。均待人工复核。";
 
 pub fn execute(args: &[OsString]) -> Result<String> {
     let Some((verb, rest)) = args.split_first() else {
@@ -319,6 +336,9 @@ pub fn execute(args: &[OsString]) -> Result<String> {
     let result = match (verb.to_str(), rest) {
         (Some("-h" | "--help"), []) => return Ok(HELP.into()),
         (Some("live"), args) => live::execute(args)?,
+        (Some("example"), [chapter, work]) => {
+            chapter::create(chapter.to_str().ok_or("样例名称无效")?, Path::new(work))?
+        }
         (Some("init"), [work, inputs @ ..]) if matches!(inputs.len(), 2 | 4) => {
             let runs = inputs
                 .chunks_exact(2)

@@ -3,10 +3,19 @@
 use super::*;
 use import::{Candidate, Evidence};
 
+#[cfg(test)]
+mod boundary_tests;
+mod coordinate;
+#[cfg(test)]
+mod event_tests;
 mod input;
+#[cfg(test)]
+mod input_tests;
+#[cfg(test)]
+mod scope_tests;
 use input::{Chapter, Row};
 
-const VERSION: &str = "authored-1";
+pub(super) const VERSION: &str = "authored-1";
 
 fn book(key: &str) -> Result<Chapter> {
     let (raw, pin): (&[u8], _) = match key {
@@ -139,127 +148,138 @@ impl Chapter {
     }
 }
 
-fn rows<'a>(input: &'a Chapter, state: &State) -> BTreeMap<usize, &'a Row> {
-    let source: BTreeMap<_, _> = input.candidates.iter().map(|r| (&r.id, r)).collect();
-    state
-        .input
+pub(super) struct Prepared {
+    key: String,
+    book: Chapter,
+    // Only candidates with a usable locator occupy a review slot.
+    located: Vec<usize>,
+}
+
+/// The two bundled documents are a closed offline exercise, never an alternate
+/// way to import projects. Bind *all* fields, including failed units, to the
+/// original bytes on every open. A partially cleared marker is not a fallback.
+pub(super) fn bind(input: &Snapshot) -> Result<Option<std::sync::Arc<Prepared>>> {
+    let marked = input
+        .sources
+        .iter()
+        .any(|s| s["scope"]["kind"] == VERSION || s["scope"].get("example").is_some())
+        || input.attempts.iter().any(|a| a.get("simulated").is_some());
+    if !marked {
+        return Ok(None);
+    }
+    let key = input
+        .sources
+        .first()
+        .and_then(|s| s["scope"]["example"].as_str())
+        .ok_or("缺少离线样例标记")?;
+    let book = book(key)?;
+    check(
+        serde_json::to_vec(input)? == serde_json::to_vec(&book.snapshot(key)?)?,
+        "原始材料与样例快照不符",
+    )?;
+    let located = book
         .candidates
         .iter()
         .enumerate()
-        .map(|(i, c)| (i + 1, source[&c.atom]))
-        .collect()
+        .filter_map(|(i, r)| (r.line > 0).then_some(i))
+        .collect();
+    Ok(Some(std::sync::Arc::new(Prepared {
+        key: key.into(),
+        book,
+        located,
+    })))
 }
 
-fn proposals(chapter: &Chapter, state: &State, req: &Request) -> Result<Value> {
-    let rows = rows(chapter, state);
-    let ticket = &req.ticket;
-    match req.stage {
-        "review" => {
-            let mut items = Vec::new();
-            for (&id, row) in &rows {
-                if !state.batches[state.reviewed].includes(id) {
-                    continue;
-                }
-                let proof = &state.item(id).evidence[0];
-                // Simulate a fallible reviewer. It approves even the unrelated
-                // statement and the numeric rows, and always quotes the cited paragraph.
-                items.push(json!([
-                    id,
-                    [[
-                        "ok",
-                        row.name,
-                        row.relation,
-                        row.object,
-                        row.text,
-                        [1],
-                        proof.quote,
-                        ""
-                    ]]
-                ]));
-            }
-            Ok(json!({"ticket":ticket,"items":items}))
-        }
-        "coordinate" => {
-            // Take only the complete-claim equality hint already sent to the
-            // coordinator. Leave all unclassified relations absent.
-            let mut groups = BTreeMap::<usize, Vec<Value>>::new();
-            for item in state.index(false) {
-                let id = item[0].as_u64().unwrap() as usize;
-                let prior = item[7].as_u64().unwrap() as usize;
-                if prior != 0 && prior != id && rows[&id].concept == rows[&prior].concept {
-                    groups.entry(prior).or_default().push(json!([
-                        id,
-                        "duplicate",
-                        "相同对象的完整表述和限定一致"
-                    ]));
-                }
-            }
-            Ok(json!({"ticket":ticket,"groups":groups.into_iter().collect::<Vec<_>>() }))
-        }
-        "plan" => {
-            let mut topics = Vec::new();
-            let mut heads = BTreeMap::new();
-            for topic in &chapter.topics {
-                let ids = state
-                    .roots
-                    .keys()
-                    .copied()
-                    .filter(|k| rows[k].topic == topic.id)
-                    .collect::<Vec<_>>();
-                let head = *ids.first().ok_or("空主题")?;
-                let after = topic
-                    .after
-                    .iter()
-                    .map(|prior| heads.get(prior).copied().ok_or("主题依赖未就绪"))
-                    .collect::<std::result::Result<Vec<usize>, _>>()?;
-                heads.insert(&topic.id, head);
-                topics.push(json!([head, ids, after]));
-            }
-            Ok(json!({"ticket":ticket,"topics":topics}))
-        }
-        _ => Err("未知阶段".into()),
+impl Prepared {
+    fn row(&self, id: usize) -> &Row {
+        &self.book.candidates[self.located[id - 1]]
     }
-}
 
-#[test]
-#[ignore = "B20-R05: create new roots under an isolated B20_INITIAL_ROOT"]
-fn first_pass() {
-    let root = PathBuf::from(std::env::var_os("B20_INITIAL_ROOT").unwrap());
-    fs::create_dir(&root).unwrap();
-    let mut results = Vec::new();
-    for key in ["atlas", "echo"] {
-        let work = root.join(key);
-        let vault = root.join(format!("{key}-vault"));
-        let run = || -> Result<()> {
-            let chapter = book(key)?;
-            store::create(&work, &[], chapter.snapshot(key)?)?;
-            while let Some(req) = next(&work)? {
-                let state = store::open(&work)?;
-                let reply = proposals(&chapter, &state, &req)?;
-                apply(&work, &req.envelope(&reply.to_string())?)?;
-            }
-            fs::write(
-                root.join(format!("{key}-ids.json")),
-                serde_json::to_vec(&identities(&work)?)?,
-            )?;
-            fs::write(
-                root.join(format!("{key}-state.json")),
-                serde_json::to_vec(&status(&work)?)?,
-            )?;
-            export(&work, &vault)?;
-            verify(&work, &vault)?;
-            Ok(())
+    pub(super) fn chapter_title(&self) -> &str {
+        &self.book.chapter
+    }
+    pub(super) fn line(&self, key: usize) -> usize {
+        self.row(key).line
+    }
+
+    pub(super) fn description(&self) -> Value {
+        json!({"kind":VERSION,"key":self.key,"title":self.book.chapter,"model_calls":0,
+               "materials":"原创工程样例","review":"逐段原文摘录，按给定的概念身份与主题前提协调"})
+    }
+
+    pub(super) fn title(&self, id: usize) -> &str {
+        let topic = &self.row(id).topic;
+        &self
+            .book
+            .topics
+            .iter()
+            .find(|t| &t.id == topic)
+            .expect("validated topic")
+            .title
+    }
+
+    pub(super) fn limits(&self, id: usize) -> String {
+        let r = self.row(id);
+        let mut labels = Vec::new();
+        if !r.conditions.is_empty() {
+            labels.push(format!("条件 · {}", r.conditions.join("、")));
+        }
+        if !r.exceptions.is_empty() {
+            labels.push(format!("例外 · {}", r.exceptions.join("、")));
+        }
+        if !r.period.is_empty() {
+            labels.push(format!("时期 · {}", r.period));
+        }
+        if let Some(q) = &r.quantity {
+            labels.push(format!("量值 · {} {}", q.value, q.unit));
+        }
+        labels.join("；")
+    }
+
+    fn plan(&self, state: &State, ticket: &str) -> Result<Value> {
+        let mut topics = Vec::new();
+        let mut heads = BTreeMap::new();
+        for topic in self.book.ordered_topics()? {
+            let ids = state
+                .roots
+                .keys()
+                .copied()
+                .filter(|id| self.row(*id).topic == topic.id)
+                .collect::<Vec<_>>();
+            let head = *ids.first().ok_or("主题缺少可阅读内容")?;
+            let after = topic
+                .after
+                .iter()
+                .map(|prior| heads.get(prior).copied().ok_or("主题依赖未就绪"))
+                .collect::<std::result::Result<Vec<usize>, _>>()?;
+            heads.insert(&topic.id, head);
+            topics.push((head, ids, after));
+        }
+        Ok(json!({"ticket":ticket,"topics":topics}))
+    }
+
+    pub(super) fn answer(&self, state: &State, req: &Request) -> Result<Vec<u8>> {
+        let ticket = &req.ticket;
+        let reply = match req.stage {
+            "review" => self.review(state, ticket)?,
+            "coordinate" => json!({"ticket":ticket,"groups":self.groups(state)}),
+            "plan" => self.plan(state, ticket)?,
+            _ => return Err("未知的离线样例阶段".into()),
         };
-        let result = run()
-            .map(|_| "ok".to_owned())
-            .unwrap_or_else(|e| e.to_string());
-        results.push((key, result));
+        req.envelope(&reply.to_string())
     }
-    fs::write(
-        root.join("first.json"),
-        serde_json::to_vec(&results).unwrap(),
-    )
-    .unwrap();
-    println!("{results:?}");
-    assert!(results.iter().all(|(_, r)| r == "ok"));
+}
+
+pub(super) fn create(key: &str, work: &Path) -> Result<Value> {
+    let input = book(key)?.snapshot(key)?;
+    store::create_with(work, &[], input, |stage| {
+        loop {
+            let state = store::open(stage)?;
+            let Some(req) = state.next()? else {
+                return state.status();
+            };
+            let chapter = state.chapter.as_ref().ok_or("样例身份丢失")?;
+            store::append(stage, VERSION, &chapter.answer(&state, &req)?)?;
+        }
+    })
 }

@@ -3,7 +3,7 @@ use super::*;
 pub(super) const COORDINATE: &str = r#"协调已核对知识的身份。[主张ID,对象,关系,宾语,原概念,物理页,限定摘要,等价类编号]。最后一列为原主张全文、类型、量值及全部条件完全相同的单主张编号。只有两个相同非零编号才可判duplicate。只答JSON {"ticket":"照抄","groups":[[主ID,[[成员ID,类型,中文依据]]]]}。仅列有充分证据的同一对象组，引用双方ID并给出具体依据，不能仅凭标题或相似度。各ID全局最多一次，不列即独立。类型duplicate完全重复、complement互补、condition条件差异、history历史变化、conflict矛盾、insufficient缺证；后两项整组隔离。重复必须主张及限定等价。区分同名异义，保留互补细节和历史语境。不改写知识。"#;
 pub(super) const PLAN: &str = r#"组织中文学习路径。[规范ID,对象,关系,宾语摘要,物理页,组内主张数]。只答JSON {"ticket":"照抄","topics":[[标题代表ID,[按先后排列的规范ID],[前置主题代表ID]]]}。每个规范ID恰好进入一个主题，代表ID须属于本主题，前置只能来自更早主题，后续主题至少一项前置。按关系、前提及内容密度分组，基础在先，互补相邻；尽量每主题5至16个对象，最多28个，除全书仅一个对象外每主题至少2个。只用所给整数，不改写知识。"#;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Kind {
     Duplicate,

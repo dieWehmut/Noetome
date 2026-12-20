@@ -286,6 +286,7 @@ mod tests {
     fn state(candidates: Vec<Candidate>) -> State {
         let rows = encoded_rows(&candidates).as_array().unwrap().clone();
         State {
+            chapter: None,
             input: Snapshot {
                 candidates,
                 ..Default::default()

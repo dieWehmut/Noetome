@@ -60,6 +60,23 @@ pub(super) struct Failure {
 }
 
 impl Chapter {
+    pub(super) fn ordered_topics(&self) -> Result<Vec<&Topic>> {
+        let mut done = HashSet::new();
+        let mut ordered = Vec::new();
+        while done.len() < self.topics.len() {
+            let before = done.len();
+            for topic in &self.topics {
+                if topic.after.iter().all(|key| done.contains(key.as_str()))
+                    && done.insert(topic.id.as_str())
+                {
+                    ordered.push(topic);
+                }
+            }
+            check(done.len() > before, "前置成环")?;
+        }
+        Ok(ordered)
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         let valid_id = |id: &str| {
             matches!(id.bytes().next(), Some(b'a'..=b'z'))
@@ -88,24 +105,16 @@ impl Chapter {
             check(source_ids.insert(source.id.as_str()), "资料重复")?;
             check(!source.title.trim().is_empty(), "资料标题")?;
             for (page, lines) in source.pages.iter().enumerate() {
-                let broken = lines.iter().any(|line| line.contains(['\n', '\r']));
+                let broken = lines
+                    .iter()
+                    .any(|line| line.trim().is_empty() || line.contains(['\n', '\r']));
                 check(!broken, "段落换行")?;
                 for line in 1..=lines.len() {
                     paragraphs.insert((source.id.as_str(), page + 1, line));
                 }
             }
         }
-        let mut done = HashSet::new();
-        while done.len() < self.topics.len() {
-            let before = done.len();
-            for topic in &self.topics {
-                let ready = topic.after.iter().all(|key| done.contains(key.as_str()));
-                if ready && !done.contains(topic.id.as_str()) {
-                    done.insert(topic.id.as_str());
-                }
-            }
-            check(done.len() > before, "前置成环")?;
-        }
+        self.ordered_topics()?;
         let mut candidate_ids = HashSet::new();
         let mut concepts = HashMap::new();
         let mut bound = HashSet::new();
