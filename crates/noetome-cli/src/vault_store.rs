@@ -54,7 +54,7 @@ pub(crate) const RELEASE_LOG: &str = "commit.log";
 /// 单个托管文件与记录文件的读取上限；超出即拒绝，不做流式部分读取。
 pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// 一个目录树允许出现的条目上限，防止把整块磁盘当托管根扫描。
-const MAX_ENTRIES: usize = 4096;
+pub(crate) const MAX_ENTRIES: usize = 4096;
 
 const SCHEMA: &str = "CREATE TABLE metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,metadata_json TEXT NOT NULL);CREATE TABLE plans(plan_id TEXT PRIMARY KEY,kind TEXT NOT NULL,plan_sha256 TEXT NOT NULL UNIQUE,payload_json TEXT NOT NULL,created_at TEXT NOT NULL);CREATE TABLE releases(sequence INTEGER PRIMARY KEY CHECK(sequence>0),release_id TEXT NOT NULL UNIQUE,approval_sha256 TEXT NOT NULL,status TEXT NOT NULL,entries_json TEXT NOT NULL,at TEXT NOT NULL);";
 
@@ -902,14 +902,14 @@ impl VaultStore {
         self.root.join(RELEASES).join(release_id)
     }
 
-    /// 台账之外的 vault 内容：人类既有文件必须原样保留，也要如实计入报告。
-    pub(crate) fn unrelated_files(&self) -> Vec<String> {
-        let managed = self.author.managed();
-        self.vault_files
-            .keys()
-            .filter(|path| !managed.contains(*path))
-            .cloned()
-            .collect()
+    /// 只读比对历史重命名目标。仅允许实际枚举到的精确文件名，不能拿记录中的路径直接拼接。
+    pub(crate) fn observed_target(&self, path: &str) -> Result<Option<Vec<u8>>, ProjectError> {
+        let Some(file) = self.vault_files.get(path) else {
+            return Ok(None);
+        };
+        project::check_components(file)?;
+        project::checked_file(file)?;
+        read_bounded(file, MAX_BYTES).map(Some)
     }
 
     /// 写入前的统一前提：基准缺失或损坏时一律只读。
@@ -1510,7 +1510,7 @@ pub fn status(root: &Path) -> Result<String, ProjectError> {
         author.operations.join("/")
     ));
 
-    let current = store.current_bytes()?;
+    let mut current = store.current_bytes()?;
     let mut differences = Vec::new();
     for file in &metadata.baseline_files {
         match current.get(&file.path) {
@@ -1532,7 +1532,7 @@ pub fn status(root: &Path) -> Result<String, ProjectError> {
     }
 
     let releases = store.releases()?;
-    match crate::vault_update::generation_status(&store, &current, &releases) {
+    match crate::vault_update::generation_status(&store, &mut current, &releases) {
         Ok(line) => lines.push(line),
         Err(e) => lines.push(format!(
             "无法核实上次生成稿（{}），请保留现场并核对基准和发布记录。",
@@ -1540,15 +1540,22 @@ pub fn status(root: &Path) -> Result<String, ProjectError> {
         )),
     }
     // 与计划共用解析器，不将代码片段中的字面量或文件名相同但锚点已丢失的目标视作有效链接。
-    let landing = current
-        .into_iter()
-        .map(|(key, value)| (key, Some(value)))
-        .collect();
-    match crate::vault_model::projected_links(author, &landing, &[]) {
+    let managed = author.managed();
+    let mut notes = author.notes_set();
+    notes.extend(
+        current
+            .keys()
+            .filter(|p| !managed.contains(*p) && p.ends_with(".md"))
+            .cloned(),
+    );
+    let files = current
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()));
+    match crate::vault_model::collect_links(files, &notes) {
         Ok(links) => {
             let valid = links.iter().filter(|link| link.present).count();
             lines.push(format!(
-                "链接：初始托管范围内，按来源、写法和目标去重后，{valid} 条可解析，{} 条待核。",
+                "链接：本次核对范围内，按来源、写法和目标去重后，{valid} 条可解析，{} 条待核。",
                 links.len() - valid
             ));
         }
@@ -1558,11 +1565,15 @@ pub fn status(root: &Path) -> Result<String, ProjectError> {
         )),
     }
 
-    let unrelated = store.unrelated_files();
+    let unrelated: Vec<_> = store
+        .vault_files
+        .keys()
+        .filter(|path| !managed.contains(*path) && !current.contains_key(*path))
+        .collect();
     if unrelated.is_empty() {
-        lines.push("无关内容：0 个（vault 只含托管文件）".to_owned());
+        lines.push("无关内容：0 个（所见文件均在本次核对范围内）".to_owned());
     } else {
-        let sample: Vec<&str> = unrelated.iter().take(3).map(String::as_str).collect();
+        let sample: Vec<&str> = unrelated.iter().take(3).map(|s| s.as_str()).collect();
         lines.push(format!(
             "无关内容：{} 个（{} 等）保持原样，不参与计划与发布",
             unrelated.len(),

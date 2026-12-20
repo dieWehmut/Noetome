@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 mod links;
 mod transition;
 mod wiki;
+pub(crate) use links::collect_links;
 pub(crate) use transition::{compare_links, projected_links};
 
 /// 作者包与候选操作共用的策略标识。

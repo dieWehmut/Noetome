@@ -67,6 +67,43 @@ fn status_reports_missing_blocks_and_damage_without_guessing_a_clean_state() {
 }
 
 #[test]
+fn renamed_publication_is_visible_to_status_without_adopting_other_notes() {
+    let (base, root) = fresh("status-rename");
+    let approval = publish_full(&base, &root, "rename-linked");
+    publish(&root, &approval).unwrap();
+    let target = "笔记/几何光学.md";
+    let path = root.join(VAULT).join(target);
+    let other = root.join(VAULT).join("个人记录.md");
+    fs::write(&other, [0xff]).unwrap();
+    let check = |expected: &str, links: &str| {
+        let before = snapshot(&root);
+        let text = crate::vault_store::status(&root).unwrap();
+        assert_eq!(snapshot(&root), before);
+        assert!(text.contains(expected), "{text}");
+        assert!(text.contains(links), "{text}");
+        assert!(text.contains("无关内容：1 个（个人记录.md"), "{text}");
+    };
+    check("与上次生成稿不同：0 项", "1 条可解析，0 条待核");
+    fs::write(&path, "我的注释 [[缺少的解释]]").unwrap();
+    check("笔记/几何光学.md 内容变化", "1 条可解析，1 条待核");
+    let input = base.join("unapproved");
+    copy_tree(&fixture().join("candidates/edit-body"), &input);
+    let mut ops = json(&input.join(OPERATIONS_FILE));
+    ops["operations"][0]["path"] = target.into();
+    fs::rename(input.join(NOTE), input.join(target)).unwrap();
+    fs::write(
+        input.join(OPERATIONS_FILE),
+        serde_json::to_vec(&ops).unwrap(),
+    )
+    .unwrap();
+    plan(&root, &input, &base.join("no.plan")).expect_err("status must not extend ownership");
+    fs::rename(&path, base.join("kept.md")).unwrap();
+    check("笔记/几何光学.md 缺失", "0 条可解析，1 条待核");
+    fs::write(root.join(VAULT).join("笔记/光学.md"), "人工恢复的原名").unwrap();
+    check("笔记/光学.md 重新出现", "0 条可解析，1 条待核");
+}
+
+#[test]
 fn prior_publication_is_generated_even_after_an_unrelated_update() {
     let (base, root, input) = setup("gen-other");
     let second = publish_full(&base, &root, "add-link");

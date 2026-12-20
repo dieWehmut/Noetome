@@ -13,7 +13,7 @@ pub(super) struct Generated {
 pub(super) fn published(
     store: &VaultStore,
     row: &ReleaseRow,
-) -> Result<ReleaseRecord, ProjectError> {
+) -> Result<(ReleaseRecord, Vec<Operation>), ProjectError> {
     if row.status != STATUS_PUBLISHED
         || row.release_id != row.approval_sha256
         || !crate::vault_store::is_release_id(&row.release_id)
@@ -68,7 +68,7 @@ pub(super) fn published(
     if !payload.manual_edits.is_empty() {
         manual::check_receipt(store, &row.approval_sha256, &release.plan_sha256, &payload)?;
     }
-    Ok(release)
+    Ok((release, payload.operations))
 }
 
 pub(super) fn latest(
@@ -86,13 +86,15 @@ pub(super) fn latest(
     if paths.len() != entries.len() {
         return Err(integrity("生成版本查询有重复路径。"));
     }
-    for_paths(store, paths, &store.releases()?)
+    for_paths(store, paths, &store.releases()?, false)
 }
 
+/// 计划只需要查询要写入的路径。只读状态还应包含经发布记录和原计划共同确认的新位置。
 fn for_paths(
     store: &VaultStore,
     mut requested: BTreeSet<&str>,
     rows: &[ReleaseRow],
+    include_moves: bool,
 ) -> Result<BTreeMap<String, Generated>, ProjectError> {
     let mut found = BTreeMap::new();
     store.check_release_index(rows)?;
@@ -100,9 +102,26 @@ fn for_paths(
         if row.status == STATUS_PENDING {
             continue;
         }
-        let release = published(store, row)?;
+        let (release, operations) = published(store, row)?;
+        let mut moved = BTreeSet::new();
+        if include_moves {
+            for op in &operations {
+                if let Operation::Rename { from, to } = op {
+                    crate::vault_model::check_relative(to).map_err(refuse)?;
+                    if to.contains(':') || !store.author.contains(from) || store.author.contains(to)
+                    {
+                        return Err(integrity("重命名记录的来源或目标不合法。"));
+                    }
+                    moved.insert(to.as_str());
+                }
+            }
+        }
         for item in release.entries {
-            if requested.remove(item.path.as_str()) {
+            let target = moved.remove(item.path.as_str());
+            if target && (item.action != EntryAction::Write || !item.previous_sha256.is_empty()) {
+                return Err(integrity("重命名目标没有对应的新建记录。"));
+            }
+            if requested.remove(item.path.as_str()) || (target && !found.contains_key(&item.path)) {
                 let sha256 = (item.action == EntryAction::Write).then_some(item.sha256);
                 found.insert(
                     item.path,
@@ -113,9 +132,15 @@ fn for_paths(
                         release: Some(row.release_id.clone()),
                     },
                 );
+                if found.len() > crate::vault_store::MAX_ENTRIES {
+                    return Err(integrity("历史路径过多，无法完整核实。"));
+                }
             }
         }
-        if requested.is_empty() {
+        if !moved.is_empty() {
+            return Err(integrity("已发布版本缺少重命名目标。"));
+        }
+        if !include_moves && requested.is_empty() {
             break;
         }
     }
@@ -141,7 +166,7 @@ fn for_paths(
 /// 与接管时的差异只用于历史对照，不足以判断从最近一次写入以来发生的外部改动。
 pub(crate) fn status_line(
     store: &VaultStore,
-    current: &BTreeMap<String, Vec<u8>>,
+    current: &mut BTreeMap<String, Vec<u8>>,
     rows: &[ReleaseRow],
 ) -> Result<String, ProjectError> {
     if rows.iter().any(|row| row.status == STATUS_PENDING)
@@ -153,7 +178,21 @@ pub(crate) fn status_line(
     }
     store.require_baseline()?;
     let paths = store.author.managed();
-    let origins = for_paths(store, paths.iter().map(String::as_str).collect(), rows)?;
+    let origins = for_paths(
+        store,
+        paths.iter().map(String::as_str).collect(),
+        rows,
+        true,
+    )?;
+    let mut extra = BTreeMap::new();
+    let mut moves = 0;
+    for path in origins.keys().filter(|path| !paths.contains(*path)) {
+        moves += 1;
+        if let Some(bytes) = store.observed_target(path)? {
+            extra.insert(path.clone(), bytes);
+        }
+    }
+    current.append(&mut extra);
     let mut count = 0;
     let mut sample = Vec::new();
     for (path, origin) in origins {
@@ -172,7 +211,12 @@ pub(crate) fn status_line(
             }
         }
     }
-    let mut line = format!("与上次生成稿不同：{count} 项（按最初声明的托管路径逐一比较）");
+    let mut line = format!("与上次生成稿不同：{count} 项（逐一比较接管清单中的路径）");
+    if moves > 0 {
+        line = format!(
+            "与上次生成稿不同：{count} 项（含 {moves} 个已发布的重命名目标，仅核对，不扩展写入范围）"
+        );
+    }
     if count > 0 {
         line.push_str("。以下内容按人工改动保护：");
         line.push_str(&sample.join("、"));

@@ -878,7 +878,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
             "还没有已发布版本，无法生成回滚计划；未写出任何字节。",
         )
     })?;
-    let release = generations::published(&store, latest)?;
+    let (release, _) = generations::published(&store, latest)?;
     let current = store.current_bytes()?;
     let baseline = store.baseline_bytes()?;
     let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
