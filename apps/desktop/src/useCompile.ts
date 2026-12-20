@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProjectSummary } from "./workbenchTypes";
 import { localError } from "./workbenchTypes";
-import { compileNeedsRetry } from "./compileTypes";
+import { compileBlockReason, compileNeedsRetry, isCompileBudgetStopped } from "./compileTypes";
 import type { CompileControl, CompileEvidence, CompileKind, CompileQuery, CompileRun, CompileScope } from "./compileTypes";
 
 const PAGE_SIZE = 20;
@@ -151,6 +151,7 @@ export default function useCompile(project: ProjectSummary | null) {
     if (!current() || !projectPath || workers.current.has(key)) return;
     const run = runs.find((item) => item.run_id === id);
     if (!run) return;
+    if (isCompileBudgetStopped(run)) { setError(compileBlockReason(run)); return; }
     if (compileNeedsRetry(run)) {
       setError("请先检查失败原因并选择“重试失败片段”，再开始整理。");
       return;
@@ -170,6 +171,7 @@ export default function useCompile(project: ProjectSummary | null) {
     const id = selected?.run_id;
     return operation(action, async () => {
       if (!id) return;
+      if (selected && isCompileBudgetStopped(selected)) { setError(compileBlockReason(selected)); return; }
       const result = await invoke<CompileRun>("compile_control", { project: projectPath, runId: id, action });
       if (current()) {
         if (result.run_id !== id) throw new Error("DESKTOP_COMPILE_BINDING：控制返回了其他任务。");

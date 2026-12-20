@@ -146,6 +146,17 @@ async (page) => {
   await page.evaluate(() => {const m=window.guideTest; m.save({...m.load(),status:"budget_stop",error:{code:"COMPILE_BUDGET_STOP",message:"测试停机"}});});
   await page.reload(); await guide.locator(".g-item").click(); await btn("阅读草稿").waitFor();
   check(!(await btn("确认继续整理").count()) && !(await btn("重新排队失败片段").count()) && !(await calls("compile_run")).length,"overrun permits reading only");
+  await btn("查看处理明细").click();
+  const main = page.locator("#main-content");
+  const stoppedActions = ["恢复整理", "开始整理", "重试失败片段", "暂停整理", "取消任务"];
+  await main.getByText(/COMPILE_BUDGET_STOP/).first().waitFor();
+  for (const name of stoppedActions) {
+    check(!(await main.getByRole("button", { name, exact:true }).count()), "stopped task has no action " + name);
+  }
+  check(!(await main.innerText()).includes("再选择“重试失败片段”") && !(await calls("compile_control")).length,
+    "stop never offers a retry or a state change");
+  await main.getByRole("button", { name:"在工作台打开", exact:true }).click();
+  await btn("阅读草稿").waitFor();
   await btn("返回工作台").click();
   await update({locked:false}); await btn("选择 PDF").click();
   await btn("导入并解析").evaluate(button => { button.click(); button.click(); });

@@ -4,7 +4,7 @@ import type { CompileWorkbench } from "./useCompile";
 import type { CorpusWorkbench } from "./useCorpus";
 import type { ModelStatus } from "./workbenchTypes";
 import { localError } from "./workbenchTypes";
-import { compileBlockReason, compileBudgetAllowsWork, compileNeedsRetry, compileStatusLabel, evidenceIds, isCompileActive, parseCompileRanges, stringList, textField } from "./compileTypes";
+import { compileBlockReason, compileBudgetAllowsWork, compileNeedsRetry, compileStatusLabel, evidenceIds, isCompileActive, isCompileBudgetStopped, parseCompileRanges, stringList, textField } from "./compileTypes";
 import type { CompileScope } from "./compileTypes";
 import { PagePreview } from "./AppCorpus";
 
@@ -38,7 +38,7 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
   const budget = run?.budget;
   const blocked = run ? compileBlockReason(run) : "";
   const binding = run?.bound_provider;
-  const terminal = run?.status === "cancelled";
+  const terminal = run?.status === "cancelled" || (!!run && isCompileBudgetStopped(run));
   const needsRetry = !terminal && compileNeedsRetry(run);
   async function pickParent() {
     try { const value = await invoke<string | null>("pick_directory"); if (value) setParent(value); }
@@ -87,12 +87,12 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
           {needsRetry && <p className="workflow-note">任务仍保留错误，尚不能继续整理。请先检查上方失败原因，再选择“重试失败片段”，然后开始整理。</p>}
           {(needsRetry || run.units_failed > 0) && !terminal && <p className="workflow-note">每个失败片段最多发送第二次尝试；达到上限的片段继续保留失败记录。已确认知识不重发，旧请求的未知用量预留不释放。</p>}
           {!active && <p className="workflow-note">{blocked || `仅使用任务绑定的服务与模型。继续前核对原账本与单次预留${binding?.mode === "live" ? "，云端需原凭据可用" : "，本地服务需可用"}。`}</p>}
-          <div className="runtime-actions">
-            {!terminal && <button className="button button-primary" disabled={active || !!blocked || c.busy !== null} onClick={() => void c.start(run.run_id)}>{active ? "正在自动分批整理…" : run.attempts > 0 || run.status === "paused" ? "恢复整理" : "开始整理"}</button>}
-            {!terminal && (needsRetry || !!run.retryable_units) && <button className="button button-secondary" disabled={active || c.busy !== null || !compileBudgetAllowsWork(run)} onClick={() => void c.control("retry")}>{c.busy === "retry" ? "正在重新排队失败片段…" : "重试失败片段"}</button>}
+          {!terminal && <div className="runtime-actions">
+            <button className="button button-primary" disabled={active || !!blocked || c.busy !== null} onClick={() => void c.start(run.run_id)}>{active ? "正在自动分批整理…" : run.attempts > 0 || run.status === "paused" ? "恢复整理" : "开始整理"}</button>
+            {(needsRetry || !!run.retryable_units) && <button className="button button-secondary" disabled={active || c.busy !== null || !compileBudgetAllowsWork(run)} onClick={() => void c.control("retry")}>{c.busy === "retry" ? "正在重新排队失败片段…" : "重试失败片段"}</button>}
             <button className="button button-secondary" disabled={!active || c.busy !== null} onClick={() => void c.control("pause")}>{c.busy === "pause" ? "正在保存暂停要求…" : "暂停整理"}</button>
-            <button className="button button-secondary" disabled={terminal || c.busy !== null} onClick={() => void c.control("cancel")}>取消任务</button>
-          </div>
+            <button className="button button-secondary" disabled={c.busy !== null} onClick={() => void c.control("cancel")}>取消任务</button>
+          </div>}
           <details className="workflow-record"><summary>固定资料版本与任务记录</summary><pre tabIndex={0}>{JSON.stringify({ sources: run.sources, status: run.status, stage: run.stage, knowledge_status: run.knowledge_status, scientific_quality: run.scientific_quality, ir_revision: run.ir_revision, created_at: run.created_at }, null, 2)}</pre></details>
         </section>
         <section className="command-card" aria-labelledby="compile-knowledge-title" aria-busy={c.queryBusy}>

@@ -36,7 +36,7 @@ export const compileStatusLabel: Record<string, string> = {
   queued: "等待开始", preparing: "准备所选页面", running: "正在整理", paused: "已暂停", cancelled: "已取消",
   completed: "处理结束", completed_with_issues: "处理结束，仍有问题", needs_review: "等待复核", failed: "处理失败",
   budget_pending: "预算存在待核算用量", budget_exhausted: "预算不足", blocked: "等待解决问题",
-  budget_stop: "预算等待处理", budget_stopped: "预算等待处理", ready: "处理结束，知识待核验",
+  budget_stop: "用量超限，已停止", budget_stopped: "用量超限，已停止", ready: "处理结束，知识待核验",
   interrupted: "运行已中断，可检查并继续", succeeded: "处理结束，知识待核验",
 };
 export function isCompileActive(run: CompileRun | null) { return !!run && ["running", "preparing"].includes(run.status); }
