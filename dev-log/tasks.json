@@ -6591,7 +6591,7 @@
       "id": "B20-R06",
       "title": "章节评估按文件实长分配，保留超限与变动拦截",
       "batch": "B20D",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B20-T01",
         "B20-R05"
@@ -6613,6 +6613,30 @@
           "note": "只处理章节评估的有界读取和对应反例。先复现小文件的 64 MiB 峰值，再核对原评估口径与报告。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T06:54:18Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "按实长有界读取并交叉检查文件标识、长度和修改时间，原评分和签署限制不变。",
+          "validation": [
+            "0d76c29f 单人只读审查 GO。WSL 限额 80 MiB 原版 MemoryError，新版评估完整，415 份旧笔记报告逐字节相同。章节 WSL 117、Windows 116 通过另 1 项受权限限制。全量 Python、Rust、前端和桌面包核验见报告，Linux Rust 118 旧失败均在本版 Windows 通过。冻结样本 48/48，五页 46=41+5，人工与产品调用未变。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R06.md",
+              "sha256": "9202b4b3af21a29880ad7f7fba1d7b1f68a8e3818b2c2313bcc10a9f8a0b0151"
+            },
+            {
+              "path": "scripts/evaluate_chapter.py",
+              "sha256": "95191b60d26bcf2a0fe62847617ad3d4558fcc80f27cb44f8e6be102075e6d60"
+            },
+            {
+              "path": "tests/test_chapter_read_limits.py",
+              "sha256": "0a9aab545ab9c9926729eb4f75fcb739f5ef24c73e017eda7a8696c2ca859223"
+            }
+          ]
         }
       ]
     },
