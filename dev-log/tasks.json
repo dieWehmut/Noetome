@@ -6423,7 +6423,7 @@
       "id": "B20-R04",
       "title": "审批前识别人工改动并逐项对照当前稿与新稿",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B07-T03",
         "B20-R02"
@@ -6480,6 +6480,35 @@
           "note": "沿用 5fe0939d 的三方对照和逐项选择，合入旧批准升级保护。复核预览、保留、重新规划、历史代次与中断恢复，执行两端测试、真实章节私有副本和 Windows 3000 篇规模演练。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T04:11:35Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "核对上次生成稿、当前文件和候选的差异，逐项保存并核实会覆盖批注的决定。保留后停用相关旧批准，恢复和回滚校验发布序号与逐项记录。仅限隔离托管测试，保留原有批注和正式验收边界。",
+          "validation": [
+            "e6ec6570 经一名独立 WSL 只读审查 GO。真实两版各 24 篇，Chrome 意见回传、正反向占用恢复与两版 Obsidian 30 次跳转通过。合成 3000 篇、6000 链、200 份批注逐条核对。另行发布相邻 200 篇后原批注保留。B07 矩阵 41 项通过。",
+            "Windows Rust 1954 通过、4 忽略。WSL 首跑多 1 个本机 HTTP 超时，单例连续 5 次与整组通过。全量复跑 1797 通过、118 个旧失败、4 忽略，旧失败在 Windows 同名全过。两端新增 46 项全过，Python 1751 和 1690 通过，各跳过 56。格式、检查、前端、包检查通过。离线回放 48/48 与五页 46=41+5，两套作业 454 条读回，未新增外发。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R04.md",
+              "sha256": "df229eff3441d2130286c60e7c612c9ef728aa32e8ad0a4547be8c74d15ba0ac"
+            },
+            {
+              "path": "crates/noetome-cli/src/vault_update/manual.rs",
+              "sha256": "9e2a76166ee6193e03a5110852fa59c3435d4e56a12dcc7eb0f290cc668fdb7c"
+            },
+            {
+              "path": "crates/noetome-cli/src/vault_update/tests/decisions.rs",
+              "sha256": "d99699ec75753c1e169d0951733c2a206612db9480363e6cdaa49dfb0be7ab0b"
+            },
+            {
+              "path": "scripts/acceptance/vault_review_scale.cjs",
+              "sha256": "56ceda689692765486fb8d208b4d317511e8f748d52001e86e1974359c769751"
+            }
+          ]
         }
       ]
     },
