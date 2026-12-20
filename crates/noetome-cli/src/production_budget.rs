@@ -143,6 +143,7 @@ pub struct BudgetAuthority {
     owner: Owner,
     owner_json: String,
     connection: Connection,
+    writable: bool,
 }
 
 pub(crate) const DRAFT_RUN: &str = "B20-R02";
@@ -196,6 +197,18 @@ impl DraftWindow {
 
 impl Projection {
     fn draft_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
+        self.draft_window_inner(opening, false)
+    }
+
+    fn readonly_draft_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
+        self.draft_window_inner(opening, true)
+    }
+
+    fn draft_window_inner(
+        &self,
+        opening: u64,
+        readonly: bool,
+    ) -> Result<DraftWindow, ProjectError> {
         let mut window = DraftWindow::default();
         for attempt in self.attempts.values() {
             if attempt.request.key.run_id != DRAFT_RUN {
@@ -230,7 +243,12 @@ impl Projection {
                 BudgetAttemptState::NotSent => return Err(invalid("本轮不得释放未决预留。")),
             }
         }
-        if self.status.attempt_count != add(opening, u64::from(window.calls))? {
+        let expected = add(opening, u64::from(window.calls))?;
+        let extra_readonly = readonly
+            && self.status.attempt_count > expected
+            && window.request_overrun
+            && window.pending_calls == 0;
+        if self.status.attempt_count != expected && !extra_readonly {
             return Err(invalid(
                 "累计账本不在 B20-R02 核准窗口，禁止恢复或新增发送。",
             ));
@@ -239,7 +257,9 @@ impl Projection {
         // unknown usage. Do not subtract it again or reset the original ledger.
         window.remaining_tokens = self.status.remaining_tokens;
         window.cumulative_remaining_tokens = self.status.remaining_tokens;
-        if window.stop_reason().is_none() {
+        if extra_readonly {
+            window.available_tokens = 0;
+        } else if window.stop_reason().is_none() {
             window.available_tokens = self.status.remaining_tokens;
         }
         Ok(window)
@@ -263,6 +283,14 @@ pub(crate) struct DraftBudget {
 
 impl DraftBudget {
     pub(crate) fn open() -> Result<Self, ProjectError> {
+        Self::open_ledger(true)
+    }
+
+    pub(crate) fn open_readonly() -> Result<Self, ProjectError> {
+        Self::open_ledger(false)
+    }
+
+    fn open_ledger(writable: bool) -> Result<Self, ProjectError> {
         if !cfg!(windows) {
             return Err(invalid("仅允许 Windows 原生生产账本。"));
         }
@@ -275,7 +303,7 @@ impl DraftBudget {
             return Err(invalid("生产账本必须位于本机磁盘。"));
         }
         let ledger = local.join("Noetome/model-services/tangmao-deepseek.usage.json");
-        let authority = BudgetAuthority::open(&ledger)?;
+        let authority = BudgetAuthority::open_mode(&ledger, writable)?;
         if sha256(
             format!(
                 "{}:{}",
@@ -305,7 +333,11 @@ impl DraftBudget {
         job: &str,
     ) -> Result<(DraftWindow, Vec<BudgetAttempt>), ProjectError> {
         let view = self.authority.read_projection()?;
-        let window = view.draft_window(self.opening)?;
+        let window = if self.authority.writable {
+            view.draft_window(self.opening)?
+        } else {
+            view.readonly_draft_window(self.opening)?
+        };
         let mut history: Vec<_> = view
             .attempts
             .into_values()
@@ -737,12 +769,17 @@ impl BudgetAuthority {
             owner,
             owner_json,
             connection,
+            writable: true,
         };
         authority.status()?;
         Ok(authority)
     }
 
     pub fn open(ledger: &Path) -> Result<Self, ProjectError> {
+        Self::open_mode(ledger, true)
+    }
+
+    fn open_mode(ledger: &Path, writable: bool) -> Result<Self, ProjectError> {
         let ledger = project::check_components(ledger)?;
         let database_path = default_database_path(&ledger);
         let marker = authority_marker_path(&ledger);
@@ -769,7 +806,7 @@ impl BudgetAuthority {
         if sqlite_identity(&database_path)? != owner.database_identity {
             return Err(invalid("生产预算数据库身份改变，未打开替换内容。"));
         }
-        let connection = open_connection(&database_path, true)?;
+        let connection = open_connection(&database_path, writable)?;
         let mut authority = Self {
             ledger,
             database: database_path,
@@ -778,6 +815,7 @@ impl BudgetAuthority {
             owner,
             owner_json,
             connection,
+            writable,
         };
         authority.status()?;
         Ok(authority)

@@ -860,3 +860,251 @@ fn migrated_json_refuses_legacy_dotnet_readwrite_open_with_zero_requests() {
     );
     fixture.assert_original();
 }
+
+fn draft_request(job: &str, attempt_no: u32, tokens: u64) -> BudgetRequest {
+    let mut item = request(DRAFT_RUN, job, tokens);
+    item.key.attempt_no = attempt_no;
+    item
+}
+
+fn seed_overrun_draft_without_pending(fixture: &Fixture) -> BudgetAttemptKey {
+    let mut budget = DraftBudget::artificial(fixture.migrate());
+    let first = draft_request("old-draft", 1, 18_471);
+    budget.reserve(&first).unwrap();
+    budget.sent(&first.key, || Ok(())).unwrap();
+    budget.settle(&first.key, &known(10_000)).unwrap();
+    let overrun = draft_request("old-draft", 2, 18_471);
+    budget.reserve(&overrun).unwrap();
+    let uncertain = draft_request("old-draft", 3, 7_000);
+    budget.reserve(&uncertain).unwrap();
+    budget.sent(&uncertain.key, || Ok(())).unwrap();
+    budget.settle(&uncertain.key, &unknown()).unwrap();
+    budget.sent(&overrun.key, || Ok(())).unwrap();
+    budget.settle(&overrun.key, &known(18_472)).unwrap();
+    overrun.key
+}
+
+fn add_later_ordinary_jobs(ledger: &Path) {
+    let mut authority = BudgetAuthority::open(ledger).unwrap();
+    for (run, unit, reserved, actual) in [
+        ("ordinary-one", "later-one", 30_000, 25_000),
+        ("ordinary-two", "later-two", 20_000, 12_500),
+    ] {
+        let item = request(run, unit, reserved);
+        authority.reserve(&item).unwrap();
+        authority.mark_sent(&item.key).unwrap();
+        authority.settle(&item.key, &known(actual)).unwrap();
+    }
+}
+
+#[test]
+fn readonly_draft_inspect_keeps_overrun_evidence_with_new_balance_and_denies_writes() {
+    let fixture = Fixture::new(900_000, &[100], 0);
+    let overrun_key = seed_overrun_draft_without_pending(&fixture);
+    let (evidence_at_overrun, remaining_at_overrun) = {
+        let mut budget = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
+        let (window, history) = budget.inspect("old-draft").unwrap();
+        assert_eq!(history.len(), 3);
+        let evidence = (
+            window.calls,
+            window.reserved_tokens,
+            window.known_calls,
+            window.known_tokens,
+            window.unknown_calls,
+            window.unknown_tokens,
+            window.pending_calls,
+            window.pending_tokens,
+            window.request_overrun,
+            window.unsealed_send,
+        );
+        (evidence, window.remaining_tokens)
+    };
+    assert_eq!(
+        evidence_at_overrun,
+        (3, 43_942, 2, 28_472, 1, 7_000, 0, 0, true, false)
+    );
+    assert_eq!(remaining_at_overrun, 864_428);
+
+    add_later_ordinary_jobs(&fixture.ledger);
+    let status = BudgetAuthority::open(&fixture.ledger)
+        .unwrap()
+        .status()
+        .unwrap();
+    assert_eq!(status.attempt_count, 5);
+    assert_eq!(status.remaining_tokens, 826_928);
+    assert!(status.remaining_tokens < remaining_at_overrun);
+
+    let mut readonly =
+        DraftBudget::artificial(BudgetAuthority::open_mode(&fixture.ledger, false).unwrap());
+    let (window, history) = readonly.inspect("old-draft").unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|attempt| attempt.request.key.attempt_no)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        history
+            .iter()
+            .map(|attempt| attempt.state)
+            .collect::<Vec<_>>(),
+        vec![
+            BudgetAttemptState::Known,
+            BudgetAttemptState::Known,
+            BudgetAttemptState::Unknown
+        ]
+    );
+    assert_eq!(
+        history
+            .iter()
+            .map(|attempt| attempt.request.reserved_tokens)
+            .collect::<Vec<_>>(),
+        vec![18_471, 18_471, 7_000]
+    );
+    assert_eq!(
+        (
+            window.calls,
+            window.reserved_tokens,
+            window.known_calls,
+            window.known_tokens,
+            window.unknown_calls,
+            window.unknown_tokens,
+            window.pending_calls,
+            window.pending_tokens,
+            window.request_overrun,
+            window.unsealed_send,
+        ),
+        evidence_at_overrun
+    );
+    assert_eq!(window.remaining_tokens, status.remaining_tokens);
+    assert_eq!(window.cumulative_remaining_tokens, status.remaining_tokens);
+    assert_eq!(window.available_tokens, 0);
+    assert!(status.attempt_count > u64::from(window.calls));
+
+    let view = readonly.authority.read_projection().unwrap();
+    let sequence = view.sequence;
+    let snapshot = view.status.clone();
+    assert!(
+        append(
+            &readonly.authority.connection,
+            &view,
+            Event::Reserved {
+                request: request("readonly-probe", "unit", 1),
+            },
+        )
+        .is_err()
+    );
+    let after = readonly.authority.read_projection().unwrap();
+    assert_eq!(after.sequence, sequence);
+    assert_eq!(after.status, snapshot);
+
+    assert!(
+        readonly
+            .authority
+            .reserve(&request("readonly-probe", "ordinary", 1))
+            .is_err()
+    );
+    let after = readonly.authority.read_projection().unwrap();
+    assert_eq!(after.sequence, sequence);
+    assert_eq!(after.status, snapshot);
+
+    assert!(
+        readonly
+            .reserve(&draft_request("after-overrun", 1, 1))
+            .is_err()
+    );
+    let mut permits = 0u32;
+    assert!(
+        readonly
+            .sent(&overrun_key, || {
+                permits += 1;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(permits, 0);
+    fixture.assert_original();
+}
+
+#[test]
+fn strict_writable_draft_inspect_and_later_draft_send_stay_blocked() {
+    let fixture = Fixture::new(900_000, &[100], 0);
+    let overrun_key = seed_overrun_draft_without_pending(&fixture);
+    let mut strict =
+        DraftBudget::artificial(BudgetAuthority::open_mode(&fixture.ledger, true).unwrap());
+    let (window, _) = strict.inspect("old-draft").unwrap();
+    assert!(window.request_overrun);
+    assert_eq!(window.pending_calls, 0);
+    assert!(
+        strict
+            .reserve(&draft_request("after-overrun", 1, 1))
+            .is_err()
+    );
+    let mut permits = 0u32;
+    assert!(
+        strict
+            .sent(&overrun_key, || {
+                permits += 1;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(permits, 0);
+    drop(strict);
+
+    add_later_ordinary_jobs(&fixture.ledger);
+    let mut strict_after = DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap());
+    assert!(strict_after.inspect("old-draft").is_err());
+    let mut later_permits = 0u32;
+    assert!(
+        strict_after
+            .sent(&overrun_key, || {
+                later_permits += 1;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(later_permits, 0);
+    fixture.assert_original();
+}
+
+#[test]
+fn readonly_draft_inspect_rejects_extra_attempts_without_overrun_or_with_pending() {
+    let fixture = Fixture::new(900_000, &[100], 0);
+    {
+        let mut budget = DraftBudget::artificial(fixture.migrate());
+        let first = draft_request("old-draft", 1, 18_471);
+        budget.reserve(&first).unwrap();
+        budget.sent(&first.key, || Ok(())).unwrap();
+        budget.settle(&first.key, &known(10_000)).unwrap();
+        let (window, _) = budget.inspect("old-draft").unwrap();
+        assert!(!window.request_overrun);
+        assert_eq!(window.pending_calls, 0);
+    }
+    add_later_ordinary_jobs(&fixture.ledger);
+    let mut readonly =
+        DraftBudget::artificial(BudgetAuthority::open_mode(&fixture.ledger, false).unwrap());
+    assert!(readonly.inspect("old-draft").is_err());
+    fixture.assert_original();
+
+    let fixture = Fixture::new(900_000, &[100], 0);
+    {
+        let mut budget = DraftBudget::artificial(fixture.migrate());
+        let overrun = draft_request("old-draft", 1, 18_471);
+        let pending = draft_request("old-draft", 2, 10_000);
+        budget.reserve(&overrun).unwrap();
+        budget.reserve(&pending).unwrap();
+        budget.sent(&overrun.key, || Ok(())).unwrap();
+        budget.settle(&overrun.key, &known(18_472)).unwrap();
+        let (window, _) = budget.inspect("old-draft").unwrap();
+        assert!(window.request_overrun);
+        assert_eq!(window.pending_calls, 1);
+        assert_eq!(window.pending_tokens, 10_000);
+    }
+    add_later_ordinary_jobs(&fixture.ledger);
+    let mut readonly =
+        DraftBudget::artificial(BudgetAuthority::open_mode(&fixture.ledger, false).unwrap());
+    assert!(readonly.inspect("old-draft").is_err());
+    fixture.assert_original();
+}
