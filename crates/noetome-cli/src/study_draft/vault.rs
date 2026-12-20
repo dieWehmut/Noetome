@@ -6,6 +6,7 @@ use std::fmt::Write;
 mod audit;
 mod guide;
 mod layout;
+mod materials;
 mod risks;
 use layout::Layout;
 #[cfg(test)]
@@ -96,6 +97,7 @@ pub(super) fn topic(state: &State, head: usize) -> String {
         .as_ref()
         .and_then(|ed| ed.titles.get(&head))
         .cloned()
+        .or_else(|| state.chapter.as_ref().map(|c| c.title(head).to_owned()))
         .unwrap_or_else(|| name(state, head))
         .chars()
         .filter(|letter| {
@@ -113,7 +115,25 @@ fn page(heading: &str) -> String {
     format!("# {heading}\n\n> **{NOTICE}** {BOUNDARY}\n\n")
 }
 
+fn boundary(state: &State) -> &'static str {
+    if state.chapter.is_some() {
+        materials::SCOPE
+    } else {
+        BOUNDARY
+    }
+}
+
+fn draft_page(state: &State, heading: &str) -> String {
+    match &state.chapter {
+        Some(_) => format!("# {heading}\n\n> **{NOTICE}** {}\n\n", materials::SCOPE),
+        None => page(heading),
+    }
+}
+
 fn lesson_title(state: &State, head: usize) -> String {
+    if let Some(c) = &state.chapter {
+        return label(c.title(head));
+    }
     state
         .edition
         .as_ref()
@@ -208,7 +228,16 @@ fn limits(item: &Candidate) -> String {
     limits
 }
 
-fn risk_limits(item: &Candidate, by_page: bool) -> String {
+fn claim_limits(state: &State, key: usize, by_page: bool) -> String {
+    if let Some(chapter) = &state.chapter {
+        let terms = chapter.limits(key);
+        return if terms.is_empty() {
+            String::new()
+        } else {
+            format!(" **限定** {}", plain(&terms))
+        };
+    }
+    let item = state.item(key);
     if by_page && let Some((value, unit)) = known_quantity(item) {
         let mut limits = qualifiers(item);
         limits.push_str(" **待核量值** ");
@@ -240,7 +269,7 @@ fn lessons(
     let mut details = BTreeSet::new();
     for (index, &(head, ref ids, ref after)) in plan.topics.iter().enumerate() {
         writeln!(home, "{}. {}", index + 1, lesson(state, head))?;
-        let mut note = page(&lesson_title(state, head));
+        let mut note = draft_page(state, &lesson_title(state, head));
         write!(note, "[[首页|学习路径]]")?;
         if layout == Layout::Guide {
             let pages = ids
@@ -309,7 +338,7 @@ fn lessons(
                     review::chinese(detail) >= 20 && details.insert(normalized),
                     "重复规范详解或正文空洞，需重新协调",
                 )?;
-                write!(note, "{}{}", plain(detail), limits(state.item(key)))?;
+                write!(note, "{}{}", plain(detail), claim_limits(state, key, false))?;
                 finish_block(&mut note, state, key)?;
             }
         }
@@ -334,7 +363,7 @@ fn lessons(
 }
 
 fn sources(state: &State, placements: &Placements) -> Result<String> {
-    let mut note = page("来源索引");
+    let mut note = draft_page(state, "来源索引");
     writeln!(note, "[[首页]] · {SOURCE_GUIDE}\n")?;
     for source in &state.input.sources {
         writeln!(
@@ -361,7 +390,7 @@ fn sources(state: &State, placements: &Placements) -> Result<String> {
             note,
             "**原主张** {}{} · {} ^a-{number}\n",
             plain(&item.text),
-            limits(item),
+            claim_limits(state, number, false),
             plain(&item.run)
         )?;
         let mut links = Vec::new();
@@ -392,14 +421,27 @@ fn sources(state: &State, placements: &Placements) -> Result<String> {
         }
         writeln!(note, "去向 {}\n", links.join(" · "))?;
         for (slot, proof) in item.evidence.iter().enumerate() {
+            let reference = citation_number(number, item, slot + 1);
+            let (page, relation) = if state.chapter.is_some() {
+                let finding = if proof.quote != item.text {
+                    "仅定位，原段不支持"
+                } else if placements.contains_key(&number) {
+                    "原段与摘录一致"
+                } else {
+                    "原段待核"
+                };
+                (
+                    materials::page_link(state, &item.run, item.page)?,
+                    finding.to_owned(),
+                )
+            } else {
+                (format!("第 {} 页", item.page), plain(&proof.relation))
+            };
             writeln!(
                 note,
-                "{} 第 {} 页 · 字节 {} 至 {} · {}：{} ^{}\n",
-                citation_number(number, item, slot + 1),
-                item.page,
+                "{reference} {page} · 字节 {} 至 {} · {relation}：{} ^{}\n",
                 proof.start,
                 proof.end,
-                plain(&proof.relation),
                 plain(&proof.quote),
                 proof_id(item, slot + 1),
             )?;
@@ -416,7 +458,14 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
     let by_page = layout != Layout::Flat;
     let plan = state.plan.as_ref().ok_or("尚未完整编排")?;
     let mut notes = Notes::new();
-    let mut home = page("学习路径");
+    let mut home = draft_page(state, "学习路径");
+    if let Some(chapter) = &state.chapter {
+        writeln!(
+            home,
+            "## {}\n\n[[按资料阅读]] · 按资料名和页码查找原段及去向。\n",
+            plain(chapter.chapter_title())
+        )?;
+    }
     writeln!(home, "{GUIDE}\n")?;
     if let Some(ed) = &state.edition {
         writeln!(
@@ -474,7 +523,11 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
             json!({"note":topic(state,head),"canonical":state.stable_id(root)})
         } else {
             let reason = if state.holds.contains(&key) {
-                "协调冲突或缺证"
+                if state.chapter.is_some() {
+                    "同一条件下说法冲突，双方待核"
+                } else {
+                    "协调冲突或缺证"
+                }
             } else {
                 state.risks.get(&key).ok_or("遗漏核对结果")?
             };
@@ -489,8 +542,14 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
         !covered.is_empty() && covered.len() * 10 >= total,
         "正文实质覆盖不足",
     )?;
-    let mut account = page("导入与核对对账");
+    let mut account = draft_page(state, "导入与核对对账");
     writeln!(account, "[[首页]] · [[风险清单]]\n")?;
+    if state.chapter.is_some() {
+        writeln!(
+            account,
+            "尝试记录均为模拟，未产生服务回执或模型费用。失败段未取得候选，另列于风险清单。\n"
+        )?;
+    }
     for run in state.input.counts().as_array().ok_or("缺少对账")? {
         writeln!(
             account,
@@ -529,13 +588,19 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
             guide::render(state, plan, &pages, &risk_pages)?,
         );
     }
+    if state.chapter.is_some() {
+        notes.insert(
+            "按资料阅读.md".into(),
+            materials::render(state, &placements)?,
+        );
+    }
     notes.insert("来源索引.md".into(), sources(state, &placements)?);
     notes.insert("对账.md".into(), account);
     let hashes = notes
         .iter()
         .map(|(name, body)| (name, hash(body.as_bytes())))
         .collect::<BTreeMap<_, _>>();
-    let mut manifest = json!({"notice":NOTICE,"scope":BOUNDARY,"status":state.status()?,"files":hashes,"input":state.input,"claims":ledger,
+    let mut manifest = json!({"notice":NOTICE,"scope":boundary(state),"status":state.status()?,"files":hashes,"input":state.input,"claims":ledger,
         "covered":covered.len(),"partial":partial,"coordination":state.coordination,"plan":plan});
     if let Some(ed) = &state.edition {
         manifest["local_outline"] = json!(ed);

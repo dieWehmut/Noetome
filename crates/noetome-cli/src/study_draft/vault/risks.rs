@@ -45,7 +45,7 @@ impl Index {
         reason: &str,
     ) -> Result<()> {
         let item = state.item(key);
-        let limits = risk_limits(item, self.by_page);
+        let limits = claim_limits(state, key, self.by_page);
         let section = self.section(item.page);
         section.claims += 1;
         write!(
@@ -56,11 +56,18 @@ impl Index {
             limits,
             plain(reason)
         )?;
+        for other in materials::conflicts(state, key)? {
+            write!(
+                section.text,
+                " · [[风险清单#^{}|对照冲突项 {other}]]",
+                state.stable_id(other)
+            )?;
+        }
         finish_block(&mut section.text, state, key)
     }
 
     pub(super) fn finish(mut self, state: &State) -> Result<(String, BTreeSet<usize>)> {
-        let mut note = page("风险清单");
+        let mut note = draft_page(state, "风险清单");
         writeln!(note, "[[首页]] · {RISK_GUIDE}\n")?;
         let by_page = self.by_page;
         if !by_page {
@@ -84,16 +91,29 @@ impl Index {
                 section.rejected += 1;
                 "**未入库** "
             };
-            if by_page {
+            if by_page || state.chapter.is_some() {
                 section.text.push_str(label);
             }
-            writeln!(
+            write!(
                 section.text,
-                "第 {n} 页 · {} · {} · {}\n",
+                "第 {n} 页 · {} · {} · {}",
                 plain(item["atom"]["concept"].as_str().unwrap_or("历史请求")),
                 plain(item["reason"].as_str().unwrap_or("未解析")),
                 plain(item["request"].as_str().ok_or("缺历史请求")?),
             )?;
+            if state.chapter.is_some() {
+                let run = item["run"].as_str().ok_or("缺少资料运行")?;
+                if let Some(text) = item["atom"]["text"].as_str() {
+                    write!(section.text, " · {}", plain(text))?;
+                }
+                write!(
+                    section.text,
+                    " · {} ^{}",
+                    materials::page_link(state, run, n)?,
+                    materials::gap(item)?
+                )?;
+            }
+            section.text.push_str("\n\n");
         }
         let mut risk_pages = BTreeSet::new();
         for (n, section) in self.pages {

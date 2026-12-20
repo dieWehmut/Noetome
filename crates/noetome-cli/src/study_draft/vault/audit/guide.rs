@@ -30,7 +30,7 @@ impl Index {
             self.0.keys().all(|n| pages.contains(n)) && risk_pages.is_subset(pages),
             "按页阅读缺少正文页或风险页",
         )?;
-        let mut reader = Reader::open(notes, "按页阅读", "按页阅读")?;
+        let mut reader = Reader::open(state, notes, "按页阅读", "按页阅读")?;
         reader.link("首页", None, Some("学习路径"))?;
         reader.take(" · ")?;
         reader.link("来源索引", None, None)?;

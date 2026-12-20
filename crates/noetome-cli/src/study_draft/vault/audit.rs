@@ -1,6 +1,7 @@
 use super::*;
 
 mod dispositions;
+mod documents;
 mod guide;
 
 struct Reader<'a> {
@@ -8,13 +9,13 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn open(notes: &'a Notes, file: &str, heading: &str) -> Result<Self> {
+    fn open(state: &State, notes: &'a Notes, file: &str, heading: &str) -> Result<Self> {
         let mut reader = Self {
             rest: notes.get(&format!("{file}.md")).ok_or("缺少笔记")?,
         };
         reader.take("# ")?;
         reader.take(heading)?;
-        reader.take(&format!("\n\n> **{NOTICE}** {BOUNDARY}\n\n"))?;
+        reader.take(&format!("\n\n> **{NOTICE}** {}\n\n", boundary(state)))?;
         Ok(reader)
     }
 
@@ -104,7 +105,16 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    fn risk_limits(&mut self, item: &Candidate, by_page: bool) -> Result<()> {
+    fn claim_limits(&mut self, state: &State, key: usize, by_page: bool) -> Result<()> {
+        if let Some(c) = &state.chapter {
+            let terms = c.limits(key);
+            if !terms.is_empty() {
+                self.take(" **限定** ")?;
+                self.field(&terms)?;
+            }
+            return Ok(());
+        }
+        let item = state.item(key);
         if by_page && let Some((value, unit)) = known_quantity(item) {
             self.qualifiers(item)?;
             self.take(" **待核量值** ")?;
@@ -174,7 +184,12 @@ fn read_lessons(
         home.take(". ")?;
         home.lesson(state, *head)?;
         home.take("\n")?;
-        let mut note = Reader::open(notes, &topic(state, *head), &lesson_title(state, *head))?;
+        let mut note = Reader::open(
+            state,
+            notes,
+            &topic(state, *head),
+            &lesson_title(state, *head),
+        )?;
         note.link("首页", None, Some("学习路径"))?;
         // Capture the breadcrumb now and check it against the actual blocks below.
         let (breadcrumb, body) = note.rest.split_once("\n\n").ok_or("主题导航未独立成段")?;
@@ -241,7 +256,7 @@ fn read_lessons(
                     )?;
                 }
                 note.field(&state.claims[&key].detail)?;
-                note.limits(item)?;
+                note.claim_limits(state, key, false)?;
                 note.citations(state, key)?;
             }
         }
@@ -276,7 +291,7 @@ fn read_lessons(
 }
 
 fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usize> {
-    let mut index = Reader::open(notes, "来源索引", "来源索引")?;
+    let mut index = Reader::open(state, notes, "来源索引", "来源索引")?;
     index.link("首页", None, None)?;
     index.take(&format!(" · {SOURCE_GUIDE}\n\n"))?;
     for source in &state.input.sources {
@@ -303,7 +318,7 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
         index.field(&item.name)?;
         index.take("\n\n**原主张** ")?;
         index.field(&item.text)?;
-        index.limits(item)?;
+        index.claim_limits(state, number, false)?;
         index.take(" · ")?;
         index.field(&item.run)?;
         index.block(&format!("a-{number}"))?;
@@ -345,9 +360,17 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
         index.take("\n\n")?;
         for (offset, proof) in item.evidence.iter().enumerate() {
             index.take(&citation_number(number, item, offset + 1))?;
-            index.take(" 第 ")?;
-            let page = index.number()?;
-            index.take(" 页 · 字节 ")?;
+            index.take(" ")?;
+            let page = if state.chapter.is_some() {
+                index.document_page(state, &item.run, item.page)?;
+                item.page
+            } else {
+                index.take("第 ")?;
+                let page = index.number()?;
+                index.take(" 页")?;
+                page
+            };
+            index.take(" · 字节 ")?;
             let start = index.number()?;
             index.take(" 至 ")?;
             let end = index.number()?;
@@ -358,7 +381,18 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
                 "证据串页或跨度不符",
             )?;
             index.take(" · ")?;
-            index.field(&proof.relation)?;
+            if state.chapter.is_some() {
+                let finding = if state.claims[&number].verdict == review::Verdict::Unrelated {
+                    "仅定位，原段不支持"
+                } else if found.contains_key(&number) {
+                    "原段与摘录一致"
+                } else {
+                    "原段待核"
+                };
+                index.take(finding)?;
+            } else {
+                index.field(&proof.relation)?;
+            }
             index.take("：")?;
             index.field(&proof.quote)?;
             index.block(&proof_id(item, offset + 1))?;
@@ -370,11 +404,16 @@ fn read_sources(state: &State, notes: &Notes, found: &Placements) -> Result<usiz
 }
 
 fn read_account(state: &State, notes: &Notes, summary: &str) -> Result<()> {
-    let mut account = Reader::open(notes, "对账", "导入与核对对账")?;
+    let mut account = Reader::open(state, notes, "对账", "导入与核对对账")?;
     account.link("首页", None, None)?;
     account.take(" · ")?;
     account.link("风险清单", None, None)?;
     account.take("\n\n")?;
+    if state.chapter.is_some() {
+        account.take(
+            "尝试记录均为模拟，未产生服务回执或模型费用。失败段未取得候选，另列于风险清单。\n\n",
+        )?;
+    }
     for run in state.input.counts().as_array().ok_or("缺少对账")? {
         account.field(run["run"].as_str().ok_or("缺来源运行")?)?;
         for (prefix, field) in [
@@ -406,13 +445,21 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
     let by_page = layout != Layout::Flat;
     let guided = layout == Layout::Guide;
     check(
-        notes.len() == plan.topics.len() + 5 + usize::from(guided)
+        notes.len()
+            == plan.topics.len() + 5 + usize::from(guided) + usize::from(state.chapter.is_some())
             && manifest["files"]
                 .as_object()
                 .is_some_and(|files| files.len() + 1 == notes.len()),
         "笔记数量不符",
     )?;
-    let mut home = Reader::open(notes, "首页", "学习路径")?;
+    let mut home = Reader::open(state, notes, "首页", "学习路径")?;
+    if let Some(c) = &state.chapter {
+        home.take("## ")?;
+        home.field(c.chapter_title())?;
+        home.take("\n\n")?;
+        home.link("按资料阅读", None, None)?;
+        home.take(" · 按资料名和页码查找原段及去向。\n\n")?;
+    }
     home.take(&format!("{GUIDE}\n\n"))?;
     if let Some(ed) = &state.edition {
         home.take(&format!("> **本地编排** · 云端已复核拟入正文的解释，协调完成 {} / {} 批后因单次用量超限停机。其余协调与学习顺序取自本地提纲，未经人工签署。\n\n",ed.confirmed_packets,ed.total_packets))?;
@@ -468,7 +515,9 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
     if guided {
         index_by_page.verify(state, notes, &pages, &risk_pages)?;
     }
-    let page_blocks = risk_pages.len() + if guided { pages.len() } else { 0 };
+    let page_blocks = risk_pages.len()
+        + if guided { pages.len() } else { 0 }
+        + documents::check_materials(state, notes, &found)?;
     let total = state.input.candidates.len();
     let mut covered = 0;
     let mut partial = 0;
@@ -491,7 +540,7 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
             && manifest["covered"] == covered
             && manifest["partial"] == partial
             && manifest["notice"] == NOTICE
-            && manifest["scope"] == BOUNDARY
+            && manifest["scope"] == boundary(state)
             && manifest["input"] == serde_json::to_value(&state.input)?
             && manifest["plan"] == serde_json::to_value(plan)?
             && manifest["coordination"] == serde_json::to_value(&state.coordination)?
@@ -527,7 +576,7 @@ pub(super) fn check_notes(state: &State, notes: &Notes) -> Result<Value> {
         "块分母不符",
     )?;
     Ok(
-        json!({"human_review":"pending","mode":"offline_unverified","notice":NOTICE,"scope":BOUNDARY,
+        json!({"human_review":"pending","mode":"offline_unverified","notice":NOTICE,"scope":boundary(state),
         "files":notes.len(),"links":links,"concepts":state.roots.len(),"evidence":evidence,"revision":state.revision,
         "covered":covered,"total":total,"partial":partial,"isolated":isolated}),
     )

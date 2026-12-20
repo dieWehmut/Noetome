@@ -18,7 +18,7 @@ pub(super) fn check_all(
     manifest: &Value,
     by_page: bool,
 ) -> Result<BTreeSet<usize>> {
-    let mut risk = Reader::open(notes, "风险清单", "风险清单")?;
+    let mut risk = Reader::open(state, notes, "风险清单", "风险清单")?;
     risk.link("首页", None, None)?;
     risk.take(&format!(" · {RISK_GUIDE}\n\n"))?;
     let ledger = manifest["claims"].as_array().ok_or("缺少对账主张")?;
@@ -51,7 +51,11 @@ pub(super) fn check_all(
             )?;
         } else {
             let reason = if state.holds.contains(&key) {
-                "协调冲突或缺证"
+                if state.chapter.is_some() {
+                    "同一条件下说法冲突，双方待核"
+                } else {
+                    "协调冲突或缺证"
+                }
             } else {
                 state.risks.get(&key).ok_or("未隔离主张缺正文")?
             };
@@ -104,12 +108,20 @@ pub(super) fn check_all(
             risk.field(&item.name)?;
             risk.take(" · ")?;
             risk.field(&item.text)?;
-            risk.risk_limits(item, by_page)?;
+            risk.claim_limits(state, key, by_page)?;
             risk.take(" **原因** ")?;
             risk.field(reason)?;
             risk.take(" ")?;
             let number = (key - 1) % state.input.candidates.len() + 1;
             risk.link("来源索引", Some(&format!("a-{number}")), Some("原主张"))?;
+            for other in materials::conflicts(state, key)? {
+                risk.take(" · ")?;
+                risk.link(
+                    "风险清单",
+                    Some(&state.stable_id(other)),
+                    Some(&format!("对照冲突项 {other}")),
+                )?;
+            }
             risk.citations(state, key)?;
         }
         if !by_page {
@@ -120,7 +132,7 @@ pub(super) fn check_all(
             ("**未入库** ", expected.rejected),
         ] {
             for item in items {
-                if by_page {
+                if by_page || state.chapter.is_some() {
                     risk.take(label)?;
                 }
                 risk.take("第 ")?;
@@ -131,7 +143,21 @@ pub(super) fn check_all(
                 risk.field(item["reason"].as_str().unwrap_or("未解析"))?;
                 risk.take(" · ")?;
                 risk.field(item["request"].as_str().ok_or("缺历史请求")?)?;
-                risk.take("\n\n")?;
+                if state.chapter.is_some() {
+                    if let Some(text) = item["atom"]["text"].as_str() {
+                        risk.take(" · ")?;
+                        risk.field(text)?;
+                    }
+                    risk.take(" · ")?;
+                    risk.document_page(
+                        state,
+                        item["run"].as_str().ok_or("缺少资料运行")?,
+                        page_of(item)?,
+                    )?;
+                    risk.block(&materials::gap(item)?)?;
+                } else {
+                    risk.take("\n\n")?;
+                }
             }
         }
     }
