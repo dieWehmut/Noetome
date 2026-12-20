@@ -86,6 +86,7 @@ fn collect_atoms<'a>(
     atoms: &'a [Value],
     evidence: &BTreeMap<String, Value>,
     source_rank: &BTreeMap<&str, usize>,
+    in_source_order: bool,
 ) -> Result<Vec<AtomRef<'a>>, ProjectError> {
     let mut entries = Vec::with_capacity(atoms.len());
     let mut atom_ids = BTreeSet::new();
@@ -143,7 +144,12 @@ fn collect_atoms<'a>(
             other,
         });
     }
-    entries.sort_by(|a, b| a.place.cmp(&b.place).then_with(|| a.id.cmp(b.id)));
+    if in_source_order {
+        // If two claims begin at the same line, keep their saved reading order.
+        entries.sort_by_key(|a| a.place);
+    } else {
+        entries.sort_by(|a, b| a.place.cmp(&b.place).then_with(|| a.id.cmp(b.id)));
+    }
     Ok(entries)
 }
 
@@ -204,6 +210,7 @@ fn render_atom<'a>(
     names: &BTreeMap<&str, &str>,
     covered: &mut BTreeSet<&'a str>,
     sources: &[&str],
+    layout: Option<&ReadingLayout>,
 ) -> Result<(), ProjectError> {
     let mut links = String::new();
     let mut local = BTreeSet::new();
@@ -219,11 +226,29 @@ fn render_atom<'a>(
             if !links.is_empty() {
                 links.push('、');
             }
-            let _ = write!(links, "[{}](知识/{concept_id}.md)", label(name));
+            if let Some(layout) = layout {
+                let caption = if atom.atom["concept_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.len() == 1)
+                {
+                    "查看原文".to_owned()
+                } else {
+                    label(name)
+                };
+                let _ = write!(links, "[{caption}]({})", layout.path(concept_id)?);
+            } else {
+                let _ = write!(links, "[{}](知识/{concept_id}.md)", label(name));
+            }
         }
     }
     let body = precise_literal(atom.content);
-    if links.is_empty() {
+    if layout.is_some() {
+        let _ = write!(out, "- {body}");
+        if !links.is_empty() {
+            let _ = write!(out, "　{links}");
+        }
+        let _ = writeln!(out, " ^{}", reading_layout::anchor(atom.id));
+    } else if links.is_empty() {
         let _ = writeln!(out, "- {body}");
     } else {
         let _ = writeln!(out, "- {links}：{body}");
@@ -233,6 +258,29 @@ fn render_atom<'a>(
         let values = qualifiers
             .as_array()
             .ok_or_else(|| integrity("原子限定条件不可读。"))?;
+        // Keep the exact text. Suppress only fields rendered verbatim again
+        // immediately below as a unit or as a measurement condition.
+        let filtered;
+        let measurement = &atom.atom["measurement"];
+        let values = if layout.is_some()
+            && matches!(
+                measurement["value_status"].as_str(),
+                Some("known" | "unknown")
+            ) {
+            let conditions = measurement["conditions"].as_array();
+            filtered = values
+                .iter()
+                .filter(|item| {
+                    !item.is_string()
+                        || (**item != measurement["unit"]
+                            && !conditions.is_some_and(|c| c.contains(item)))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            &filtered
+        } else {
+            values
+        };
         if !values.is_empty() {
             let joined = join_literals(values, "限定条件", atom.id)?;
             let _ = writeln!(out, "  - 限定条件：{joined}。");
@@ -258,22 +306,34 @@ pub(super) fn render(
     concepts: &[Value],
     atoms: &[Value],
     evidence: &BTreeMap<String, Value>,
+    layout: Option<&ReadingLayout>,
 ) -> Result<String, ProjectError> {
     if atoms.is_empty() {
         return Err(integrity("没有可生成的候选正文。"));
     }
     let (sources, ranks) = collect_sources(summary)?;
     let (ordered, names) = collect_concepts(concepts)?;
-    let entries = collect_atoms(atoms, evidence, &ranks)?;
+    let entries = collect_atoms(atoms, evidence, &ranks, layout.is_some())?;
     let mut out = String::new();
-    let _ = writeln!(out, "# 学习笔记\n");
-    let _ = writeln!(
-        out,
-        "AI 草稿 · 语义未核验。已选 {} 页，共 {} 条笔记。点击概念可对照原文。\n",
-        summary.selected_pages,
-        entries.len()
-    );
-    let _ = writeln!(out, "[处理范围](处理范围.md)\n");
+    if layout.is_some() {
+        let _ = writeln!(
+            out,
+            "{}选取 {} 页，共 {} 条。点击链接对照原文。  ",
+            reading_layout::PREFIX,
+            summary.selected_pages,
+            entries.len()
+        );
+        let _ = writeln!(out, "> [查看处理范围和待核对项](处理范围.md)\n");
+    } else {
+        let _ = writeln!(out, "# 学习笔记\n");
+        let _ = writeln!(
+            out,
+            "AI 草稿 · 语义未核验。已选 {} 页，共 {} 条笔记。点击概念可对照原文。\n",
+            summary.selected_pages,
+            entries.len()
+        );
+        let _ = writeln!(out, "[处理范围](处理范围.md)\n");
+    }
     let mut covered = BTreeSet::new();
     let mut start = 0;
     while start < entries.len() {
@@ -283,17 +343,34 @@ pub(super) fn render(
             end += 1;
         }
         let group = &entries[start..end];
-        let _ = writeln!(out, "## {} · 物理页 {page}\n", label(sources[rank]));
+        let title = group
+            .iter()
+            .find(|item| !item.pending && item.atom["kind"] == "definition")
+            .and_then(|item| item.atom["concept_ids"][0].as_str())
+            .and_then(|id| names.get(id))
+            .filter(|name| name.chars().count() <= 24);
+        if let Some(name) = title.filter(|_| layout.is_some()) {
+            let _ = writeln!(
+                out,
+                "## {}\n\n{} · 物理页 {page}\n",
+                label(name),
+                label(sources[rank])
+            );
+        } else {
+            let _ = writeln!(out, "## {} · 物理页 {page}\n", label(sources[rank]));
+        }
         if group.iter().any(|entry| !entry.pending) {
-            let _ = writeln!(out, "### 阅读笔记\n");
+            if layout.is_none() {
+                let _ = writeln!(out, "### 阅读笔记\n");
+            }
             for entry in group.iter().filter(|entry| !entry.pending) {
-                render_atom(&mut out, entry, &names, &mut covered, &sources)?;
+                render_atom(&mut out, entry, &names, &mut covered, &sources, layout)?;
             }
         }
         if group.iter().any(|entry| entry.pending) {
             let _ = writeln!(out, "### 需要核对的主张\n");
             for entry in group.iter().filter(|entry| entry.pending) {
-                render_atom(&mut out, entry, &names, &mut covered, &sources)?;
+                render_atom(&mut out, entry, &names, &mut covered, &sources, layout)?;
             }
         }
         start = end;
@@ -302,7 +379,11 @@ pub(super) fn render(
         let _ = writeln!(out, "## 概念索引\n");
         for &(id, name) in &ordered {
             if !covered.contains(id) {
-                let _ = writeln!(out, "- [{}](知识/{id}.md)", label(name));
+                if let Some(layout) = layout {
+                    let _ = writeln!(out, "- [{}]({})", label(name), layout.path(id)?);
+                } else {
+                    let _ = writeln!(out, "- [{}](知识/{id}.md)", label(name));
+                }
                 check_note_size(&out)?;
             }
         }

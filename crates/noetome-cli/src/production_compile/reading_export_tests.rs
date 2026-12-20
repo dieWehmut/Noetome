@@ -67,7 +67,7 @@ fn reading_export_recomputes_saved_candidates_and_rejects_resealed_fake_notes() 
         serde_json::from_slice(&fs::read(reading_output.join("处理范围.json")).unwrap()).unwrap();
     assert_eq!(
         reading_report["notes_style"].as_str(),
-        Some("reading_candidates_v1")
+        Some("reading_candidates_v2")
     );
 
     let overview = fs::read_to_string(reading_output.join("学习笔记.md")).unwrap();
@@ -80,8 +80,18 @@ fn reading_export_recomputes_saved_candidates_and_rejects_resealed_fake_notes() 
         .filter_map(|entry| entry["path"].as_str())
         .filter(|path| path.starts_with("知识/") && path.ends_with(".md"))
         .collect::<Vec<_>>();
-    assert!(!concept_paths.is_empty());
+    assert_eq!(concept_paths.len(), 2);
+    assert_eq!(overview.matches(" ^nt-").count(), 1);
     for path in concept_paths {
+        let body = fs::read_to_string(reading_output.join(path)).unwrap();
+        assert!(body.starts_with("---\naliases: ["));
+        let link = body
+            .lines()
+            .find(|l| l.starts_with("[返回学习笔记]"))
+            .unwrap();
+        let id = link.split_once("#^").unwrap().1.strip_suffix(')').unwrap();
+        assert!(overview.contains(&format!(" ^{id}")));
+        assert!(path.starts_with("知识/001-") || path.starts_with("知识/002-"));
         assert!(reading_output.join(path).is_file());
         assert!(
             overview.contains(&format!("]({path})"))

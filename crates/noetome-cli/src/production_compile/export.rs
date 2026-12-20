@@ -1,10 +1,13 @@
 use super::*;
 mod by_concept;
 mod overview;
+mod reading_layout;
+use reading_layout::ReadingLayout;
 
 const LEGACY_OVERVIEW: &str = "# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n";
 const LEGACY_STYLE: &str = "detailed_supported_candidates";
-const READING_STYLE: &str = "reading_candidates_v1";
+const READING_STYLE_V1: &str = "reading_candidates_v1";
+const READING_STYLE: &str = "reading_candidates_v2";
 #[cfg(test)]
 mod t02_tests;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -933,12 +936,16 @@ fn export_inner(
         let mut blocks = new_file(&index.join("note-blocks.ndjson"))?;
         let mut notes_index = new_file(&index.join("notes.ndjson"))?;
         let mut overview = new_file(&output.join("学习笔记.md"))?;
+        let layout = reading
+            .then(|| ReadingLayout::new(&truth.concepts, &truth.atoms))
+            .transpose()?;
         if reading {
             let body = overview::render(
                 &summary,
                 &truth.concepts,
                 &truth.atoms,
                 &truth.evidence_by_id,
+                layout.as_ref(),
             )?;
             overview.write_all(body.as_bytes())
         } else {
@@ -952,7 +959,10 @@ fn export_inner(
             &truth.atoms,
             &truth.evidence_by_id,
             precise,
-            |note| {
+            |mut note| {
+                if let Some(layout) = &layout {
+                    layout.apply(&mut note)?;
+                }
                 // A shared claim can contribute to many notes. Bound the actual
                 // expanded block index before publishing each additional note.
                 for block in &note.blocks {
@@ -1407,14 +1417,15 @@ fn canonical_scope_note(
     Ok(text)
 }
 
-fn canonical_expected_paths(concept_ids: &BTreeSet<String>, precise: bool) -> BTreeSet<String> {
+fn canonical_expected_paths(
+    note_paths: &BTreeMap<String, String>,
+    precise: bool,
+) -> BTreeSet<String> {
     let mut expected = BTreeSet::new();
     expected.insert("学习笔记.md".to_string());
     expected.insert(".noetome-index/notes.ndjson".to_string());
     expected.insert(".noetome-index/note-blocks.ndjson".to_string());
-    for id in concept_ids {
-        expected.insert(format!("知识/{id}.md"));
-    }
+    expected.extend(note_paths.values().cloned());
     for kind in ["concepts", "atoms", "evidence", "issues", "pages", "units"] {
         expected.insert(format!(".noetome-index/{kind}.ndjson"));
     }
@@ -2519,6 +2530,10 @@ fn validate_export_indexes(
             return Err(integrity(format!("概念索引重复：{id}。")));
         }
     }
+    let body = read_text_bounded(&output.join("学习笔记.md"), MAX_NOTE_BYTES, "学习笔记")?;
+    let layout = (precise && body.starts_with(reading_layout::PREFIX))
+        .then(|| ReadingLayout::new(&concepts, &atoms))
+        .transpose()?;
     let mut note_paths = BTreeMap::new();
     let mut declared_blocks = BTreeMap::new();
     let mut note_ids = BTreeSet::new();
@@ -2528,7 +2543,10 @@ fn validate_export_indexes(
             return Err(integrity(format!("笔记索引重复：{id}。")));
         }
         let path = field_nonempty_str(row, "path")?;
-        let expected = format!("知识/{id}.md");
+        let expected = match &layout {
+            Some(projection) => projection.path(id)?.to_owned(),
+            None => format!("知识/{id}.md"),
+        };
         if path != expected {
             return Err(integrity(format!("笔记路径不符合约定：{id}。")));
         }
@@ -3151,7 +3169,6 @@ fn validate_export_indexes(
     }
     // Reconstruct from the checked indexes rather than trusting the manifest's
     // style flag. A re-sealed, edited reading copy cannot pass as an old index.
-    let body = read_text_bounded(&output.join("学习笔记.md"), MAX_NOTE_BYTES, "学习笔记")?;
     let mut overview_style = LEGACY_STYLE;
     if precise {
         // A bundle without a project can still be checked for internal
@@ -3175,7 +3192,15 @@ fn validate_export_indexes(
                 .collect();
             &standalone
         };
-        validate_precise_notes(output, &concepts, &atoms, evidence, &notes, &note_blocks)?;
+        validate_precise_notes(
+            output,
+            &concepts,
+            &atoms,
+            evidence,
+            &notes,
+            &note_blocks,
+            layout.as_ref(),
+        )?;
         if body.starts_with(LEGACY_OVERVIEW) {
             let mut legacy = LEGACY_OVERVIEW.to_owned();
             for concept in &concepts {
@@ -3188,10 +3213,14 @@ fn validate_export_indexes(
                 return Err(integrity("学习笔记目录与概念索引不一致。"));
             }
         } else {
-            if overview::render(summary, &concepts, &atoms, evidence)? != body {
+            if overview::render(summary, &concepts, &atoms, evidence, layout.as_ref())? != body {
                 return Err(integrity("学习草稿与已保存的主张、条件或来源不一致。"));
             }
-            overview_style = READING_STYLE;
+            overview_style = if layout.is_some() {
+                READING_STYLE
+            } else {
+                READING_STYLE_V1
+            };
         }
     } else {
         if atom_block_counts.len() != atom_revisions.len()
@@ -3203,7 +3232,7 @@ fn validate_export_indexes(
     }
     validate_source_index(output, run_id, summary)?;
     validate_overview_links(&body, declared, &note_paths)?;
-    let mut expected_paths = canonical_expected_paths(&concept_ids, precise_request(summary));
+    let mut expected_paths = canonical_expected_paths(&note_paths, precise_request(summary));
     if summary.dispositions > 0
         || page_rows
             .values()
@@ -3281,10 +3310,14 @@ fn validate_precise_notes(
     evidence: &BTreeMap<String, Value>,
     notes: &[Value],
     blocks: &[Value],
+    layout: Option<&ReadingLayout>,
 ) -> Result<(), ProjectError> {
     let mut rows = notes.iter();
     let mut block_rows = blocks.iter();
-    render_notes(concepts, atoms, evidence, true, |note| {
+    render_notes(concepts, atoms, evidence, true, |mut note| {
+        if let Some(layout) = layout {
+            layout.apply(&mut note)?;
+        }
         if rows.next() != Some(&note.index_entry())
             || note
                 .blocks
@@ -3582,12 +3615,7 @@ fn validate_overview_links(
     declared: &BTreeMap<String, (u64, String)>,
     note_paths: &BTreeMap<String, String>,
 ) -> Result<(), ProjectError> {
-    for note_path in note_paths.values() {
-        let needle = format!("]({note_path})");
-        if overview.matches(&needle).count() != 1 {
-            return Err(integrity(format!("学习笔记链接缺失或重复：{note_path}。")));
-        }
-    }
+    let mut unlinked: BTreeSet<_> = note_paths.values().map(String::as_str).collect();
     let mut rest = overview;
     while let Some(start) = rest.find("](知识/") {
         let after = &rest[start + 2..];
@@ -3598,7 +3626,13 @@ fn validate_overview_links(
         if !declared.contains_key(target) {
             return Err(integrity(format!("学习笔记链接指向未声明文件：{target}。")));
         }
+        if !unlinked.remove(target) {
+            return Err(integrity(format!("学习笔记链接缺失或重复：{target}。")));
+        }
         rest = &after[end + 1..];
+    }
+    if let Some(path) = unlinked.first() {
+        return Err(integrity(format!("学习笔记链接缺失或重复：{path}。")));
     }
     Ok(())
 }
