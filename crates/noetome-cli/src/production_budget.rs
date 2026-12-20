@@ -3,7 +3,7 @@
 //! bytes and complete history stay immutable; all new accounting is transactional.
 
 use crate::{
-    compile_identity::{Identity, identity, sqlite_identity},
+    compile_identity::{Identity, identity, sqlite_identity, sqlite_sidecars},
     project::{self, ProjectError},
     text::sha256,
 };
@@ -620,19 +620,6 @@ fn unique_json(bytes: &[u8]) -> Result<(), ProjectError> {
     deserializer
         .end()
         .map_err(|_| invalid("原账本JSON尾部无效。"))
-}
-
-fn sqlite_sidecars(path: &Path) -> Result<(), ProjectError> {
-    for suffix in ["-journal", "-wal", "-shm"] {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(suffix);
-        let sidecar = PathBuf::from(name);
-        project::check_components(&sidecar)?;
-        if project::exists(&sidecar)? {
-            sqlite_identity(&sidecar)?;
-        }
-    }
-    Ok(())
 }
 
 fn open_connection(path: &Path, writable: bool) -> Result<Connection, ProjectError> {

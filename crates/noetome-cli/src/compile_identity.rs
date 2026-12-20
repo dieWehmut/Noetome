@@ -21,7 +21,8 @@ pub(crate) fn sqlite_identity(path: &Path) -> Result<Identity, ProjectError> {
     {
         use std::os::unix::fs::MetadataExt;
         project::check_components(path)?;
-        let metadata = std::fs::symlink_metadata(path).map_err(|e| ProjectError::io(path, e))?;
+        let metadata =
+            std::fs::symlink_metadata(path).map_err(|e| ProjectError::file_io(path, e))?;
         if project::is_link(&metadata) || !metadata.is_file() {
             return Err(ProjectError::unsafe_path(path));
         }
@@ -43,13 +44,53 @@ pub(crate) fn sqlite_identity(path: &Path) -> Result<Identity, ProjectError> {
     }
 }
 
+/// WAL and rollback sidecars may vanish when a concurrent reader releases the
+/// last connection. This exception never applies to the database or its owner.
+pub(crate) fn sqlite_sidecars(database: &Path) -> Result<(), ProjectError> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut name = database.as_os_str().to_os_string();
+        name.push(suffix);
+        check_sidecar(Path::new(&name), sqlite_identity)?;
+    }
+    Ok(())
+}
+
+fn sidecar_present(path: &Path) -> Result<bool, ProjectError> {
+    project::check_components(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !project::is_link(&metadata) => Ok(true),
+        Ok(_) => Err(ProjectError::unsafe_path(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(ProjectError::file_io(path, e)),
+    }
+}
+
+fn check_sidecar(
+    path: &Path,
+    inspect: impl FnOnce(&Path) -> Result<Identity, ProjectError>,
+) -> Result<(), ProjectError> {
+    if sidecar_present(path)? {
+        match inspect(path) {
+            Ok(_) => {}
+            Err(e) if e.is_not_found() => {
+                // A newly created sidecar still has to pass all identity checks.
+                if sidecar_present(path)? {
+                    sqlite_identity(path)?;
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn identity(path: &Path) -> Result<Identity, ProjectError> {
     project::check_components(path)?;
-    let before = std::fs::symlink_metadata(path).map_err(|e| ProjectError::io(path, e))?;
+    let before = std::fs::symlink_metadata(path).map_err(|e| ProjectError::file_io(path, e))?;
     if project::is_link(&before) || !(before.is_file() || before.is_dir()) {
         return Err(ProjectError::unsafe_path(path));
     }
-    let initial = same_file::Handle::from_path(path).map_err(|e| ProjectError::io(path, e))?;
+    let initial = same_file::Handle::from_path(path).map_err(|e| ProjectError::file_io(path, e))?;
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -57,15 +98,21 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, ProjectError> {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(3).custom_flags(0x02200000);
     }
-    let file = options.open(path).map_err(|e| ProjectError::io(path, e))?;
-    let metadata = file.metadata().map_err(|e| ProjectError::io(path, e))?;
+    let file = options
+        .open(path)
+        .map_err(|e| ProjectError::file_io(path, e))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| ProjectError::file_io(path, e))?;
     if project::is_link(&metadata) || metadata.is_dir() != before.is_dir() {
         return Err(ProjectError::unsafe_path(path));
     }
-    let opened =
-        same_file::Handle::from_file(file.try_clone().map_err(|e| ProjectError::io(path, e))?)
-            .map_err(|e| ProjectError::io(path, e))?;
-    let current = same_file::Handle::from_path(path).map_err(|e| ProjectError::io(path, e))?;
+    let opened = same_file::Handle::from_file(
+        file.try_clone()
+            .map_err(|e| ProjectError::file_io(path, e))?,
+    )
+    .map_err(|e| ProjectError::file_io(path, e))?;
+    let current = same_file::Handle::from_path(path).map_err(|e| ProjectError::file_io(path, e))?;
     project::check_components(path)?;
     if initial != opened || current != opened {
         return Err(ProjectError::new(
@@ -77,7 +124,9 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, ProjectError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let after = file.metadata().map_err(|e| ProjectError::io(path, e))?;
+        let after = file
+            .metadata()
+            .map_err(|e| ProjectError::file_io(path, e))?;
         if after.is_file() && after.nlink() != 1 {
             return Err(ProjectError::new(
                 "COMPILE_INTEGRITY",
@@ -93,7 +142,7 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, ProjectError> {
     #[cfg(windows)]
     {
         let information =
-            winapi_util::file::information(&file).map_err(|e| ProjectError::io(path, e))?;
+            winapi_util::file::information(&file).map_err(|e| ProjectError::file_io(path, e))?;
         if information.file_attributes() & 0x400 != 0
             || (metadata.is_file() && information.number_of_links() != 1)
         {
@@ -198,6 +247,68 @@ mod write_read_tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sqlite_only_tolerates_a_disappearing_optional_sidecar() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("compile.sqlite-shm");
+        fs::write(&path, b"").unwrap();
+        check_sidecar(&path, |p| {
+            fs::remove_file(p).unwrap();
+            sqlite_identity(p)
+        })
+        .unwrap();
+        assert!(sqlite_identity(&path).unwrap_err().is_not_found());
+        fs::write(&path, b"").unwrap();
+        let denied = check_sidecar(&path, |p| {
+            fs::remove_file(p).unwrap();
+            Err(ProjectError::file_io(
+                p,
+                std::io::ErrorKind::PermissionDenied.into(),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(denied.code(), "PROJECT_IO_ERROR");
+        assert!(!denied.is_not_found());
+    }
+
+    #[test]
+    fn sqlite_rejects_unsafe_sidecars_even_after_disappearance() {
+        let fixture = Fixture::new();
+        let database = fixture.0.join("compile.sqlite");
+        fs::write(&database, b"").unwrap();
+        sqlite_sidecars(&database).unwrap();
+        let directory = fixture.0.join("compile.sqlite-journal");
+        fs::create_dir(&directory).unwrap();
+        assert_eq!(
+            sqlite_sidecars(&database).unwrap_err().code(),
+            "PROJECT_UNSAFE_PATH"
+        );
+        fs::remove_dir(directory).unwrap();
+        let path = fixture.0.join("compile.sqlite-wal");
+        fs::write(&path, b"").unwrap();
+        let swapped = check_sidecar(&path, |p| {
+            fs::remove_file(p).unwrap();
+            let missing = sqlite_identity(p);
+            fs::hard_link(&database, p).unwrap();
+            missing
+        })
+        .unwrap_err();
+        assert_eq!(swapped.code(), "COMPILE_INTEGRITY");
+        assert_eq!(
+            sqlite_sidecars(&database).unwrap_err().code(),
+            "COMPILE_INTEGRITY"
+        );
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink("missing", &path).unwrap();
+            assert_eq!(
+                sqlite_sidecars(&database).unwrap_err().code(),
+                "PROJECT_UNSAFE_PATH"
+            );
         }
     }
 

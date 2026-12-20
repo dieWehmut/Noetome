@@ -1,7 +1,7 @@
 //! Project-owned production IR and incremental task persistence.
 use super::{error, model::*};
 use crate::{
-    compile_identity::{Identity, identity, sqlite_identity},
+    compile_identity::{Identity, identity, sqlite_identity, sqlite_sidecars},
     corpus, domain,
     production_budget::{BudgetAttemptState, BudgetAuthority, BudgetStatus},
     project::{self, ProjectError},
@@ -794,13 +794,7 @@ impl Store {
                 return Err(invalid("编译库的项目、目录或数据库持久身份不匹配。"));
             }
         }
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let path = root.join(format!("compile.sqlite{suffix}"));
-            project::check_components(&path)?;
-            if path.exists() {
-                sqlite_identity(&path)?;
-            }
-        }
+        sqlite_sidecars(&database)?;
         let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(db)?;
         connection
@@ -860,13 +854,7 @@ impl Store {
         {
             return Err(invalid("编译库拥有身份变化。"));
         }
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let path = self.root.join(format!("compile.sqlite{suffix}"));
-            project::check_components(&path)?;
-            if path.exists() {
-                sqlite_identity(&path)?;
-            }
-        }
+        sqlite_sidecars(&self.root.join("compile.sqlite"))?;
         Ok(())
     }
     fn transaction(&self) -> Result<Transaction<'_>, ProjectError> {

@@ -44,6 +44,7 @@ pub struct ProjectError {
     code: &'static str,
     exit_code: u8,
     message: String,
+    io_kind: Option<io::ErrorKind>,
 }
 
 impl ProjectError {
@@ -58,6 +59,7 @@ impl ProjectError {
             code,
             exit_code,
             message: message.into(),
+            io_kind: None,
         }
     }
     pub(crate) fn io(path: &Path, error: impl fmt::Display) -> Self {
@@ -66,6 +68,16 @@ impl ProjectError {
             3,
             format!("无法访问项目路径 {}：{error}", path.display()),
         )
+    }
+    pub(crate) fn file_io(path: &Path, error: io::Error) -> Self {
+        let io_kind = Some(error.kind());
+        Self {
+            io_kind,
+            ..Self::io(path, error)
+        }
+    }
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.io_kind == Some(io::ErrorKind::NotFound)
     }
     pub(crate) fn incomplete(path: &Path) -> Self {
         Self::new(
