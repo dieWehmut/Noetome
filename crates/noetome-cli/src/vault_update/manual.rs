@@ -85,6 +85,9 @@ pub(super) fn verify_history(
             "计划中对人工改动的记录与上次发布不符。若发布尚未开始，请重新生成计划并逐项对照。若已中断，请保留原件与待恢复记录。",
         ));
     }
+    if prior_keeps(store, &edits)? != payload.prior_keeps_sha256 {
+        return Err(held());
+    }
     // 逐项决定需要可复查的上版原文。批准和恢复不能依赖已经损坏或被移走的历史副本。
     for edit in &edits {
         let origin = origins
@@ -129,21 +132,74 @@ fn hold_key(plan_id: &str) -> Result<String, ProjectError> {
 fn held() -> ProjectError {
     error(
         "manual-review-kept",
-        "这份计划已有保留意见，原批准不再适用。请保留原件，另行规划独立变更，或合并批注后重新生成计划。",
+        "已保留这份计划中涉及的人工改动，相关旧计划与批准不再适用。请另行规划独立变更，或合并批注后重新生成计划。",
     )
 }
 
 /// 拒绝绑定整个计划的摘要。不会删除原批准或以新的同意文件覆盖保留记录。
 pub(super) fn require_open(store: &VaultStore, plan_id: &str) -> Result<(), ProjectError> {
+    if has_hold(store, plan_id)? {
+        return Err(held());
+    }
+    Ok(())
+}
+
+fn has_hold(store: &VaultStore, plan_id: &str) -> Result<bool, ProjectError> {
     let marker = hold_key(plan_id)?;
     let key = sha256(marker.as_bytes());
     if let Some(row) = store.plan_record(&key)? {
         if row.kind != HOLD_POLICY || row.plan_id != key || row.payload_json != marker {
             return Err(integrity("计划的保留记录异常，未继续处理。"));
         }
-        return Err(held());
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
+}
+
+/// 相同现场可能同时有不止一份计划。只绑定实际被选择保留的路径和现场指纹，
+/// 不依赖可回拨的时钟、SQLite 行号或候选位置。无匹配时保留旧计划的字节格式。
+pub(super) fn prior_keeps(
+    store: &VaultStore,
+    edits: &[ManualEdit],
+) -> Result<Option<String>, ProjectError> {
+    use sha2::{Digest, Sha256};
+
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let subjects: BTreeSet<_> = edits
+        .iter()
+        .map(|edit| (edit.path.as_str(), edit.current_sha256.as_deref()))
+        .collect();
+    let mut snapshot = None;
+    let mut seen = BTreeSet::new();
+    let count = store.visit_records(KEPT_CHOICES, |row| {
+        let input: Decisions = strict(row.payload_json.as_bytes())?;
+        if input.policy != REVIEW_POLICY
+            || !input
+                .decisions
+                .iter()
+                .any(|choice| choice.decision == Decision::Keep)
+            || !has_hold(store, &input.plan_sha256)?
+            || !seen.insert(input.plan_sha256)
+        {
+            return Err(integrity("保留意见与计划的停用记录不一致。"));
+        }
+        if input.decisions.iter().any(|choice| {
+            choice.decision == Decision::Keep
+                && subjects.contains(&(choice.path.as_str(), choice.current_sha256.as_deref()))
+        }) {
+            // visit_records 按固定长度的正文摘要排序，不保留笔记或意见原文。
+            snapshot
+                .get_or_insert_with(Sha256::new)
+                .update(row.plan_id.as_bytes());
+        }
+        Ok(())
+    })?;
+    if store.visit_records(HOLD_POLICY, |_| Ok(()))? != count {
+        return Err(integrity("保留意见缺失，无法核实是否允许覆盖批注。"));
+    }
+    Ok(snapshot.map(|hasher| format!("{:x}", hasher.finalize())))
 }
 
 /// 仅当全部路径和指纹均合法，才接受意见。保留决定与其逐项原文在同一事务中落账。

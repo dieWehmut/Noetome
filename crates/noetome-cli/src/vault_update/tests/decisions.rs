@@ -194,6 +194,82 @@ fn submitting_keep_cancels_all_unpublished_approvals_for_that_plan() {
 }
 
 #[test]
+fn keep_retires_other_plans_for_the_same_annotation_but_not_independent_updates() {
+    let (base, root, first, all) = two();
+    let replace = reviewed(&base, &root, &first, &all).unwrap();
+    let old = base.join("old.json");
+    fs::rename(replace, &old).unwrap();
+    let independent = publish_full(&base, &root, "replace-attachment");
+    let before = snapshot(&root.join(VAULT));
+
+    // A second plan writes only ONE of the two files. The first approval also
+    // writes that file, so it must no longer be publishable as a batch.
+    let second = base.join("only-note.plan");
+    plan(&root, &fixture().join("candidates/edit-body"), &second).unwrap();
+    let mut keep = choices(&json(&second));
+    assert_eq!(keep["decisions"][0]["path"], NOTE);
+    keep["decisions"][0]["decision"] = json!("keep");
+    assert_eq!(
+        reviewed(&base, &root, &second, &keep).unwrap_err().code(),
+        "manual-review-kept"
+    );
+    let held = snapshot(&root);
+    assert_eq!(
+        publish(&root, &old).unwrap_err().code(),
+        "manual-review-kept"
+    );
+    assert_eq!(
+        reviewed(&base, &root, &first, &all).unwrap_err().code(),
+        "manual-review-kept"
+    );
+    assert_eq!(snapshot(&root), held);
+    assert_eq!(snapshot(&root.join(VAULT)), before);
+    publish(&root, &independent).unwrap();
+    assert_eq!(fs::read(root.join(VAULT).join(NOTE)).unwrap(), before[NOTE]);
+
+    let fresh = base.join("fresh.plan");
+    plan(&root, &base.join("input"), &fresh).unwrap();
+    let approval = reviewed(&base, &root, &fresh, &choices(&json(&fresh))).unwrap();
+    publish(&root, &approval).unwrap();
+    assert_eq!(
+        fs::read(root.join(VAULT).join(NOTE)).unwrap(),
+        fs::read(base.join("input").join(NOTE)).unwrap()
+    );
+}
+
+#[test]
+fn keep_does_not_retire_prior_reviews_of_the_other_file_in_the_same_decision_list() {
+    let (base, root, joint, mut decisions) = two();
+    let other = base.join("other.plan");
+    plan(&root, &fixture().join("candidates/add-link"), &other).unwrap();
+    let replace = choices(&json(&other));
+    assert_eq!(replace["decisions"][0]["path"], OTHER);
+    let approved = reviewed(&base, &root, &other, &replace).unwrap();
+    let old = base.join("other.approval");
+    fs::rename(approved, &old).unwrap();
+    let before = fs::read(root.join(VAULT).join(NOTE)).unwrap();
+    let note = decisions["decisions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["path"] == NOTE)
+        .unwrap();
+    note["decision"] = json!("keep");
+    assert_eq!(
+        reviewed(&base, &root, &joint, &decisions)
+            .unwrap_err()
+            .code(),
+        "manual-review-kept"
+    );
+    publish(&root, &old).unwrap();
+    assert_eq!(fs::read(root.join(VAULT).join(NOTE)).unwrap(), before);
+    assert_eq!(
+        fs::read(root.join(VAULT).join(OTHER)).unwrap(),
+        fs::read(fixture().join("candidates/add-link").join(OTHER)).unwrap()
+    );
+}
+
+#[test]
 fn an_invalid_keep_file_does_not_cancel_an_existing_approval() {
     let (base, root, plan, mut input) = two();
     let approval = reviewed(&base, &root, &plan, &input).unwrap();

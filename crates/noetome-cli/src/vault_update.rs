@@ -100,6 +100,8 @@ struct PlanPayload {
     created_at: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     manual_edits: Vec<manual::ManualEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_keeps_sha256: Option<String>,
 }
 
 /// 人看的那份计划文件；`approve` 读它，并逐项与账本正文对照。
@@ -227,6 +229,10 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     let impacts_sha256 = sha256(canonical_impacts(&analysis.impacts).as_bytes());
     let created_at = now()?;
     let final_paths: Vec<String> = analysis.final_paths.iter().cloned().collect();
+    let manual_edits = manual::detect(
+        &analysis.entries,
+        &generations::latest(&store, &analysis.entries)?,
+    )?;
     let payload = PlanPayload {
         policy: POLICY.to_owned(),
         link_scope: Some(legacy::DIRECT.to_owned()),
@@ -238,10 +244,8 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
         impacts: analysis.impacts.clone(),
         impacts_sha256,
         entries: analysis.entries.clone(),
-        manual_edits: manual::detect(
-            &analysis.entries,
-            &generations::latest(&store, &analysis.entries)?,
-        )?,
+        prior_keeps_sha256: manual::prior_keeps(&store, &manual_edits)?,
+        manual_edits,
         stamps: stamps.clone(),
         final_paths: final_paths.clone(),
         final_links: analysis.final_links.clone(),
@@ -1017,6 +1021,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
         impacts_sha256,
         entries: entries.clone(),
         manual_edits: Vec::new(),
+        prior_keeps_sha256: None,
         stamps: stamps.clone(),
         final_paths: final_paths.clone(),
         final_links,

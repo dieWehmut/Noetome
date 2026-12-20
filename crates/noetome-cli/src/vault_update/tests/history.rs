@@ -37,6 +37,53 @@ fn missing_or_corrupt_publication_cannot_silently_fall_back_to_adoption() {
 }
 
 #[test]
+fn an_incomplete_keep_cannot_reactivate_an_older_approval() {
+    for kind in ["managed-vault-kept-choices-v1", "managed-vault-hold-v1"] {
+        let (base, root) = fresh("lost-keep");
+        annotate(&root, NOTE);
+        let old = base.join("prior.plan");
+        let new = base.join("later.plan");
+        let input = fixture().join("candidates/edit-body");
+        plan(&root, &input, &old).unwrap();
+        let approval =
+            decisions::reviewed(&base, &root, &old, &decisions::choices(&json(&old))).unwrap();
+        let saved = base.join("prior.approval");
+        fs::rename(approval, &saved).unwrap();
+        let different = base.join("different");
+        copy_tree(&input, &different);
+        let path = different.join(NOTE);
+        fs::write(
+            &path,
+            [fs::read(&path).unwrap(), b"\nRevision B\n".to_vec()].concat(),
+        )
+        .unwrap();
+        plan(&root, &different, &new).unwrap();
+        let mut keep = decisions::choices(&json(&new));
+        assert_ne!(keep["plan_sha256"], json(&old)["plan_sha256"]);
+        keep["decisions"][0]["decision"] = serde_json::json!("keep");
+        assert_eq!(
+            decisions::reviewed(&base, &root, &new, &keep)
+                .unwrap_err()
+                .code(),
+            "manual-review-kept"
+        );
+        assert_eq!(
+            db(&root)
+                .execute("DELETE FROM plans WHERE kind=?1", [kind])
+                .unwrap(),
+            1
+        );
+        let before = snapshot(&root);
+        assert_eq!(
+            publish(&root, &saved).unwrap_err().code(),
+            "VAULT_INTEGRITY",
+            "{kind}"
+        );
+        assert_eq!(snapshot(&root), before);
+    }
+}
+
+#[test]
 fn reviewed_approval_needs_its_ledger_record_even_when_the_file_is_complete() {
     let (base, root) = fresh("history-receipt");
     annotate(&root, NOTE);

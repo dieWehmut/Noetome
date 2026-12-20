@@ -1080,6 +1080,30 @@ impl VaultStore {
         }
     }
 
+    /// 逐条核验一种追加记录，不把整本历史或所有计划正文一次装入内存。
+    pub(crate) fn visit_records(
+        &self,
+        kind: &str,
+        mut visit: impl FnMut(PlanRow) -> Result<(), ProjectError>,
+    ) -> Result<usize, ProjectError> {
+        let mut query = self
+            .connection
+            .prepare("SELECT plan_sha256 FROM plans WHERE kind=?1 ORDER BY plan_sha256")
+            .map_err(ProjectError::database)?;
+        let mut rows = query.query([kind]).map_err(ProjectError::database)?;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(ProjectError::database)? {
+            let id: String = row.get(0).map_err(ProjectError::database)?;
+            let record = self
+                .plan_record(&id)?
+                .filter(|r| r.plan_id == id && r.kind == kind)
+                .ok_or_else(|| integrity("逐项审批记录的身份异常。"))?;
+            visit(record)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// 计划正文的 SHA256 就是 plan_id；同一份正文重复登记是幂等的。
     pub(crate) fn insert_plan(
         &self,
