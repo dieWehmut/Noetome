@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Default)]
 struct ExpectedPage<'a> {
-    claims: Vec<(usize, &'a str)>,
+    claims: Vec<(usize, risks::Detail<'a>)>,
     failed: Vec<&'a Value>,
     rejected: Vec<&'a Value>,
 }
@@ -50,21 +50,13 @@ pub(super) fn check_all(
                 "正文归属对账不符",
             )?;
         } else {
-            let reason = if state.holds.contains(&key) {
-                if state.chapter.is_some() {
-                    "同一条件下说法冲突，双方待核"
-                } else {
-                    "协调冲突或缺证"
-                }
-            } else {
-                state.risks.get(&key).ok_or("未隔离主张缺正文")?
-            };
-            check(result == &json!({"risk":reason}), "隔离去向对账不符")?;
+            let detail = risks::detail(state, key)?;
+            check(result == &json!({"risk":detail.reason}), "隔离去向对账不符")?;
             pages
                 .entry(section(item.page))
                 .or_default()
                 .claims
-                .push((key, reason));
+                .push((key, detail));
         }
     }
     for row in &state.input.attempts {
@@ -102,7 +94,7 @@ pub(super) fn check_all(
             )?;
             risk.take(" 条\n\n")?;
         }
-        for (key, reason) in expected.claims {
+        for (key, detail) in expected.claims {
             let item = state.item(key);
             risk.take(&format!("**隔离 {key}** "))?;
             risk.field(&item.name)?;
@@ -110,16 +102,16 @@ pub(super) fn check_all(
             risk.field(&item.text)?;
             risk.claim_limits(state, key, by_page)?;
             risk.take(" **原因** ")?;
-            risk.field(reason)?;
+            risk.field(detail.reason)?;
             risk.take(" ")?;
             let number = (key - 1) % state.input.candidates.len() + 1;
             risk.link("来源索引", Some(&format!("a-{number}")), Some("原主张"))?;
-            for other in materials::conflicts(state, key)? {
+            for (other, label) in detail.peers {
                 risk.take(" · ")?;
                 risk.link(
                     "风险清单",
                     Some(&state.stable_id(other)),
-                    Some(&format!("对照冲突项 {other}")),
+                    Some(&format!("对照{label}项 {other}")),
                 )?;
             }
             risk.citations(state, key)?;

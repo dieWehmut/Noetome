@@ -98,15 +98,49 @@ pub(super) fn group_rows<'a>(
 ) -> Vec<(usize, Vec<Member>)> {
     let rows: BTreeMap<_, _> = rows.into_iter().collect();
     let mut groups = Vec::new();
-    let mut scopes = BTreeMap::<_, Vec<usize>>::new();
-    for (&id, &r) in &rows {
-        // Ordering a list of conditions differently cannot mask a conflict.
-        let conditions = r.conditions.iter().collect::<BTreeSet<_>>();
-        let exceptions = r.exceptions.iter().collect::<BTreeSet<_>>();
-        scopes
-            .entry((&r.concept, &r.relation, &r.period, conditions, exceptions))
+    // Compare scopes only within one identity and predicate. A missing
+    // qualifier cannot make a dated or conditional statement universal.
+    let mut predicates = BTreeMap::<_, Vec<usize>>::new();
+    for (&id, r) in &rows {
+        predicates
+            .entry((&r.concept, &r.relation))
             .or_default()
             .push(id);
+    }
+    let mut scopes = BTreeMap::<_, Vec<usize>>::new();
+    for ids in predicates.into_values() {
+        let first = rows[&ids[0]];
+        let incomplete = ids.iter().any(|id| {
+            let peer = rows[id];
+            peer.period.is_empty() != first.period.is_empty()
+                || peer.conditions.is_empty() != first.conditions.is_empty()
+        });
+        if incomplete {
+            // Hold the whole predicate before subdivision, otherwise an
+            // unqualified singleton can survive removal of a conflict pair.
+            let members = ids[1..]
+                .iter()
+                .map(|&id| {
+                    (
+                        id,
+                        Kind::Insufficient,
+                        "部分资料未注明适用条件或时期，无法判断各段能否直接比较".into(),
+                    )
+                })
+                .collect();
+            groups.push((ids[0], members));
+            continue;
+        }
+        for id in ids {
+            let r = rows[&id];
+            // Ordering a list of conditions differently cannot mask a conflict.
+            let conditions = r.conditions.iter().collect::<BTreeSet<_>>();
+            let exceptions = r.exceptions.iter().collect::<BTreeSet<_>>();
+            scopes
+                .entry((&r.concept, &r.relation, &r.period, conditions, exceptions))
+                .or_default()
+                .push(id);
+        }
     }
     let mut safe = BTreeMap::<_, Vec<usize>>::new();
     for ids in scopes.values() {

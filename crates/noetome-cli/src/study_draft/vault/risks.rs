@@ -2,6 +2,51 @@
 //! stays intact, including split claims and multiple runs on the same page.
 use super::*;
 
+pub(super) struct Detail<'a> {
+    pub reason: &'a str,
+    pub peers: Vec<(usize, &'static str)>,
+}
+
+pub(super) fn detail(state: &State, id: usize) -> Result<Detail<'_>> {
+    if !state.holds.contains(&id) {
+        let reason = state.risks.get(&id).ok_or("未隔离主张缺正文")?;
+        return Ok(Detail {
+            reason,
+            peers: vec![],
+        });
+    }
+    // Historical projections have one shared label and no peer links.
+    if state.chapter.is_none() {
+        return Ok(Detail {
+            reason: "协调冲突或缺证",
+            peers: vec![],
+        });
+    }
+    let (head, members) = state
+        .coordination
+        .as_ref()
+        .and_then(|decision| {
+            decision
+                .groups
+                .iter()
+                .find(|(head, members)| *head == id || members.iter().any(|m| m.0 == id))
+        })
+        .ok_or("隔离项没有协调记录")?;
+    let kind = members.first().ok_or("隔离组缺少成员")?.1;
+    check(members.iter().all(|m| m.1 == kind), "隔离组有多种处置")?;
+    let reason = match kind {
+        Kind::Insufficient => "缺证，无法确定适用条件或时期是否相同",
+        Kind::Conflict => "同一条件下说法冲突，双方待核",
+        _ => return Err("隔离项与协调结果不符".into()),
+    };
+    let peers = std::iter::once(*head)
+        .chain(members.iter().map(|m| m.0))
+        .filter(|&k| k != id)
+        .map(|k| (k, kind.label()))
+        .collect();
+    Ok(Detail { reason, peers })
+}
+
 #[derive(Default)]
 struct Page {
     claims: usize,
@@ -42,7 +87,7 @@ impl Index {
         state: &State,
         key: usize,
         number: usize,
-        reason: &str,
+        detail: &Detail<'_>,
     ) -> Result<()> {
         let item = state.item(key);
         let limits = claim_limits(state, key, self.by_page);
@@ -54,12 +99,12 @@ impl Index {
             plain(&item.name),
             plain(&item.text),
             limits,
-            plain(reason)
+            plain(detail.reason)
         )?;
-        for other in materials::conflicts(state, key)? {
+        for &(other, label) in &detail.peers {
             write!(
                 section.text,
-                " · [[风险清单#^{}|对照冲突项 {other}]]",
+                " · [[风险清单#^{}|对照{label}项 {other}]]",
                 state.stable_id(other)
             )?;
         }

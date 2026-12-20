@@ -522,18 +522,10 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
             covered.insert(number);
             json!({"note":topic(state,head),"canonical":state.stable_id(root)})
         } else {
-            let reason = if state.holds.contains(&key) {
-                if state.chapter.is_some() {
-                    "同一条件下说法冲突，双方待核"
-                } else {
-                    "协调冲突或缺证"
-                }
-            } else {
-                state.risks.get(&key).ok_or("遗漏核对结果")?
-            };
+            let detail = risks::detail(state, key)?;
             isolated.insert(number);
-            risk.claim(state, key, number, reason)?;
-            json!({"risk":reason})
+            risk.claim(state, key, number, &detail)?;
+            json!({"risk":detail.reason})
         };
         ledger.push(json!({"claim":key,"stable_id":state.stable_id(key),"atom":item.atom,"review":claim,"result":disposition}));
     }

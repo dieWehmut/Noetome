@@ -5,26 +5,6 @@ use super::*;
 pub(super) const SCOPE: &str =
     "原创工程样例，未调用模型。概念身份和主题前提由作者提供，正文为逐段摘录。科学质量未验。";
 
-pub(super) fn conflicts(state: &State, id: usize) -> Result<Vec<usize>> {
-    if state.chapter.is_none() || !state.holds.contains(&id) {
-        return Ok(Vec::new());
-    }
-    let (head, members) = state
-        .coordination
-        .as_ref()
-        .and_then(|decision| {
-            decision
-                .groups
-                .iter()
-                .find(|(head, members)| *head == id || members.iter().any(|m| m.0 == id))
-        })
-        .ok_or("缺少冲突的另一方")?;
-    Ok(std::iter::once(*head)
-        .chain(members.iter().map(|m| m.0))
-        .filter(|&k| k != id)
-        .collect())
-}
-
 pub(super) fn gap(item: &Value) -> Result<String> {
     let run = item["run"].as_str().ok_or("缺少资料运行")?;
     let page = item["page"].as_u64().ok_or("缺少资料页码")?;
