@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "chapter": "读懂松湾的两份地图",
+  "topics": [
+    {
+      "id": "t1",
+      "title": "方向、符号与地面距离",
+      "after": []
+    },
+    {
+      "id": "t2",
+      "title": "从曲线读出地势",
+      "after": [
+        "t1"
+      ]
+    },
+    {
+      "id": "t3",
+      "title": "让不同年代的地图对得上",
+      "after": [
+        "t1",
+        "t2"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "a",
+      "title": "松湾读图课",
+      "pages": [
+        [
+          "图例把符号与地物对应起来，说明符号的含义。读一幅陌生地图时，先在图例里找出将要辨认的记号。",
+          "方位标刻有北字的一端指向北方。转动纸张只改变眼前的朝向，读图时仍应沿这端辨认北方。",
+          "在方格索引里，间距表示相邻网线的地面距离。判断一个方格有多宽时，先查看网格的标注。",
+          "比例尺联系图上的线段和对应的实地长度。量出两点在纸面上的直线距离后，可以据此换算地面的水平距离。"
+        ],
+        [
+          "等高线连接高程相同的地点。沿着同一条线移动时，读到的高度保持相同，跨过相邻的线才需要重新判断高度。",
+          "等高距表示相邻等高线的高程差。它描述垂直方向上的变化，不能把纸面上量到的线间距离当成等高距。",
+          "在比例尺和等高距相同的条件下，等高线的间距反映坡面的陡缓。线越密，相同水平距离上的高程变化越大。",
+          "向内高程逐渐升高时，闭合曲线围出山丘。顺着标值从外圈读到内圈，就能分辨这片地形的起伏方向。",
+          "在河流经过的山谷，等高线的弯曲尖端通常朝向上游。判断时还要比较相邻标高，不能只看纸面的上下方向。"
+        ],
+        [],
+        [
+          "控制点用于不同年代地图的位置配准。优先选择长期稳定、又能在两幅地图中准确辨认的地物位置。",
+          "岸线受水位变化影响。比较不同日期的湖岸时，除非观测水位接近，否则不能把明显的线位差直接解释为侵蚀。",
+          "在松湾旧版导览册里，渡口符号采用实心圆。查找沿河停靠位置时，应当对照同版图例来认读这种标志。",
+          "松湾本期测绘档案记载，校准塔位于东岸。这是当地唯一的校准塔，现场记录以塔基中心作为测点。",
+          "观测台的本期测量记录给出海拔高度，标高为 128 米。测点在平台中心，读数应当和单位及测点位置一起保存。"
+        ]
+      ]
+    },
+    {
+      "id": "b",
+      "title": "河岸测绘手记",
+      "pages": [
+        [
+          "等高线连接高程相同的地点。沿着同一条线移动时，读到的高度保持相同，跨过相邻的线才需要重新判断高度。",
+          "向内高程逐渐降低时，闭合曲线围出洼地。把各圈的标值依次写下来，可以避免把低处误读成山顶。",
+          "等高线可以帮助判断坡向。沿局部垂直于曲线的方向，从较高的标值走向较低的标值，就能找到下坡方向。",
+          "高程以指定的基准面作为起算依据。两份图纸的起算依据不同，直接比较同一个测点的数值就可能产生偏差。",
+          "山脊沿高地向外伸展，穿过山脊的等高线常把弯曲的尖端伸向低处。与山谷比较时，要先读清标高。"
+        ],
+        [
+          "标成固定比值的比例尺仅适用于当前版面。复印时如果把纸图放大，原先的比值便不再适用，但随图同比缩放的线段尺仍可用。",
+          "图例把符号与地物对应起来，说明符号的含义。读一幅陌生地图时，先在图例里找出将要辨认的记号。",
+          "索引格通过行列标记定位地物所在的范围。先在页边找到相应的列，再顺着横向的行标缩小查找区域。"
+        ],
+        [
+          "在松湾新版导览册里，渡口符号采用空心三角。沿用早期的圆形记号来寻找渡口，容易错过新版所标的位置。",
+          "松湾本期外业核对单记载，校准塔位于西岸。核对单明确指向同一座塔，测点也取塔基中心。",
+          "航片记录拍摄时的地表状态。比较河滩植被时，应先找到各自的拍摄日期，辨明景物差别是否来自季节变化。",
+          "图框标出地图内容的边界。有些图幅还会在边缘列出相邻图幅的编号，便于查找继续延伸的道路。"
+        ],
+        [
+          "沿测线从起点走到终点，高差等于终点高程减去起点高程，写作 Δh = hB − hA，计算时保持两端的单位一致。",
+          "草测图用于记录现场观察。标明观察点、朝向和日期，可以帮助后来的人找到同一位置，再次核对景物。",
+          "外业记录本的末页还留有一张手绘草图，草图旁的说明被折痕遮住，整理时需要回到原件重新辨认。"
+        ]
+      ]
+    }
+  ],
+  "candidates": [
+    {"id":"q01","source":"a","page":1,"line":1,"concept":"k01","topic":"t1","name":"图例","relation":"说明","object":"符号的含义","text":"图例把符号与地物对应起来，说明符号的含义。读一幅陌生地图时，先在图例里找出将要辨认的记号。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q02","source":"a","page":1,"line":2,"concept":"k02","topic":"t1","name":"方位标","relation":"指向","object":"北方","text":"方位标刻有北字的一端指向北方。转动纸张只改变眼前的朝向，读图时仍应沿这端辨认北方。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q03","source":"a","page":1,"line":3,"concept":"k03","topic":"t1","name":"间距","relation":"表示","object":"相邻网线的地面距离","text":"在方格索引里，间距表示相邻网线的地面距离。判断一个方格有多宽时，先查看网格的标注。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q04","source":"a","page":1,"line":4,"concept":"k04","topic":"t1","name":"比例尺","relation":"联系","object":"实地长度","text":"比例尺联系图上的线段和对应的实地长度。量出两点在纸面上的直线距离后，可以据此换算地面的水平距离。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q05","source":"a","page":2,"line":1,"concept":"k05","topic":"t2","name":"等高线","relation":"连接","object":"高程相同的地点","text":"等高线连接高程相同的地点。沿着同一条线移动时，读到的高度保持相同，跨过相邻的线才需要重新判断高度。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q06","source":"a","page":2,"line":2,"concept":"k06","topic":"t2","name":"等高距","relation":"表示","object":"相邻等高线的高程差","text":"等高距表示相邻等高线的高程差。它描述垂直方向上的变化，不能把纸面上量到的线间距离当成等高距。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q07","source":"a","page":2,"line":3,"concept":"k07","topic":"t2","name":"间距","relation":"反映","object":"坡面的陡缓","text":"在比例尺和等高距相同的条件下，等高线的间距反映坡面的陡缓。线越密，相同水平距离上的高程变化越大。","conditions":["比例尺和等高距相同"],"exceptions":[],"period":"","quantity":null},
+    {"id":"q08","source":"a","page":2,"line":4,"concept":"k08","topic":"t2","name":"闭合曲线","relation":"围出","object":"山丘","text":"向内高程逐渐升高时，闭合曲线围出山丘。顺着标值从外圈读到内圈，就能分辨这片地形的起伏方向。","conditions":["向内高程逐渐升高"],"exceptions":[],"period":"","quantity":null},
+    {"id":"q09","source":"a","page":2,"line":5,"concept":"k09","topic":"t2","name":"山谷","relation":"朝向","object":"上游","text":"在河流经过的山谷，等高线的弯曲尖端通常朝向上游。判断时还要比较相邻标高，不能只看纸面的上下方向。","conditions":["河流经过"],"exceptions":[],"period":"","quantity":null},
+    {"id":"q10","source":"a","page":4,"line":1,"concept":"k10","topic":"t3","name":"控制点","relation":"用于","object":"位置配准","text":"控制点用于不同年代地图的位置配准。优先选择长期稳定、又能在两幅地图中准确辨认的地物位置。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q11","source":"a","page":4,"line":2,"concept":"k11","topic":"t3","name":"岸线","relation":"受","object":"水位变化","text":"岸线受水位变化影响。比较不同日期的湖岸时，除非观测水位接近，否则不能把明显的线位差直接解释为侵蚀。","conditions":[],"exceptions":["除非观测水位接近"],"period":"","quantity":null},
+    {"id":"q12","source":"a","page":4,"line":3,"concept":"k12","topic":"t3","name":"渡口符号","relation":"采用","object":"实心圆","text":"在松湾旧版导览册里，渡口符号采用实心圆。查找沿河停靠位置时，应当对照同版图例来认读这种标志。","conditions":[],"exceptions":[],"period":"旧版","quantity":null},
+    {"id":"q13","source":"a","page":4,"line":4,"concept":"k13","topic":"t3","name":"校准塔","relation":"位于","object":"东岸","text":"松湾本期测绘档案记载，校准塔位于东岸。这是当地唯一的校准塔，现场记录以塔基中心作为测点。","conditions":["本期"],"exceptions":[],"period":"","quantity":null},
+    {"id":"q14","source":"a","page":4,"line":5,"concept":"k14","topic":"t2","name":"观测台","relation":"标高为","object":"海拔高度","text":"观测台的本期测量记录给出海拔高度，标高为 128 米。测点在平台中心，读数应当和单位及测点位置一起保存。","conditions":["本期","平台中心"],"exceptions":[],"period":"","quantity":{"value":"128","unit":"米"}},
+    {"id":"q15","source":"b","page":1,"line":1,"concept":"k05","topic":"t2","name":"等高线","relation":"连接","object":"高程相同的地点","text":"等高线连接高程相同的地点。沿着同一条线移动时，读到的高度保持相同，跨过相邻的线才需要重新判断高度。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q16","source":"b","page":1,"line":2,"concept":"k08","topic":"t2","name":"闭合曲线","relation":"围出","object":"洼地","text":"向内高程逐渐降低时，闭合曲线围出洼地。把各圈的标值依次写下来，可以避免把低处误读成山顶。","conditions":["向内高程逐渐降低"],"exceptions":[],"period":"","quantity":null},
+    {"id":"q17","source":"b","page":1,"line":3,"concept":"k05","topic":"t2","name":"等高线","relation":"可以帮助判断","object":"坡向","text":"等高线可以帮助判断坡向。沿局部垂直于曲线的方向，从较高的标值走向较低的标值，就能找到下坡方向。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q18","source":"b","page":1,"line":4,"concept":"k15","topic":"t2","name":"高程","relation":"以","object":"基准面","text":"高程以指定的基准面作为起算依据。两份图纸的起算依据不同，直接比较同一个测点的数值就可能产生偏差。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q19","source":"b","page":1,"line":5,"concept":"k16","topic":"t2","name":"山脊","relation":"伸向","object":"低处","text":"山脊沿高地向外伸展，穿过山脊的等高线常把弯曲的尖端伸向低处。与山谷比较时，要先读清标高。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q20","source":"b","page":2,"line":1,"concept":"k04","topic":"t1","name":"比例尺","relation":"适用于","object":"当前版面","text":"标成固定比值的比例尺仅适用于当前版面。复印时如果把纸图放大，原先的比值便不再适用，但随图同比缩放的线段尺仍可用。","conditions":["标成固定比值","当前版面"],"exceptions":["随图同比缩放的线段尺"],"period":"","quantity":null},
+    {"id":"q21","source":"b","page":2,"line":2,"concept":"k01","topic":"t1","name":"图例","relation":"说明","object":"符号的含义","text":"图例把符号与地物对应起来，说明符号的含义。读一幅陌生地图时，先在图例里找出将要辨认的记号。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q22","source":"b","page":2,"line":3,"concept":"k17","topic":"t1","name":"索引格","relation":"定位","object":"地物所在的范围","text":"索引格通过行列标记定位地物所在的范围。先在页边找到相应的列，再顺着横向的行标缩小查找区域。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q23","source":"b","page":3,"line":1,"concept":"k12","topic":"t3","name":"渡口符号","relation":"采用","object":"空心三角","text":"在松湾新版导览册里，渡口符号采用空心三角。沿用早期的圆形记号来寻找渡口，容易错过新版所标的位置。","conditions":[],"exceptions":[],"period":"新版","quantity":null},
+    {"id":"q24","source":"b","page":3,"line":2,"concept":"k13","topic":"t3","name":"校准塔","relation":"位于","object":"西岸","text":"松湾本期外业核对单记载，校准塔位于西岸。核对单明确指向同一座塔，测点也取塔基中心。","conditions":["本期"],"exceptions":[],"period":"","quantity":null},
+    {"id":"q25","source":"b","page":3,"line":3,"concept":"k18","topic":"t3","name":"航片","relation":"记录","object":"拍摄时的地表状态","text":"航片记录拍摄时的地表状态。比较河滩植被时，应先找到各自的拍摄日期，辨明景物差别是否来自季节变化。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q26","source":"b","page":3,"line":4,"concept":"k19","topic":"t3","name":"图框","relation":"决定","object":"渡口开放时间","text":"图框的颜色决定渡口开放时间。只看图框就能确定是否还有船只停靠，也能推断末班船的具体出发时刻。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q27","source":"b","page":4,"line":1,"concept":"k20","topic":"t3","name":"高差","relation":"等于","object":"终点高程","text":"沿测线从起点走到终点，高差等于终点高程减去起点高程，写作 Δh = hB − hA，计算时保持两端的单位一致。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q28","source":"b","page":4,"line":2,"concept":"k21","topic":"t3","name":"草测图","relation":"用于","object":"记录现场观察","text":"草测图用于记录现场观察。标明观察点、朝向和日期，可以帮助后来的人找到同一位置，再次核对景物。","conditions":[],"exceptions":[],"period":"","quantity":null},
+    {"id":"q29","source":"b","page":4,"line":0,"concept":"k22","topic":"t3","name":"封面","relation":"规定","object":"通行方向","text":"导览册的封面规定沿河栈道的通行方向。凡是从封面进入这片区域的人，都应沿着所示方向行走。","conditions":[],"exceptions":[],"period":"","quantity":null}
+  ],
+  "failures": [
+    {
+      "source": "b",
+      "page": 4,
+      "line": 3,
+      "reason": "模拟抽取中断，未取得候选"
+    }
+  ]
+}
