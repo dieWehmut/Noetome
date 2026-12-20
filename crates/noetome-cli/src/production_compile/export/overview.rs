@@ -222,7 +222,7 @@ fn render_atom<'a>(
         let name = *names
             .get(concept_id)
             .ok_or_else(|| integrity(format!("原子引用未知概念：{concept_id}。")))?;
-        if covered.insert(concept_id) {
+        if covered.insert(concept_id) || layout.is_some() {
             if !links.is_empty() {
                 links.push('、');
             }
@@ -235,7 +235,12 @@ fn render_atom<'a>(
                 } else {
                     label(name)
                 };
-                let _ = write!(links, "[{caption}]({})", layout.path(concept_id)?);
+                let _ = write!(
+                    links,
+                    "[{caption}]({}#^{})",
+                    layout.path(concept_id)?,
+                    reading_layout::anchor(atom.id)
+                );
             } else {
                 let _ = write!(links, "[{}](知识/{concept_id}.md)", label(name));
             }

@@ -33,7 +33,7 @@ fn precise_fans_out_and_legacy_uses_first_concept() {
     let atoms = [fixture_atom(vec![SECOND_CONCEPT_ID, FIRST_CONCEPT_ID])];
 
     let mut precise = Vec::new();
-    render_notes(&concepts, &atoms, &evidence, true, |note| {
+    render_notes(&concepts, &atoms, &evidence, true, None, |note| {
         precise.push(note);
         Ok(())
     })
@@ -53,7 +53,7 @@ fn precise_fans_out_and_legacy_uses_first_concept() {
     }
 
     let mut legacy = Vec::new();
-    render_notes(&concepts, &atoms, &evidence, false, |note| {
+    render_notes(&concepts, &atoms, &evidence, false, None, |note| {
         legacy.push(note);
         Ok(())
     })
@@ -81,6 +81,7 @@ fn each_note_keeps_its_subsequence_of_shared_and_exclusive_claims() {
         &[first, middle, last],
         &fixture_evidence(),
         true,
+        None,
         |note| {
             let mut ids = Vec::new();
             for (i, block) in note.blocks.iter().enumerate() {
@@ -104,7 +105,7 @@ fn expanded_note_stops_at_the_first_oversized_quote() {
         {"relation":"supports","evidence_id":"e"},
         {"relation":"supports","evidence_id":"never-reached"}
     ]});
-    let failure = append_precise_details(&mut body, &atom, &fixture_evidence()).unwrap_err();
+    let failure = append_precise_details(&mut body, &atom, &fixture_evidence(), None).unwrap_err();
     assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
     assert!(failure.to_string().contains("大小上限"));
     assert!(body.ends_with("Z\n\n"));
@@ -121,7 +122,7 @@ fn precise_rejects_duplicate_and_unknown_concept_ids() {
         vec![FIRST_CONCEPT_ID, unknown],
     ] {
         let atom = fixture_atom(ids);
-        let result = render_notes(&concepts, &[atom], &evidence, true, |_| Ok(()));
+        let result = render_notes(&concepts, &[atom], &evidence, true, None, |_| Ok(()));
         assert!(result.is_err());
     }
 }

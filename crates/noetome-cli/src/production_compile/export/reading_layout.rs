@@ -5,10 +5,15 @@ use super::*;
 pub(super) const PREFIX: &str = "# 学习笔记\n\n> AI 草稿 · 语义未核验。";
 pub(super) struct ReadingLayout {
     paths: BTreeMap<String, String>,
+    source_names: BTreeMap<String, String>,
 }
 
 impl ReadingLayout {
-    pub(super) fn new(concepts: &[Value], atoms: &[Value]) -> Result<Self, ProjectError> {
+    pub(super) fn new(
+        concepts: &[Value],
+        atoms: &[Value],
+        sources: &[model::SourceScope],
+    ) -> Result<Self, ProjectError> {
         let mut names = BTreeMap::new();
         for concept in concepts {
             let id = field_nonempty_str(concept, "concept_id")?;
@@ -40,7 +45,21 @@ impl ReadingLayout {
         for id in names.keys() {
             add(id)?;
         }
-        Ok(Self { paths })
+        let mut source_names = BTreeMap::new();
+        for source in sources {
+            if source.source_id.trim().is_empty()
+                || source.display_name.trim().is_empty()
+                || source_names
+                    .insert(source.source_id.clone(), source.display_name.clone())
+                    .is_some()
+            {
+                return Err(integrity("阅读目录包含无效或重复的来源。"));
+            }
+        }
+        Ok(Self {
+            paths,
+            source_names,
+        })
     }
     pub(super) fn path(&self, id: &str) -> Result<&str, ProjectError> {
         self.paths
@@ -49,28 +68,26 @@ impl ReadingLayout {
             .ok_or_else(|| integrity("概念没有对应的阅读笔记。"))
     }
 
-    pub(super) fn apply(&self, note: &mut RenderedNote) -> Result<(), ProjectError> {
-        note.path = self.path(&note.note_id)?.to_owned();
-        for block in &mut note.blocks {
-            block["path"] = json!(&note.path);
-        }
+    pub(super) fn source_name(&self, evidence: &Value) -> Result<String, ProjectError> {
+        let id = field_nonempty_str(evidence, "source_id")?;
+        let name = self
+            .source_names
+            .get(id)
+            .ok_or_else(|| integrity("引文来源不在本次任务中。"))?;
+        Ok(precise_literal(&name.replace(['\r', '\n'], " ")))
+    }
+
+    pub(super) fn properties(title: &str) -> Result<String, ProjectError> {
         // A JSON string is a quoted YAML scalar. No model text becomes a key,
         // a Markdown link, or an extra line in the properties section.
-        let alias = quoted_alias(&note.title)?;
-        note.body
-            .insert_str(0, &format!("---\naliases: [{alias}]\n---\n\n"));
-        let suffix = match note.blocks.first() {
-            Some(block) => format!("#^{}", anchor(field_nonempty_str(block, "atom_id")?)),
-            None => String::new(),
-        };
-        let _ = writeln!(note.body, "\n[返回学习笔记](../学习笔记.md{suffix})");
-        check_note_size(&note.body)
+        let alias = quoted_alias(title)?;
+        Ok(format!("---\naliases: [{alias}]\n---\n\n"))
     }
 }
 
 fn stem(title: &str) -> String {
     let mut out = String::new();
-    for c in title.chars().take(24) {
+    for c in title.chars().take(32) {
         if c.is_alphanumeric() || matches!(c, '+' | '-' | '−' | '⁺' | '⁻' | '±' | '·' | '∶')
         {
             out.push(c);
@@ -114,7 +131,7 @@ mod tests {
         let b = "00000000-0000-4000-8000-000000000002";
         let title = "../CON:Na⁺? [[链接]]\n---\n键: 值\u{2028}<>#";
         let concepts = [a, b].map(|id| json!({"canonical_name":title, "concept_id":id}));
-        let layout = ReadingLayout::new(&concepts, &[json!({"concept_ids":[b,a,b]})]).unwrap();
+        let layout = ReadingLayout::new(&concepts, &[json!({"concept_ids":[b,a,b]})], &[]).unwrap();
         assert!(layout.path(b).unwrap().starts_with("知识/001-CON-Na⁺"));
         assert!(layout.path(a).unwrap().starts_with("知识/002-CON-Na⁺"));
         assert!(!layout.path(b).unwrap().contains(".."));

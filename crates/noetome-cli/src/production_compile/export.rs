@@ -937,7 +937,7 @@ fn export_inner(
         let mut notes_index = new_file(&index.join("notes.ndjson"))?;
         let mut overview = new_file(&output.join("学习笔记.md"))?;
         let layout = reading
-            .then(|| ReadingLayout::new(&truth.concepts, &truth.atoms))
+            .then(|| ReadingLayout::new(&truth.concepts, &truth.atoms, &summary.sources))
             .transpose()?;
         if reading {
             let body = overview::render(
@@ -959,10 +959,8 @@ fn export_inner(
             &truth.atoms,
             &truth.evidence_by_id,
             precise,
-            |mut note| {
-                if let Some(layout) = &layout {
-                    layout.apply(&mut note)?;
-                }
+            layout.as_ref(),
+            |note| {
                 // A shared claim can contribute to many notes. Bound the actual
                 // expanded block index before publishing each additional note.
                 for block in &note.blocks {
@@ -1727,6 +1725,7 @@ fn append_precise_details(
     text: &mut String,
     atom: &Value,
     evidence_by_id: &BTreeMap<String, Value>,
+    layout: Option<&ReadingLayout>,
 ) -> Result<(), ProjectError> {
     let measurement = &atom["measurement"];
     if !measurement.is_null() {
@@ -1792,11 +1791,25 @@ fn append_precise_details(
         let quote = evidence["quote"]
             .as_str()
             .ok_or_else(|| error("COMPILE_EXPORT", "证据引文缺失。"))?;
-        let _ = writeln!(
-            text,
-            "{relation}（物理页 {number}）：{}\n",
-            precise_literal(quote)
-        );
+        if let Some(layout) = layout {
+            let caption = if link["relation"] == "supports" {
+                "原文"
+            } else {
+                relation
+            };
+            let source = layout.source_name(evidence)?;
+            let _ = writeln!(
+                text,
+                "{caption}（{source} · 物理页 {number}）：{}\n",
+                precise_literal(quote)
+            );
+        } else {
+            let _ = writeln!(
+                text,
+                "{relation}（物理页 {number}）：{}\n",
+                precise_literal(quote)
+            );
+        }
         check_note_size(text)?;
     }
     Ok(())
@@ -1823,6 +1836,7 @@ fn render_notes(
     atoms: &[Value],
     evidence_by_id: &BTreeMap<String, Value>,
     precise: bool,
+    layout: Option<&ReadingLayout>,
     mut visit: impl FnMut(RenderedNote) -> Result<(), ProjectError>,
 ) -> Result<(), ProjectError> {
     let mut by_concept = by_concept::group(concepts, atoms, precise)?;
@@ -1838,8 +1852,14 @@ fn render_notes(
         let title = concept["canonical_name"]
             .as_str()
             .ok_or_else(|| error("COMPILE_EXPORT", "概念名称缺失。"))?;
-        let path = format!("知识/{id}.md");
-        let mut body = String::new();
+        let (path, mut body) = if let Some(layout) = layout {
+            (
+                layout.path(id)?.to_owned(),
+                ReadingLayout::properties(title)?,
+            )
+        } else {
+            (format!("知识/{id}.md"), String::new())
+        };
         let _ = writeln!(body, "# {}\n", text_literal(title));
         let _ = writeln!(body, "候选草稿，语义未核验。证据位置不代表主张得到支持。\n");
         let aliases = concept["aliases"]
@@ -1893,7 +1913,16 @@ fn render_notes(
                 let content = atom["content"]
                     .as_str()
                     .ok_or_else(|| error("COMPILE_EXPORT", "原子正文缺失。"))?;
-                let _ = writeln!(body, "{}\n", text_literal(content));
+                if layout.is_some() {
+                    let _ = writeln!(
+                        body,
+                        "{} ^{}\n",
+                        text_literal(content),
+                        reading_layout::anchor(atom_id)
+                    );
+                } else {
+                    let _ = writeln!(body, "{}\n", text_literal(content));
+                }
                 let qualifiers = atom["qualifiers"]
                     .as_array()
                     .into_iter()
@@ -1906,12 +1935,24 @@ fn render_notes(
                 }
                 check_note_size(&body)?;
                 if precise {
-                    append_precise_details(&mut body, atom, evidence_by_id)?;
+                    append_precise_details(&mut body, atom, evidence_by_id, layout)?;
+                }
+                if layout.is_some() {
+                    let _ = writeln!(
+                        body,
+                        "[返回学习笔记](../学习笔记.md#^{})\n",
+                        reading_layout::anchor(atom_id)
+                    );
+                    check_note_size(&body)?;
                 }
                 blocks.push(json!({"note_id":id,"path":path,"section":heading,"block_ordinal":ordinal,
                     "atom_id":atom_id,"atom_revision":atom["revision"],"evidence_links":atom["evidence_links"]}));
                 ordinal += 1;
             }
+        }
+        if layout.is_some() && blocks.is_empty() {
+            body.push_str("[返回学习笔记](../学习笔记.md)\n");
+            check_note_size(&body)?;
         }
         visit(RenderedNote {
             note_id: id.to_string(),
@@ -2532,7 +2573,7 @@ fn validate_export_indexes(
     }
     let body = read_text_bounded(&output.join("学习笔记.md"), MAX_NOTE_BYTES, "学习笔记")?;
     let layout = (precise && body.starts_with(reading_layout::PREFIX))
-        .then(|| ReadingLayout::new(&concepts, &atoms))
+        .then(|| ReadingLayout::new(&concepts, &atoms, &summary.sources))
         .transpose()?;
     let mut note_paths = BTreeMap::new();
     let mut declared_blocks = BTreeMap::new();
@@ -3231,7 +3272,12 @@ fn validate_export_indexes(
         validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
     }
     validate_source_index(output, run_id, summary)?;
-    validate_overview_links(&body, declared, &note_paths)?;
+    validate_overview_links(
+        &body,
+        declared,
+        &note_paths,
+        layout.as_ref().map(|_| &blocks_by_note),
+    )?;
     let mut expected_paths = canonical_expected_paths(&note_paths, precise_request(summary));
     if summary.dispositions > 0
         || page_rows
@@ -3314,10 +3360,7 @@ fn validate_precise_notes(
 ) -> Result<(), ProjectError> {
     let mut rows = notes.iter();
     let mut block_rows = blocks.iter();
-    render_notes(concepts, atoms, evidence, true, |mut note| {
-        if let Some(layout) = layout {
-            layout.apply(&mut note)?;
-        }
+    render_notes(concepts, atoms, evidence, true, layout, |note| {
         if rows.next() != Some(&note.index_entry())
             || note
                 .blocks
@@ -3614,8 +3657,9 @@ fn validate_overview_links(
     overview: &str,
     declared: &BTreeMap<String, (u64, String)>,
     note_paths: &BTreeMap<String, String>,
+    anchored_blocks: Option<&BTreeMap<String, Vec<(u64, String)>>>,
 ) -> Result<(), ProjectError> {
-    let mut unlinked: BTreeSet<_> = note_paths.values().map(String::as_str).collect();
+    let mut links = BTreeSet::new();
     let mut rest = overview;
     while let Some(start) = rest.find("](知识/") {
         let after = &rest[start + 2..];
@@ -3623,16 +3667,36 @@ fn validate_overview_links(
             .find(')')
             .ok_or_else(|| integrity("学习笔记链接缺少右括号。"))?;
         let target = &after[..end];
-        if !declared.contains_key(target) {
+        let path = target.split_once("#^").map_or(target, |(p, _)| p);
+        if !declared.contains_key(path) {
             return Err(integrity(format!("学习笔记链接指向未声明文件：{target}。")));
         }
-        if !unlinked.remove(target) {
+        if !links.insert(target) {
             return Err(integrity(format!("学习笔记链接缺失或重复：{target}。")));
         }
         rest = &after[end + 1..];
     }
-    if let Some(path) = unlinked.first() {
-        return Err(integrity(format!("学习笔记链接缺失或重复：{path}。")));
+    // Older layouts require one link per file. The reading layout requires
+    // one per (concept, claim), with a bare file link only for an empty note.
+    for (id, path) in note_paths {
+        if let Some(blocks) = anchored_blocks
+            .and_then(|map| map.get(id))
+            .filter(|b| !b.is_empty())
+        {
+            for (_, atom) in blocks {
+                let expected = format!("{path}#^{}", reading_layout::anchor(atom));
+                if !links.remove(expected.as_str()) {
+                    return Err(integrity(format!("学习笔记缺少原文定位：{expected}。")));
+                }
+            }
+        } else if !links.remove(path.as_str()) {
+            return Err(integrity(format!("学习笔记链接缺失或重复：{path}。")));
+        }
+    }
+    if let Some(target) = links.first() {
+        return Err(integrity(format!(
+            "学习笔记链接没有对应的概念或原文定位：{target}。"
+        )));
     }
     Ok(())
 }
