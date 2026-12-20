@@ -22,8 +22,8 @@ function lineAt(text,index,type) {
       body.append(document.createTextNode(preview+'…'),button('展开本行（共 '+visible.length+' 个字符单元）',()=>show(true),'plain'));
     } else {
       body.textContent=visible;
-      if(endings) body.append(make('span','  '+end,'eol'));
     }
+    if(endings) body.append(make('span','  '+end,'eol'));
   };
   show(false);
   row.append(number,body);
