@@ -106,7 +106,7 @@ fn approve(
     main: &Path,
     overlap: &Path,
     intent: Intent,
-) -> Result<(PathBuf, State, DraftBudget, Option<i64>)> {
+) -> Result<(PathBuf, State, Option<i64>)> {
     check(cfg!(windows) && !cfg!(test), "仅允许 Windows 原生生产通道")?;
     local_path(work)?;
     let root = work_root(work)?;
@@ -115,11 +115,12 @@ fn approve(
         local_path(overlap)?;
         Snapshot::approved(main, overlap)
     })?;
-    Ok((root, state, DraftBudget::open()?, resume))
+    Ok((root, state, resume))
 }
 
 pub fn status(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
-    let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
+    let (root, initial, _) = approve(work, main, overlap, Intent::Run)?;
+    let mut budget = DraftBudget::open_readonly()?;
     audit::load(&root, &initial, &mut budget)?.report(&root)
 }
 
@@ -131,7 +132,8 @@ fn local_state(
     overlap: &Path,
     expected: &str,
 ) -> Result<(PathBuf, State)> {
-    let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
+    let (root, initial, _) = approve(work, main, overlap, Intent::Run)?;
+    let mut budget = DraftBudget::open_readonly()?;
     let audit = audit::load(&root, &initial, &mut budget)?;
     let state = audit.local_edition(&root)?;
     check(
@@ -173,17 +175,43 @@ pub fn local_vault_with_reading(
     verify: bool,
     parallel: &[usize],
 ) -> Result<Value> {
+    let (root, state) = selected(work, main, overlap, output, expected, parallel)?;
+    if verify {
+        vault::verify(&state, output)
+    } else {
+        vault::export(&state, &root, output)
+    }
+}
+
+fn selected(
+    work: &Path,
+    main: &Path,
+    overlap: &Path,
+    output: &Path,
+    expected: &str,
+    parallel: &[usize],
+) -> Result<(PathBuf, State)> {
     validate_reading_ids(parallel)?;
     local_path(output)?;
     let (root, mut state) = local_state(work, main, overlap, expected)?;
     if !parallel.is_empty() {
         state.select_reading(parallel)?;
     }
-    if verify {
-        vault::verify(&state, output)
-    } else {
-        vault::export(&state, &root, output)
-    }
+    Ok((root, state))
+}
+
+/// Explicit, read-only view of an existing local edition. The caller holds
+/// live.lock. Ordinary verify/status replies never include the text.
+pub fn local_read(
+    work: &Path,
+    main: &Path,
+    overlap: &Path,
+    output: &Path,
+    expected: &str,
+    parallel: &[usize],
+) -> Result<Value> {
+    let (_, state) = selected(work, main, overlap, output, expected, parallel)?;
+    vault::read(&state, output)
 }
 
 fn recover(work: &Path, initial: &State, budget: &mut DraftBudget) -> Result<Value> {
@@ -200,7 +228,8 @@ fn recover(work: &Path, initial: &State, budget: &mut DraftBudget) -> Result<Val
 }
 
 pub fn recheck(work: &Path, main: &Path, overlap: &Path) -> Result<Value> {
-    let (root, initial, mut budget, _) = approve(work, main, overlap, Intent::Run)?;
+    let (root, initial, _) = approve(work, main, overlap, Intent::Run)?;
+    let mut budget = DraftBudget::open()?;
     recover(&root, &initial, &mut budget)
 }
 
@@ -318,7 +347,8 @@ pub fn run(work: &Path, main: &Path, overlap: &Path, limit: u32, resume: bool) -
 }
 
 fn run_live(work: &Path, main: &Path, overlap: &Path, limit: u32, intent: Intent) -> Result<Value> {
-    let (root, initial, mut budget, resume) = approve(work, main, overlap, intent)?;
+    let (root, initial, resume) = approve(work, main, overlap, intent)?;
+    let mut budget = DraftBudget::open()?;
     let credential = std::env::var("NOETOME_DIESW_API_KEY").map_err(|_| "受控子进程凭据缺失")?;
     let result = drive(
         &root,
@@ -369,7 +399,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value> {
             )
         }
         (
-            Some("local-export" | "local-verify"),
+            Some("local-export" | "local-verify" | "local-read"),
             [work, main, overlap, output, digest, options @ ..],
         ) => {
             let parallel = selection::parse(options)?;
@@ -379,7 +409,22 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value> {
             for path in [work, Path::new(main), Path::new(overlap), Path::new(output)] {
                 local_path(path)?;
             }
-            let _lock = lock(&work_root(work)?)?;
+            let root = work_root(work)?;
+            if action == "local-read" {
+                let path = root.join("live.lock");
+                crate::compile_identity::identity(&path)?;
+                let file = fs::File::open(path)?;
+                file.try_lock().map_err(|_| "本工作目录已有执行者")?;
+                return local_read(
+                    work,
+                    Path::new(main),
+                    Path::new(overlap),
+                    Path::new(output),
+                    digest.to_str().ok_or("本地编排摘要无效")?,
+                    &parallel,
+                );
+            }
+            let _lock = lock(&root)?;
             local_vault_with_reading(
                 work,
                 Path::new(main),

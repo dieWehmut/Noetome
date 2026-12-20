@@ -327,7 +327,7 @@ pub fn verify(work: &Path, output: &Path) -> Result<Value> {
     vault::verify(&store::open(work)?, output)
 }
 
-const HELP: &str = "noetome draft example atlas|echo|context <新工作目录>（内置多来源工程样例，不调用模型）\nnoetome draft init <新工作目录> <原项目> <run> [<重叠项目> <run>]\nnoetome draft status|next|identities <工作目录>\nnoetome draft apply|correct <工作目录> <响应.json>\nnoetome draft undo <工作目录> <head>\nnoetome draft export|verify <工作目录> <隔离 Vault>\nnoetome draft live run|resume <工作目录> <次数> <主项目> <重叠项目>\nnoetome draft live status|recheck <工作目录> <主项目> <重叠项目>\nnoetome draft live pause <工作目录>\nnoetome draft live local-pairs <工作目录> <主项目> <重叠项目> <编排摘要>\nnoetome draft live local-export|local-verify <工作目录> <主项目> <重叠项目> <隔离 Vault> <编排摘要> [--parallel <成员编号,成员编号…>]\n仅 Windows live run/resume 调用模型。均待人工复核。";
+const HELP: &str = "noetome draft example atlas|echo|context <新工作目录>（内置多来源工程样例，不调用模型）\nnoetome draft init <新工作目录> <原项目> <run> [<重叠项目> <run>]\nnoetome draft status|next|identities <工作目录>\nnoetome draft apply|correct <工作目录> <响应.json>\nnoetome draft undo <工作目录> <head>\nnoetome draft export|verify <工作目录> <隔离 Vault>\nnoetome draft live run|resume <工作目录> <次数> <主项目> <重叠项目>\nnoetome draft live status|recheck <工作目录> <主项目> <重叠项目>\nnoetome draft live pause <工作目录>\nnoetome draft live local-pairs <工作目录> <主项目> <重叠项目> <编排摘要>\nnoetome draft live local-export|local-verify|local-read <工作目录> <主项目> <重叠项目> <隔离 Vault> <编排摘要> [--parallel <成员编号,成员编号…>]\nlocal-read 向本机标准输出返回含原文的待审快照，请勿写入公共日志。仅 Windows live run/resume 调用模型。均待人工复核。";
 
 pub fn execute(args: &[OsString]) -> Result<String> {
     let Some((verb, rest)) = args.split_first() else {

@@ -37,6 +37,10 @@ pub(super) struct Snapshot {
     // Rebuilt from the pinned page revisions, never read from saved JSON.
     #[serde(skip)]
     pub shared: BTreeSet<(usize, String)>,
+    // Only the read-only import of the two pinned runs supplies page context.
+    // This never changes a stored projection, provider input, or Vault file.
+    #[serde(skip)]
+    pub originals: BTreeMap<(String, usize), std::sync::Arc<str>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -326,6 +330,12 @@ impl Reader {
                 "原页身份不符",
             )?;
             let content = text(&original["text"])?;
+            check(
+                data.originals
+                    .insert((run.to_owned(), page), content.into())
+                    .is_none(),
+                "来源页重复",
+            )?;
             let units: Vec<Value> = serde_json::from_str(&raw)?;
             let mut offset = 0;
             for (ordinal, unit) in units.iter().enumerate() {

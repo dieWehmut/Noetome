@@ -7,6 +7,7 @@ mod audit;
 mod guide;
 mod layout;
 mod materials;
+mod reader;
 mod risks;
 use layout::Layout;
 #[cfg(test)]
@@ -606,6 +607,20 @@ fn render_layout(state: &State, layout: Layout) -> Result<Notes> {
 }
 
 pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
+    verified(state, output, |_, _, report| Ok(report))
+}
+
+pub(super) fn read(state: &State, output: &Path) -> Result<Value> {
+    verified(state, output, reader::document)
+}
+
+// The reader must see the same projection (including legacy layouts) and
+// bytes as the audit. Never reopen files to infer claims from Markdown.
+fn verified(
+    state: &State,
+    output: &Path,
+    consume: impl FnOnce(&State, &Notes, Value) -> Result<Value>,
+) -> Result<Value> {
     let root = files::directory(output)?;
     let mut expected = render(state)?;
     // Older layouts omit markers, one file hash and possibly blank page
@@ -643,7 +658,7 @@ pub(super) fn verify(state: &State, output: &Path) -> Result<Value> {
     check(actual.len() == expected.len(), "导出缺文件")?;
     let report = audit::check_notes(projection, &actual)?;
     check(actual == expected, "正文、证据或清单已改变")?;
-    Ok(report)
+    consume(projection, &actual, report)
 }
 
 pub(super) fn export(state: &State, work: &Path, output: &Path) -> Result<Value> {
