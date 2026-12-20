@@ -1,6 +1,6 @@
-# Noetome 0.2 Windows 11 x64 操作指南
+# Noetome 0.3 Windows 11 x64 操作指南
 
-本指南对应 0.2.0 的「真实 PDF → 持久整书任务 → 未核验知识 → 新 Obsidian Vault」流程。安装包包含桌面程序、CLI、锁定的 PDF Python 环境、运行库、模型辅助程序和离线作者样例，无需另装 Rust、Node 或 Python。具体构建的源提交、安装器摘要和实际验证范围，以随包 `delivery.json`、`SHA256SUMS.txt` 及 Release 说明为准。
+本指南适用于 0.3.0。程序包含桌面端、CLI、PDF 运行环境和离线作者样例，无需另装 Rust、Node 或 Python。构建版本和源提交见 `payload-manifest.json`。如使用安装版，另见 `delivery.json`、`SHA256SUMS.txt` 及相应的发行说明。
 
 ## 第一次用，先试两页
 
@@ -18,7 +18,7 @@
 ## 安装与离线自检
 
 1. 将安装包和 SHA256SUMS.txt 下载到本机。在 PowerShell 执行 `Get-FileHash -Algorithm SHA256 -LiteralPath '安装包完整路径'`，与下载清单比对。
-2. 双击 Noetome-0.2.0-…-windows11-x64-setup.exe，按安装向导操作。默认安装到当前用户目录，从开始菜单中的 Noetome 快捷方式启动桌面。本测试包没有 Noetome 代码签名证书；Windows 若显示发布者未知，请先核对下载来源和摘要。
+2. 双击对应版本的 Windows 安装程序，按安装向导操作。默认安装到当前用户目录，从开始菜单中的 Noetome 快捷方式启动桌面。本测试包没有 Noetome 代码签名证书；Windows 若显示发布者未知，请先核对下载来源和摘要。
 3. 在「运行检查」点击「运行离线样例」。结果应给出新的测试输出目录和 Vault 路径。该流程使用作者 fixture，模型调用和网络请求均为 0，只验证安装与本地编译链。
 
 samples/single-page.pdf 是可提取文字的作者 PDF，samples/scanned-page.pdf 是扫描状态样例，二者不代表真实模型质量。payload-manifest.json 记录安装资源摘要，runtime-receipt.json 记录 PDF 环境来源和版本。
@@ -67,7 +67,7 @@ samples/single-page.pdf 是可提取文字的作者 PDF，samples/scanned-page.p
 4. 阅读处理范围.md 和处理范围.json，核对全物理页分母、确认/失败/未处理片段及待 OCR 问题。部分结果不会显示成整书已完成。
 5. .noetome-index/ 保存知识、证据、全部页面和片段、来源与笔记块索引；export-manifest.json 记录导出文件的实读摘要和字节数。私人原始 PDF 不自动复制进 Vault。来源原件与完整运行材料保存在原项目中，桌面证据入口可以重查。
 
-首次使用新的测试 Vault，不选择正在使用的生产 Vault。导出只是未核验结果的阅读副本；人工修改后的 Vault 不作为后续自动覆盖目标。分享前检查正文、原文引用和索引中是否包含私人资料。
+首次使用请选择新的测试 Vault，避开正在使用的生产 Vault。导出只是未核验结果的阅读副本；人工修改后的 Vault 不作为后续自动覆盖目标。分享前检查正文、原文引用和索引中是否包含私人资料。
 
 ## 卸载与反馈
 
