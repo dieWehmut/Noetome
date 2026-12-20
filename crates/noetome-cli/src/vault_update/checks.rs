@@ -18,12 +18,16 @@ pub(super) fn check_external_file(
             .ok_or_else(|| argument("独立审阅文件没有父目录。"))?,
     )?;
     if parent.starts_with(&root) {
-        return Err(argument("计划与批准文件请保存在托管根之外。"));
+        return Err(argument(
+            "请将计划、预览、逐项意见和批准文件放在托管根之外。",
+        ));
     }
     if let Some(path) = candidate {
         let source = folder(path)?;
         if source.starts_with(&root) || root.starts_with(&source) || parent.starts_with(&source) {
-            return Err(argument("候选目录须与托管根分离，计划与批准请另选目录。"));
+            return Err(argument(
+                "候选目录须与托管根分离。请将计划、预览、逐项意见和批准文件放在两者之外。",
+            ));
         }
     }
     Ok(())

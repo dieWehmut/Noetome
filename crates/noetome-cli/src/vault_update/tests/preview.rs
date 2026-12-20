@@ -229,3 +229,24 @@ fn excess_line_count_reports_a_limit_without_truncating_or_writing() {
     assert_eq!(snapshot(&root), before);
     assert!(!out.exists());
 }
+
+#[test]
+fn preview_rejects_plan_inside_vault_and_keeps_outside_original_usable() {
+    let (base, root, plan, _) = super::decisions::two();
+    let inside = root.join(VAULT).join("copied-plan.json");
+    fs::copy(&plan, &inside).unwrap();
+    let before = snapshot(&root);
+    let blocked = base.join("blocked.html");
+    assert_eq!(
+        review(&root, &inside, &blocked).unwrap_err().code(),
+        "VAULT_ARGUMENT"
+    );
+    assert!(!blocked.exists());
+    assert_eq!(snapshot(&root), before);
+
+    let preview = base.join("preview.html");
+    review(&root, &plan, &preview).unwrap();
+    assert!(preview.exists());
+    assert_eq!(read_page(&preview).1["manual_count"], 2);
+    assert_eq!(snapshot(&root), before);
+}

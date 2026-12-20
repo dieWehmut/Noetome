@@ -106,10 +106,9 @@ fn invalid() -> ProjectError {
 }
 
 pub(super) fn load(path: &Path) -> Result<Decisions, ProjectError> {
-    let path = resolve_caller_path(path)?;
-    project::check_components(&path)?;
-    project::checked_file(&path)?;
-    let bytes = read_bounded(&path, MAX_PLAN_BYTES)?;
+    project::check_components(path)?;
+    project::checked_file(path)?;
+    let bytes = read_bounded(path, MAX_PLAN_BYTES)?;
     serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
 

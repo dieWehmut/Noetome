@@ -44,3 +44,27 @@ fn plan_inside_vault_cannot_be_approved() {
     assert!(!approval.exists());
     assert_eq!(snapshot(&root), before);
 }
+
+#[test]
+fn reviewed_decisions_inside_vault_are_rejected_and_can_approve_outside() {
+    let (base, root, plan, decisions) = super::decisions::two();
+    let bytes = serde_json::to_vec(&decisions).unwrap();
+    let inside = root.join(VAULT).join("review-decisions.json");
+    assert!(!inside.exists());
+    fs::write(&inside, &bytes).unwrap();
+    let approval = base.join("approval.json");
+    let before = snapshot(&root);
+    assert_eq!(
+        approve_reviewed(&root, &plan, &inside, &approval)
+            .unwrap_err()
+            .code(),
+        "VAULT_ARGUMENT"
+    );
+    assert!(!approval.exists());
+    assert_eq!(snapshot(&root), before);
+
+    let outside = base.join("review-decisions.json");
+    fs::write(&outside, &bytes).unwrap();
+    approve_reviewed(&root, &plan, &outside, &approval).unwrap();
+    assert!(approval.exists());
+}

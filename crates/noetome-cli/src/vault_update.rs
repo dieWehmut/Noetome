@@ -327,6 +327,7 @@ fn checked_plan(
     store: &VaultStore,
     plan: &Path,
     output: &Path,
+    decisions: Option<&Path>,
 ) -> Result<CheckedPlan, ProjectError> {
     let plan_path = resolve_caller_path(plan)?;
     project::checked_file(&plan_path)?;
@@ -391,7 +392,9 @@ fn checked_plan(
         ));
     }
     ensure_available(store, None)?;
-    checks::check_plan_scope(store, &payload, &[&plan_path, output])?;
+    let mut external = vec![plan_path.as_path(), output];
+    external.extend(decisions);
+    checks::check_plan_scope(store, &payload, &external)?;
     manual::require_open(store, &view.plan_sha256)?;
     if payload.owner_sha256 != store.owner_sha256() {
         return Err(stale("所有权记录 owner.json 在 plan 之后发生了变化"));
@@ -437,8 +440,10 @@ fn approve_inner(
     let store = VaultStore::open(root)?;
     store.require_baseline()?;
     let _lock = store.lock()?;
-    let CheckedPlan { id, payload, .. } = checked_plan(&store, plan, &approval_path)?;
-    let reviewed = decisions.map(manual::load).transpose()?;
+    let decisions = decisions.map(resolve_caller_path).transpose()?;
+    let CheckedPlan { id, payload, .. } =
+        checked_plan(&store, plan, &approval_path, decisions.as_deref())?;
+    let reviewed = decisions.as_deref().map(manual::load).transpose()?;
     manual::submit(&store, &payload, &id, reviewed.as_ref())?;
     let mut approved_deletions: Vec<String> = payload
         .entries

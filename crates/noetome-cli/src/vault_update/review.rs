@@ -204,7 +204,7 @@ pub fn review(root: &Path, plan: &Path, output: &Path) -> Result<String, Project
         payload,
         origins,
         staged,
-    } = checked_plan(&store, plan, &path)?;
+    } = checked_plan(&store, plan, &path, None)?;
     let data = preview(&store, &id, &payload, &origins, staged)?;
     let html = page::render(&data)?;
     // 较大的对照可能耗时。生成后重新核实现场和候选，不能把过时的字节当作当前原件。
