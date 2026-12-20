@@ -323,13 +323,6 @@ impl WorkbenchState {
             self.profile_operation("Status", false, &cancel)
         }
     }
-    pub fn compile_create(
-        &self,
-        project: &Path,
-        source_ids: &[String],
-    ) -> Result<noetome_cli::production_compile::RunSummary, String> {
-        self.compile_create_scoped(project, source_ids, None)
-    }
     pub fn compile_create_scoped(
         &self,
         project: &Path,
@@ -1054,6 +1047,18 @@ impl CommandWrapper for JobObserver {
         Ok(child)
     }
 }
+// A launcher such as PowerShell 7 can pass a module path that shadows the
+// Windows PowerShell 5.1 security cmdlets. Only the child helper gets its
+// own native module directory. No change to the app, user's shell or CLI.
+fn use_native_modules(command: &mut std::process::Command) {
+    let exe = Path::new(command.get_program());
+    if exe.file_name() == Some(std::ffi::OsStr::new("powershell.exe"))
+        && let Some(directory) = exe.parent()
+    {
+        command.env("PSModulePath", directory.join("Modules"));
+    }
+}
+
 fn run_bounded(
     program: &Path,
     args: &[OsString],
@@ -1075,6 +1080,7 @@ fn run_bounded_with_revision(
         return Err("DESKTOP_CANCELLED：已取消，未启动子进程。".into());
     }
     let mut wrap = CommandWrap::with_new(program, |command| {
+        use_native_modules(command);
         if let Some(revision) = pause_revision {
             command.env(
                 noetome_cli::production_compile::PAUSE_REVISION_ENV,
@@ -1996,6 +2002,38 @@ finally { $handles | ForEach-Object { [void][NoetomeHeldProcessProbe]::CloseHand
     fn native_descendants_finish_before_timeout_returns() {
         native_tree_cleanup("timeout");
     }
+    #[test]
+    fn powershell_helpers_do_not_inherit_another_runtime_module_directory() {
+        for exe in ["powershell.exe", "noetome.exe"] {
+            let program = Path::new("native").join(exe);
+            let mut command = std::process::Command::new(&program);
+            command.env("PSModulePath", "wrong-runtime");
+            use_native_modules(&mut command);
+            let (_, modules) = command
+                .get_envs()
+                .find(|(name, _)| *name == "PSModulePath")
+                .unwrap();
+            let expected = if exe == "powershell.exe" {
+                Path::new("native").join("Modules")
+            } else {
+                PathBuf::from("wrong-runtime")
+            };
+            assert_eq!(modules, Some(expected.as_os_str()));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_helper_resolves_current_user_profile_cmdlets_without_a_real_key() {
+        let mut command = std::process::Command::new(powershell().unwrap());
+        command.env("PSModulePath", "wrong-runtime");
+        use_native_modules(&mut command);
+        let output = command.args(["-NoProfile","-NonInteractive","-Command",
+            "$ErrorActionPreference='Stop'; $s=ConvertTo-SecureString -AsPlainText 'demo' -Force; if($s.Length -ne 4){exit 1}"])
+            .output().unwrap();
+        assert!(output.status.success());
+    }
+
     #[test]
     fn prestart_cancellation_does_not_spawn_even_a_missing_binary() {
         let flag = Arc::new(AtomicBool::new(true));

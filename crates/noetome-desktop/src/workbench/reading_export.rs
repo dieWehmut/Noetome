@@ -116,7 +116,9 @@ impl WorkbenchState {
 fn open_target(target: OsString) -> Result<(), String> {
     // Pass the validated target as data. PowerShell never parses its contents.
     use std::os::windows::process::CommandExt;
-    let status = std::process::Command::new(powershell()?)
+    let mut command = std::process::Command::new(powershell()?);
+    use_native_modules(&mut command);
+    let status = command
         .args(["-NoProfile","-NonInteractive","-Command",
             "$ErrorActionPreference='Stop'; $p=New-Object System.Diagnostics.ProcessStartInfo; $p.UseShellExecute=$true; $p.FileName=$env:NOETOME_READING_TARGET; [void][System.Diagnostics.Process]::Start($p)"])
         .env("NOETOME_READING_TARGET",target)

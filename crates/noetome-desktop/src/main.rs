@@ -74,6 +74,9 @@ fn runtime_info() -> RuntimeInfo {
             "compile.query",
             "compile.evidence",
             "compile.export",
+            "compile.policy",
+            "compile.read_export",
+            "study_export.open",
         ],
         cli_help: noetome_cli::HELP,
     }
@@ -881,6 +884,9 @@ mod tests {
                 "compile.query",
                 "compile.evidence",
                 "compile.export",
+                "compile.policy",
+                "compile.read_export",
+                "study_export.open",
             ]
         );
         assert_eq!(info.cli_help, cli_preview("help").unwrap());
