@@ -33,7 +33,7 @@ class ExampleDraftTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="noetome-authored-")
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
-        for k in ("atlas", "echo"):
+        for k in ("atlas", "echo", "context"):
             run("example", k, cls.root / k)
             run("export", cls.root / k, cls.root / (k + "-vault"))
 
@@ -53,6 +53,55 @@ class ExampleDraftTests(unittest.TestCase):
                 self.assertEqual(len(run("identities", work)["items"]), raw-1)
                 with self.assertRaises(ValueError):
                     verify("echo" if key == "atlas" else "atlas", vault)
+
+    def test_incomplete_scopes_are_isolated_but_known_differences_remain(self):
+        work, vault = self.root / "context", self.root / "context-vault"
+        result = verify("context", vault)
+        product = run("verify", work, vault)
+        for field in ("covered", "concepts", "isolated", "evidence", "files", "links", "human_review"):
+            self.assertEqual(product[field], result[field], field)
+        self.assertEqual((result["raw"], result["covered"], result["concepts"], result["isolated"]),
+                         (13, 7, 6, 6))
+        self.assertEqual((result["relations"], result["insufficient"], result["conflicts"]), (1, 2, 1))
+        self.assertEqual((result["links"], result["blocks"], result["evidence"]), (101, 41, 13))
+        self.assertIsNone(run("next", work))
+        self.assertEqual(run("status", work)["forecast"], {"requests": 0, "reserve": 0})
+        self.assertEqual(len(run("identities", work)["items"]), 13)
+
+    def test_scope_uncertainty_is_not_a_contradiction(self):
+        folder = shutil.copytree(self.root / "context-vault", self.root / "context-conflict")
+        manifest_path = folder / "对账.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        missing = "缺证，无法确定适用条件或时期是否相同"
+        conflict = "同一条件下说法冲突，双方待核"
+        groups = manifest["coordination"]["groups"]
+        [false_label] = [member[1:] for _, members in groups for member in members if member[1] == "conflict"]
+        affected = set()
+        for head, members in groups:
+            for member in members:
+                if member[1] == "insufficient":
+                    affected.update((head, member[0]))
+                    member[1:] = false_label
+        self.assertEqual(len(affected), 4)
+        for index in affected:
+            entry = manifest["claims"][index - 1]
+            self.assertEqual(entry["result"], {"risk": missing})
+            entry["result"] = {"risk": conflict}
+
+        def links():
+            return inspect_links({p.name: p.read_text(encoding="utf-8") for p in sorted(folder.glob("*.md"))})
+
+        before = links()
+        risk = folder / "风险清单.md"
+        text = risk.read_text(encoding="utf-8")
+        self.assertEqual((text.count("对照缺证项"), text.count(missing), text.count(conflict)), (4, 4, 2))
+        risk.write_bytes(text.replace(missing, conflict).replace("对照缺证项", "对照冲突项").encode())
+        manifest["files"][risk.name] = hashlib.sha256(risk.read_bytes()).hexdigest()
+        manifest_path.write_bytes(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode())
+        self.assertEqual(links(), before)
+        with self.assertRaises(ValueError):
+            verify("context", folder)
+        run("verify", self.root / "context", folder, success=False)
 
     def test_cannot_reuse_existing_or_unapproved_input(self):
         work, vault = self.root / "atlas", self.root / "atlas-vault"

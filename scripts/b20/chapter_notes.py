@@ -104,7 +104,10 @@ def check_notes(key, book, expected, m, notes, names, stable, proof):
     for s in m["input"]["sources"]:
         source.append(f"{s['scope']['display_name']} · {s['scope']['source_sha256']} · {s['run']}")
     risk = ["[[首页]] · 以下内容仅供定位，不能作为正文依据。图表、公式、版面及缺字须对照原书核验。"]
-    peers = {x: y for a, b in expected["conflicts"] for x, y in ((a, b), (b, a))}
+    peers = {}
+    for pairs, label in [(expected["conflicts"], "冲突"), (expected.get("insufficient", ()), "缺证")]:
+        for a, b in pairs:
+            peers[a], peers[b] = (b, label), (a, label)
     for cid, n in ids.items():
         row, item = raw[cid], m["input"]["candidates"][n-1]
         e, name, number = item["evidence"][0], row["name"], row["page"]
@@ -122,8 +125,8 @@ def check_notes(key, book, expected, m, notes, names, stable, proof):
             reason = m["claims"][n-1]["result"]["risk"]
             dest = f"[[来源索引#^a-{n}|原主张]]"
             if cid in peers:
-                other = peers[cid]
-                dest += f" · [[风险清单#^{stable[other]}|对照冲突项 {ids[other]}]]"
+                other, label = peers[cid]
+                dest += f" · [[风险清单#^{stable[other]}|对照{label}项 {ids[other]}]]"
             risk.append(f"**隔离 {n}** {name} · {row['text']}{_limits(row)} **原因** {reason} {dest} {ref(cid)}")
     _compare(note("来源索引"), source, "来源索引")
     risk.append("## 原始失败、缺回执和未入库候选")

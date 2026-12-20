@@ -1,4 +1,4 @@
-"""Independent acceptance of the two offline examples. Never opens a work DB."""
+"""Independent acceptance of the offline examples. Never opens a work DB."""
 
 import argparse
 import hashlib
@@ -25,6 +25,8 @@ PINS = {
               "fe4fc6d65665f40378272120e5c4afa6dff2cc9c6524e8e137b602767cb519fc"),
     "echo": ("a0faf088a5454bcfeaad334f245f08d4ae1f62a18b1c17905f414d90abd19e0f",
              "4cb2d98d03c9723f43bb61987cc600825f241625c0a4202e103b2153d241460f"),
+    "context": ("c9f155c529659a31274a487589297bcc04e17765b3f49947de9012bcbb5c1b19",
+                "4047220a59d3a3c7c489559e7afae4b41136c86fa641470eeb04b82712d83576"),
 }
 
 
@@ -104,7 +106,9 @@ def check_plan(expected, numbers, m):
     plan = [[heads[t["id"]], [numbers[cid] for cid in t["roots"]], [heads[h] for h in t["after"]]]
             for t in expected["topics"]]
     check(m["plan"]["topics"], plan, "主题、代表、成员或先修顺序不符")
-    relations = [*expected["members"], *([a, b, "conflict"] for a, b in expected["conflicts"])]
+    relations = [*expected["members"],
+                 *([a, b, "conflict"] for a, b in expected["conflicts"]),
+                 *([a, b, "insufficient"] for a, b in expected.get("insufficient", ()))]
     grouped = {}
     for a, b, kind in relations:
         grouped.setdefault(numbers[a], []).append([numbers[b], kind])
@@ -113,7 +117,7 @@ def check_plan(expected, numbers, m):
         for _, _, reason in members:
             require(isinstance(reason, str) and len(re.findall("[一-龥]", reason)) >= 4, "协调缺少依据")
         actual.append([head, [[cid, kind] for cid, kind, _ in members]])
-    check(actual, sorted(grouped.items()), "重复、互补、时序、条件或冲突关系不符")
+    check(actual, sorted(grouped.items()), "重复、互补、时序、条件、冲突或缺证关系不符")
     for packet in ("coordination", "plan"):
         require(re.fullmatch(r"[0-9a-f]{16}", m[packet]["ticket"]), "缺少批次票据")
 
@@ -125,7 +129,12 @@ def check_dispositions(key, book, expected, m, names):
     destinations = {cid: names[t["id"]] for t in expected["topics"] for cid in t["roots"]}
     parents = {cid: cid for cid in destinations}
     parents.update({b: a for a, b, _ in expected["members"]})
-    risks = {**expected["risks"], **{cid: "conflict" for pair in expected["conflicts"] for cid in pair}}
+    risks = dict(expected["risks"])
+    for pairs, kind in [(expected["conflicts"], "conflict"), (expected.get("insufficient", ()), "insufficient")]:
+        for pair in pairs:
+            for cid in pair:
+                require(cid not in risks, "重复的风险处置")
+                risks[cid] = kind
     require(set(rows) == set(parents) | set(risks) and set(parents).isdisjoint(risks), "处置分母")
     check([r["id"] for r in book["candidates"] if not r["line"]], expected["unlocated"], "缺定位")
     check([[s["id"], n] for s in book["sources"] for n, p in enumerate(s["pages"], 1) if not p],
@@ -155,6 +164,7 @@ def check_dispositions(key, book, expected, m, names):
             "formula": ("formula", "公式与适用条件待核", "公式与适用条件待核"),
             "unsupported": ("unrelated", "定位存在，但原段不支持该段摘录", "定位存在，但原段不支持该段摘录"),
             "conflict": ("ok", "", "同一条件下说法冲突，双方待核"),
+            "insufficient": ("ok", "", "缺证，无法确定适用条件或时期是否相同"),
         }[risks.get(cid)]
         quote = item["evidence"][0]["quote"]
         require((r["text"] == quote) == (verdict != "unrelated"), "摘录支持关系不符")
@@ -195,7 +205,8 @@ def _verify(key, vault):
                 raw=len(book["candidates"]), stored=len(stable), isolated=m["status"]["isolated"],
                 unlocated=len(expected["unlocated"]), failed=len(book["failures"]), covered=m["covered"],
                 concepts=m["status"]["concepts"], topics=len(names), relations=len(expected["members"]),
-                conflicts=len(expected["conflicts"]), files=len(files)+1, evidence=len(proof),
+                conflicts=len(expected["conflicts"]), insufficient=len(expected.get("insufficient", ())),
+                files=len(files)+1, evidence=len(proof),
                 links=links["links"], blocks=links["blocks"])
 
 
