@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+mod chapter;
 mod files;
 mod import;
 pub mod live;
