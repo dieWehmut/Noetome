@@ -1,4 +1,4 @@
-import type { CompileRun } from "./compileTypes.ts";
+import { compileStatusLabel, isCompileBudgetStopped, type CompileRun } from "./compileTypes.ts";
 import type { CorpusSource } from "./corpusTypes.ts";
 
 export interface GuideProgress {
@@ -15,7 +15,10 @@ function parseMessage(source: CorpusSource): string {
   if (source.blank_pages > 0) notes.push(`空白 ${source.blank_pages}页`);
   if (source.failed_pages > 0) notes.push(`失败 ${source.failed_pages}页`);
   if (source.review_pages > 0) notes.push(`待复核 ${source.review_pages}页`);
-  if (notes.length > 0) return notes.join("，");
+  return [parseStatus(source), ...notes].join("，");
+}
+
+function parseStatus(source: CorpusSource): string {
   switch (source.status) {
     case "acquiring": return "正在保存原件";
     case "queued": return "等待本地解析";
@@ -41,26 +44,15 @@ function runMessage(run: CompileRun, preparing: boolean): string {
   if (run.units_failed > 0) notes.push(`失败片段 ${run.units_failed}`);
   if ((run.rejected_candidates ?? 0) > 0) notes.push(`驳回候选 ${run.rejected_candidates}`);
   if (!preparing && !notes.length && run.unresolved_pages > 0) notes.push(`待核对 ${run.unresolved_pages} 页`);
-  if (notes.length > 0) return notes.join("，");
-  if (run.status === "queued") return "等待开始";
-  if (run.status === "paused") return "已暂停";
-  if (run.status === "cancelled") return "已取消";
-  if (run.status === "failed") return "处理失败";
-  if (run.status === "blocked") return "等待解决问题";
-  if (run.status === "budget_exhausted") return "预算不足";
-  if (run.status.startsWith("budget")) return "预算待处理";
-  if (run.status === "interrupted") return "运行已中断";
-  if (run.status === "needs_review") return "等待复核";
-  if (preparing) return "准备所选页面";
-  if (run.status === "completed_with_issues") return "处理结束，仍有问题待核验";
-  if (["completed", "succeeded", "ready"].includes(run.status)) return "处理结束，科学质量未核验";
-  return "处理中，科学质量未核验";
+  const status = isCompileBudgetStopped(run) ? "用量超限，已停止" : compileStatusLabel[run.status] || "状态待确认";
+  return [status, ...notes].join("，");
 }
 
 export function runProgress(run: CompileRun): GuideProgress {
-  const hasRequestData = run.units_total > 0 || run.units_confirmed > 0 || run.units_failed > 0;
-  const preparing = !hasRequestData && (run.status === "queued" || run.status === "preparing" || run.prepared_pages < run.selected_pages || /prepar/i.test(run.stage));
+  // The number of fragments can grow while the remaining pages are prepared.
+  const preparing = run.status === "preparing" ||
+    (run.prepared_pages < run.selected_pages && (run.units_total === 0 || /prepar/i.test(run.stage)));
   return preparing
     ? { label: "准备所选页", done: run.prepared_pages, total: run.selected_pages, unit: "页", message: runMessage(run, true) }
-    : { label: "请求处理", done: run.units_confirmed + run.units_failed, total: run.units_total, unit: "片段", message: runMessage(run, false) };
+    : { label: "已确认片段", done: run.units_confirmed, total: run.units_total, unit: "片段", message: runMessage(run, false) };
 }

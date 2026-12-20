@@ -215,7 +215,7 @@ export default function useCorpus(project: ProjectSummary | null) {
     }
   }
 
-  return { path: dataIsCurrent ? path : "", choosePath, preflight: dataIsCurrent ? preflight : null,
+  return { projectReady: dataIsCurrent, path: dataIsCurrent ? path : "", choosePath, preflight: dataIsCurrent ? preflight : null,
     sources: dataIsCurrent ? sources : [], selected, selectSource, pages: dataIsCurrent && pages?.source_id === selectedId && pages.offset === offset ? pages : null, offset, setOffset,
     pageSize: PAGE_SIZE, inputBusy, listBusy, pagesBusy, error, listError, pagesError, notice,
     runningIds, pauseIds, pickPdf, checkPdf, importPdf, processSource, pauseSource, refreshList, refreshPages };

@@ -43,16 +43,31 @@ class GuideProgressTest(unittest.TestCase):
         run.update(status="running", prepared_pages=3, units_total=5)
         self.assertIn("待核对 3 页", call("runProgress", run)["message"])
 
+    def test_partial_preparation_and_failed_fragments_do_not_inflate_success(self):
+        run = {"status": "preparing", "prepared_pages": 4, "selected_pages": 10, "stage": "prepare",
+               "units_total": 2, "units_confirmed": 0, "units_failed": 0}
+        progress = call("runProgress", run)
+        self.assertEqual((progress["done"], progress["total"], progress["unit"]), (4, 10, "页"))
+        run.update(status="paused", stage="extract", prepared_pages=10, units_total=10, units_confirmed=7, units_failed=3)
+        progress = call("runProgress", run)
+        self.assertEqual((progress["done"], progress["total"], progress["label"]), (7, 10, "已确认片段"))
+        self.assertIn("已暂停", progress["message"])
+        self.assertIn("失败片段 3", progress["message"])
+        run.update(status="failed")
+        self.assertIn("处理失败", call("runProgress", run)["message"])
+        run.update(status="budget_stop")
+        self.assertIn("已停止", call("runProgress", run)["message"])
+
     def test_run_progress_counts_paused_and_unknown_total(self):
         cases = [
             ({"status": "preparing", "prepared_pages": 2, "selected_pages": 5,
               "units_total": 0, "units_confirmed": 0, "units_failed": 0, "stage": ""}, (2, 5, "页")),
             ({"status": "running", "units_total": 10, "units_confirmed": 6, "units_failed": 2,
-              "prepared_pages": 0, "selected_pages": 0, "stage": ""}, (8, 10, "片段")),
+              "prepared_pages": 0, "selected_pages": 0, "stage": ""}, (6, 10, "片段")),
             ({"status": "paused", "units_total": 10, "units_confirmed": 4, "units_failed": 0,
               "prepared_pages": 0, "selected_pages": 0, "stage": ""}, (4, 10, "片段")),
             ({"status": "running", "units_total": 0, "units_confirmed": 3, "units_failed": 1,
-              "prepared_pages": 0, "selected_pages": 0, "stage": ""}, (4, 0, "片段")),
+              "prepared_pages": 0, "selected_pages": 0, "stage": ""}, (3, 0, "片段")),
         ]
         for run, expected in cases:
             with self.subTest(expected=expected):

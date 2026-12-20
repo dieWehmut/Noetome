@@ -50,6 +50,17 @@ class GuideEvidenceTest(unittest.TestCase):
         expected.update(before="\ufeff开头🌸引文：证据甲。重复：", after="。尾巴", start=43, end=52)
         self.assertEqual(passage(result, run, expected_id), {"ok": True, "value": expected})
 
+    def test_rejects_changed_or_missing_pdf_fingerprint_even_when_quote_is_identical(self):
+        result, run, expected_id = make_case()
+        run["sources"][0]["source_sha256"] = "b" * 64
+        for digest in [None, "", "b" * 63, "a" * 64, "g" * 64]:
+            with self.subTest(fingerprint=digest):
+                result["evidence"]["source_sha256"] = digest
+                self.assertEqual(passage(result, run, expected_id),
+                                {"ok": False, "error": "证据与任务的原件校验值不一致，请检查来源版本。"})
+        result["evidence"]["source_sha256"] = "B" * 64
+        self.assertEqual(passage(result, run, expected_id)["value"]["quote"], "证据甲")
+
     def test_rejects_offsets_splitting_multibyte_characters(self):
         cases = [(22, 26, "证据甲"), (23, 31, "证据甲"), (9, 12, "🌸"), (10, 19, "🌸引文")]
         for start, end, quote in cases:

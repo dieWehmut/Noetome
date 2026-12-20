@@ -66,10 +66,10 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
     header.current?.closest("main")?.scrollTo({top: 0});
   }, [visible, activeView.step]);
 
-  // The project hook changes generation after create/open. Import only from
-  // that exact render. The ref consumes the explicit click just once.
+  // A quick project open can render before operate() releases its lock.
+  // Consume exactly one click after both the operation and the corpus reset finish.
   useEffect(() => {
-    if (!pending || pending !== pendingRef.current) return;
+    if (!pending || pending !== pendingRef.current || action || !corpus.projectReady) return;
     pendingRef.current = null;
     setPending(null);
     if (pending.owner !== owner) {
@@ -80,7 +80,7 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
       const input = await corpus.importPdf(pending.file);
       if (input) setView({step:"scope", sourceId:input.source_id, owner});
     });
-  }, [pending, owner]);
+  }, [pending, owner, action, corpus.projectReady]);
 
   async function operate(label: string, work: () => Promise<void>) {
     if (lock.current) return;

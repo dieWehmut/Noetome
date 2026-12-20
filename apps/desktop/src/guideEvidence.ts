@@ -37,6 +37,15 @@ export function passageFor(result: CompileEvidence, run: CompileRun, expectedId:
   const sources = run.sources.filter((source) => source.source_id === sourceId);
   if (sources.length !== 1) throw new Error(sources.length === 0 ? "找不到该证据对应的来源文件。" : "来源文件标识不唯一，无法确认引文出处。");
   const source = sources[0];
+  // The corpus page revision is a different digest. Its saved bytes are
+  // checked in the page store. Compare the original document identities here.
+  if (source.source_sha256 != null || evidence.source_sha256 != null) {
+    const fingerprint = evidence.source_sha256;
+    if (typeof fingerprint !== "string" || !SHA256_HEX.test(fingerprint) ||
+        typeof source.source_sha256 !== "string" || fingerprint.toLowerCase() !== source.source_sha256.toLowerCase()) {
+      throw new Error("证据与任务的原件校验值不一致，请检查来源版本。");
+    }
+  }
   if (!SHA256_HEX.test(requiredText(evidence, "page_sha256", "证据缺少页面校验值，无法确认原文版本。"))) throw new Error("页面校验值格式不正确，无法确认原文版本。");
   const pageNumber = evidence.page_number;
   if (typeof pageNumber !== "number" || !Number.isSafeInteger(pageNumber) || pageNumber < 1) throw new Error("证据页码无效，无法定位原文。");
