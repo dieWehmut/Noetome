@@ -4,9 +4,9 @@ const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto'), {pathToFileURL} = require('node:url');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 
-const cliArg = process.argv[2];
-if (!cliArg) {
-  console.error('请运行 node scripts/acceptance/vault_review.cjs <CLI路径>');
+const [cliArg, mode, ...extra] = process.argv.slice(2);
+if (!cliArg || (mode !== undefined && mode !== '--scale') || extra.length) {
+  console.error('请运行 node scripts/acceptance/vault_review.cjs <CLI路径> [--scale]');
   process.exit(2);
 }
 const cli = path.resolve(cliArg);
@@ -18,17 +18,26 @@ function write(file, data) {
   fs.mkdirSync(path.dirname(file), {recursive: true});
   fs.writeFileSync(file, data);
 }
-function run(...args) {
-  const result = spawnSync(cli, args, {encoding: 'utf8', timeout: 30000, windowsHide: true});
+function invoke(args, refusal) {
+  const timeout = mode === '--scale' ? 120000 : 30000;
+  const result = spawnSync(cli, args, {encoding: 'utf8', timeout, windowsHide: true});
   if (result.error) throw result.error;
-  assert.equal(result.status, 0, `${args.slice(0, 2).join(' ')} 失败:\n${result.stderr || result.stdout}`);
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, refusal ? 3 : 0, `${args.slice(0, 2).join(' ')} 结果异常\n${output.slice(0, 600)}`);
+  if (refusal) assert.ok(output.includes(refusal), `应明确报告 ${refusal}`);
+  return result.stdout;
 }
+const run = (...args) => invoke(args);
+const refuse = (reason, ...args) => invoke(args, reason);
 function snapshot(dir, base = dir) {
   const out = {};
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
     const full = path.join(dir, entry.name), rel = path.relative(base, full);
     if (entry.isDirectory()) Object.assign(out, {[rel + '/']: 'dir'}, snapshot(full, base));
-    else out[rel] = sha256(fs.readFileSync(full));
+    else {
+      const {ino, mtimeNs} = fs.statSync(full, {bigint: true});
+      out[rel] = {ino, mtimeNs, digest: sha256(fs.readFileSync(full))};
+    }
   }
   return out;
 }
@@ -108,5 +117,10 @@ async function checkDiff(page, {range, contains, minus, plus}) {
     assert.deepEqual(errors, [], '页面运行异常');
     assert.deepEqual(outbound, [], '页面尝试外联');
     console.log('已验证空文件、缺失文件、长行行尾、窄屏提示及只读边界。');
+    await context.close();
+    if (mode === '--scale') {
+      const scale = require('./vault_review_scale.cjs');
+      await scale(path.join(work, 'scale'), browser, {write, run, refuse, snapshot, sha256});
+    }
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
