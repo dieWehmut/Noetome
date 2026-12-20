@@ -6423,7 +6423,7 @@
       "id": "B20-R04",
       "title": "审批前识别人工改动并逐项对照当前稿与新稿",
       "batch": "B20Q",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B07-T03",
         "B20-R02"
@@ -6460,6 +6460,24 @@
           "from_status": "in_progress",
           "to_status": "blocked",
           "note": "R04 工程保留在任务分支 5fe0939d。Windows 临时库已复现并修复跨计划覆盖与发布序号错位。上游 R03 独立审查未通过，旧计划配置目录与附件保护已实测有缺口，先单独修复并复审，随后回到本任务复验合并版。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-20T03:28:38Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "上游升级修复已通过独立复审，B20 开发线和远端同为 488cbf1f。继续在原隔离分支整合，保留先前失败与阻塞记录。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-20T03:28:38Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "沿用 5fe0939d 的三方对照和逐项选择，合入旧批准升级保护。复核预览、保留、重新规划、历史代次与中断恢复，执行两端测试、真实章节私有副本和 Windows 3000 篇规模演练。",
           "validation": [],
           "artifacts": []
         }
