@@ -408,6 +408,43 @@ fn remove_if_exists(path: &Path) -> Result<(), ProjectError> {
     }
 }
 
+// The Windows file system may briefly keep a new note open. Only a
+// failed, no-replace MoveFile carries a retryable OS code. A retry never
+// recreates the draft, repeats an API call, or touches the budget.
+pub(super) fn publish_checked(
+    from: &Path,
+    to: &Path,
+    staged: DirectoryIdentity,
+    parent_id: DirectoryIdentity,
+    mut move_once: impl FnMut(&Path, &Path) -> Result<(), ProjectError>,
+    mut wait: impl FnMut(u64),
+) -> Result<(), ProjectError> {
+    let parent = to
+        .parent()
+        .ok_or_else(|| error("COMPILE_EXPORT_PATH", "无效的输出父目录。"))?;
+    if from.parent() != Some(parent) {
+        return Err(integrity("暂存目录与目标目录必须位于同一父目录。"));
+    }
+    let mut delays = [5, 10, 25, 50, 100, 200].into_iter();
+    loop {
+        // Recheck the original identities, not a new baseline taken after
+        // the wait. The caller also verifies the published tree before
+        // removing the incomplete marker.
+        crate::extraction_preview::ensure_outside_vault(to)?;
+        verify_directory_identity_data(parent, parent_id)?;
+        verify_directory_identity_data(from, staged)?;
+        match move_once(from, to) {
+            Err(busy) if matches!(busy.raw_os_error(), Some(32 | 33)) => {
+                let Some(delay) = delays.next() else {
+                    return Err(busy);
+                };
+                wait(delay);
+            }
+            result => return result,
+        }
+    }
+}
+
 // 目录发布必须绝不覆盖任何已存在目标：先创建成功的暂存目录拥有发布权。
 pub(super) fn publish_directory_noreplace(from: &Path, to: &Path) -> Result<(), ProjectError> {
     // 路径级检查与 rename 之间仍有极短 TOCTOU 窗口；调用方还会在 rename
@@ -434,8 +471,12 @@ pub(super) fn publish_directory_noreplace(from: &Path, to: &Path) -> Result<(), 
         let to_text = to
             .to_str()
             .ok_or_else(|| error("COMPILE_EXPORT_PATH", "导出目录路径无法转换为 Unicode。"))?;
-        return winsafe::MoveFile(from_text, to_text)
-            .map_err(|failure| ProjectError::io(to, std::io::Error::other(failure.to_string())));
+        return winsafe::MoveFile(from_text, to_text).map_err(|failure| {
+            ProjectError::file_io(
+                to,
+                std::io::Error::from_raw_os_error(u32::from(failure) as i32),
+            )
+        });
     }
     #[cfg(unix)]
     {
@@ -1130,56 +1171,25 @@ fn export_inner(
     // final staging check and publish.
     drop(output_handle);
     drop(parent_handle);
-    // 句柄释放后、rename 前重新按路径核对身份。路径级 rename 仍存在极短
-    // TOCTOU 窗口；发布后还会用 staging 身份核对 destination，任何已知
-    // 的符号链接源或身份变化都必须失败。
-    if let Err(failure) = verify_directory_identity_data(&output, staging_identity) {
-        return Err(record_failed_staging(
-            &output,
-            run_id,
-            failure,
-            Some(staging_identity),
-        ));
-    }
-    if let Err(failure) = verify_directory_identity_data(&parent, parent_identity) {
-        return Err(record_failed_staging(
-            &output,
-            run_id,
-            failure,
-            Some(staging_identity),
-        ));
-    }
-    let staging_meta = match fs::symlink_metadata(&output) {
-        Ok(meta) => meta,
-        Err(failure) => {
-            return Err(record_failed_staging(
-                &output,
-                run_id,
-                ProjectError::io(&output, failure),
-                Some(staging_identity),
-            ));
-        }
-    };
-    if project::is_link(&staging_meta) || !staging_meta.is_dir() {
-        return Err(record_failed_staging(
-            &output,
-            run_id,
-            error("COMPILE_EXPORT_PATH", "暂存路径不是真实目录。"),
-            Some(staging_identity),
-        ));
-    }
-    if let Err(error_value) = publish_directory_noreplace(&output, &destination) {
-        let failure = error(
-            "COMPILE_EXPORT_PATH",
+    if let Err(failure) = publish_checked(
+        &output,
+        &destination,
+        staging_identity,
+        parent_identity,
+        publish_directory_noreplace,
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+    ) {
+        let message = if matches!(failure.raw_os_error(), Some(32 | 33)) {
             format!(
-                "目录级发布失败（{error_value}）；暂存保留在 {}。",
-                output.display()
-            ),
-        );
+                "文件仍被占用，未能发布笔记。请稍后重新导出，无需再次请求模型。临时目录不能当作成品。原始错误为 {failure}"
+            )
+        } else {
+            format!("目录级发布失败（{failure}）。")
+        };
         return Err(record_failed_staging(
             &output,
             run_id,
-            failure,
+            error("COMPILE_EXPORT_PATH", message),
             Some(staging_identity),
         ));
     }

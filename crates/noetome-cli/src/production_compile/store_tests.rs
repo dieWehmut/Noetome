@@ -4,6 +4,8 @@ use crate::production_budget::{
     BudgetAttemptState, BudgetAuthority, BudgetRequest, BudgetSettlement,
 };
 use crate::production_compile::provider;
+#[path = "publish_tests.rs"]
+mod publish;
 #[path = "t02_store_tests.rs"]
 mod t02;
 struct TempDir(PathBuf);
