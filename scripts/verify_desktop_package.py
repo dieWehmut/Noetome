@@ -106,7 +106,8 @@ EXPECTED_SHELL_COMMANDS = (
     "source_saved", "corpus_pick", "corpus_preflight", "corpus_import", "corpus_list",
     "corpus_status", "corpus_pages", "corpus_process", "corpus_retry", "corpus_pause",
     "compile_create", "compile_run", "compile_list", "compile_status", "compile_control",
-    "compile_query", "compile_evidence", "compile_export",
+    "compile_query", "compile_evidence", "compile_export", "compile_policy",
+    "compile_read_export", "open_study_export",
 )
 MAIN_RS = "crates/noetome-desktop/src/main.rs"
 

@@ -1,6 +1,9 @@
 //! Explicit desktop operations over the existing Core and trusted CLI resources.
 use crate::project_entry::{self, ProjectSummary};
 mod local_probe;
+mod preview_policy;
+mod reading_export;
+mod reading_uri;
 pub mod study_draft;
 use local_probe::probe_local_provider;
 #[cfg(test)]
@@ -89,6 +92,7 @@ struct Inner {
     data: Result<PathBuf, String>,
     operation: Mutex<Option<Arc<AtomicBool>>>,
     draft: Mutex<Option<study_draft::Session>>,
+    reading: Mutex<Option<reading_export::Receipt>>,
 }
 struct Operation {
     inner: Arc<Inner>,
@@ -113,6 +117,7 @@ impl WorkbenchState {
                 data,
                 operation: Mutex::new(None),
                 draft: Mutex::new(None),
+                reading: Mutex::new(None),
             }),
         }
     }
@@ -358,6 +363,7 @@ impl WorkbenchState {
             let root = profile_root()?;
             let launcher =
                 noetome_cli::production_compile::preflight_run_launch(project, run_id, |config| {
+                    preview_policy::ensure_current(config)?;
                     compile_launcher(&root, config)
                 })?;
             // One book can take hours. Individual requests have Rust deadlines;
@@ -885,7 +891,7 @@ fn compile_config(
         usage_ledger: ledger,
         max_chunk_bytes: 6000,
         max_output_tokens: 8192,
-        request_timeout_ms: 60000,
+        request_timeout_ms: 300_000,
         request_strategy_version: Some(6),
     }
 }
@@ -1399,7 +1405,7 @@ mod tests {
             "usage_ledger": ledger,
             "max_chunk_bytes": 6000,
             "max_output_tokens": 8192,
-            "request_timeout_ms": 60000,
+            "request_timeout_ms": 300_000,
             "request_strategy_version": 6
         });
         assert_eq!(serde_json::to_value(&config).unwrap(), expected);

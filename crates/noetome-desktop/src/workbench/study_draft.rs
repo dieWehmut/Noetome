@@ -147,7 +147,7 @@ fn fingerprint(report: &Value) -> String {
     sha256(report.to_string().as_bytes())
 }
 
-fn guard(path: &Path, directory: bool, writable: bool) -> Result<File, String> {
+pub(super) fn guard(path: &Path, directory: bool, writable: bool) -> Result<File, String> {
     ensure_plain_ancestors(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
@@ -193,7 +193,11 @@ fn guard(path: &Path, directory: bool, writable: bool) -> Result<File, String> {
     Ok(file)
 }
 
-fn read_member(path: &Path, maximum: u64, held: &mut Vec<File>) -> Result<Vec<u8>, String> {
+pub(super) fn read_member(
+    path: &Path,
+    maximum: u64,
+    held: &mut Vec<File>,
+) -> Result<Vec<u8>, String> {
     let file = guard(path, false, false)?;
     let length = file.metadata().map_err(io_error)?.len();
     if length == 0 || length > maximum {

@@ -160,6 +160,15 @@ async fn compile_list(
     .await
 }
 #[tauri::command]
+async fn compile_policy(
+    project: String,
+    run_id: String,
+    state: tauri::State<'_, workbench::WorkbenchState>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    workbench_blocking(move || state.compile_policy(Path::new(&project), &run_id)).await
+}
+#[tauri::command]
 async fn compile_status(
     project: String,
     run_id: String,
@@ -187,6 +196,12 @@ async fn compile_control(
     let state = state.inner().clone();
     workbench_blocking(move || match action {
         CompileControl::Legacy(action) => {
+            if action == "retry" {
+                let policy = state.compile_policy(Path::new(&project), &run_id)?;
+                if let Some(reason) = policy["blocked"].as_str() {
+                    return Err(reason.to_owned());
+                }
+            }
             let summary =
                 noetome_cli::production_compile::control(Path::new(&project), &run_id, &action)
                     .map_err(|error| error.to_string())?;
@@ -230,6 +245,36 @@ async fn compile_evidence(
     })
     .await
 }
+#[tauri::command]
+async fn compile_read_export(
+    project: String,
+    run_id: String,
+    revision: u64,
+    parent: String,
+    name: String,
+    state: tauri::State<'_, workbench::WorkbenchState>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    workbench_blocking(move || {
+        state.compile_read_export(Path::new(&project), &run_id, revision, &parent, &name)
+    })
+    .await
+}
+#[tauri::command]
+async fn open_study_export(
+    project: String,
+    run_id: String,
+    receipt: String,
+    action: String,
+    state: tauri::State<'_, workbench::WorkbenchState>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    workbench_blocking(move || {
+        state.open_study_export(Path::new(&project), &run_id, &receipt, &action)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn compile_export(
     project: String,
@@ -701,7 +746,8 @@ fn main() {
             corpus_pick, corpus_preflight, corpus_import, corpus_list, corpus_status,
             corpus_pages, corpus_process, corpus_pause, corpus_retry,
             compile_create, compile_run, compile_list, compile_status, compile_control,
-            compile_query, compile_evidence, compile_export
+            compile_query, compile_evidence, compile_export, compile_policy,
+            compile_read_export, open_study_export
         ])
         .on_window_event(handle_window_event)
         .setup(move |app| {

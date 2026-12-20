@@ -308,6 +308,16 @@ class PackagingTest(unittest.TestCase):
         self.assertIn("fn source_extract(", text)
         self.assert_fails("main-rs-handler")
 
+    def test_each_reading_command_is_required(self) -> None:
+        path = self.root / V.MAIN_RS
+        original = path.read_text(encoding="utf-8")
+        start = original.index("generate_handler![")
+        for command in ("compile_policy", "compile_read_export", "open_study_export"):
+            with self.subTest(command=command):
+                changed = original[:start] + original[start:].replace(command, "", 1)
+                path.write_text(changed, encoding="utf-8", newline="\n")
+                self.assert_fails("main-rs-handler")
+
     def test_unreviewed_extra_handler_command_is_detected(self) -> None:
         path = self.root / V.MAIN_RS
         text = path.read_text(encoding="utf-8").replace("generate_handler![", "generate_handler![arbitrary_process,")
