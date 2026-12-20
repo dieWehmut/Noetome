@@ -6332,7 +6332,7 @@
       "id": "B20-R03",
       "title": "学习草稿的 Obsidian 链接保护与隔离更新演练",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B07-T03",
         "B20-R02"
@@ -6387,6 +6387,35 @@
           "note": "在单独的升级修复分支复用当前操作校验，保护配置目录和输入边界，重命名后仍按附件原始类型复核。用旧程序回归并重新冻结复审。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T03:27:33Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "原审查未通过的配置写入、库内审批和改名附件问题已修复。旧计划须重验操作、位置与依赖。两版隔离学习稿完成更新、回滚和中断恢复。仅覆盖明确托管的测试根。",
+          "validation": [
+            "冻结 ab35dbd7 经一名独立 WSL 审查明确 GO。Windows 实测 7 组旧版升级、2 组中途文件占用、9 个章节链接反例。两版各 24 篇逐字节复验。Obsidian 1.6.7 与 1.15.1 对恢复副本共实点 30 次均高亮预期文字，产品模型仍在第 127 次请求后停机。",
+            "两端 Rust 格式、检查、构建、前端通过。专项 Windows 93、WSL 94 通过，各 1 忽略、集成各 8 通过。B07 矩阵 41 通过。全量 Windows 1908 通过、4 忽略。WSL 1751 通过、4 忽略、118 历史失败退出 101，逐目标逐名在 Windows 通过。完整源码 Windows Python 1751 通过、WSL 1690 通过，各 56 跳过。首次 Windows 目录缺件与模块路径失败记入验证记录。两端桌面包各 122 项通过。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R03.md",
+              "sha256": "f5a9d8d9caba7a383c6259d04eb63d0e88ce27c9db7ec91defa1691005e17a1a"
+            },
+            {
+              "path": "crates/noetome-cli/src/vault_update/tests/upgrade.rs",
+              "sha256": "62d122b7ac96532938262a6e4dc268bb2588eeb7fd8df3f77b1f9b79f292243d"
+            },
+            {
+              "path": "crates/noetome-cli/src/vault_update/tests/reading.rs",
+              "sha256": "abff30756cfa86aa9c52e40532eef13871fb39460b79f2f9ef1dcb7932c0b076"
+            },
+            {
+              "path": "crates/noetome-cli/src/vault_model/wiki.rs",
+              "sha256": "1f05aa0e9592fe4afad3ddde2036cb7f3a85314e53a06cd297c0069b786b6592"
+            }
+          ]
         }
       ]
     },
