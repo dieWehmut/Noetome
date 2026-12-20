@@ -40,7 +40,7 @@ function runMessage(run: CompileRun, preparing: boolean): string {
   if (run.failed_pages > 0) notes.push(`失败 ${run.failed_pages}页`);
   if (run.units_failed > 0) notes.push(`失败片段 ${run.units_failed}`);
   if ((run.rejected_candidates ?? 0) > 0) notes.push(`驳回候选 ${run.rejected_candidates}`);
-  if (run.unresolved_pages > 0) notes.push(`未核验 ${run.unresolved_pages}页`);
+  if (!preparing && !notes.length && run.unresolved_pages > 0) notes.push(`待核对 ${run.unresolved_pages} 页`);
   if (notes.length > 0) return notes.join("，");
   if (run.status === "queued") return "等待开始";
   if (run.status === "paused") return "已暂停";

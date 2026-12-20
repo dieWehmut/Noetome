@@ -138,7 +138,7 @@ button.g-item:hover:not(:disabled) { background: var(--surface-muted); border-ra
 .g-intro .g-muted { font-size: 12px; }
 .g-intro form { width: 100%; gap: 6px; margin-top: 8px; }
 .g-intro form input { width: 100%; }
-.g-art { width: 100%; max-height: 260px; justify-self: end; pointer-events: none; }
+.g-art { width: 100%; height: auto; max-height: 260px; justify-self: end; pointer-events: none; }
 .guide .g-primer { display: grid; grid-template-columns: repeat(3,1fr); list-style: none; padding: 19px 2px; gap: 24px; }
 .g-primer li { display: grid; grid-template-columns: 28px 1fr; align-content: start; gap: 7px 11px; }
 .g-primer span { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; font: 600 15px Georgia, serif; background: var(--tint); color: var(--clay); }

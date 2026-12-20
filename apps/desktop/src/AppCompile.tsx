@@ -8,8 +8,9 @@ import { compileBlockReason, compileBudgetAllowsWork, compileNeedsRetry, compile
 import type { CompileScope } from "./compileTypes";
 import { PagePreview } from "./AppCorpus";
 
-export default function AppCompile({ compile: c, corpus, hasProject, model, onProject, onSources, onModel }: {
+export default function AppCompile({ compile: c, corpus, hasProject, model, onProject, onSources, onModel, onGuide }: {
   compile: CompileWorkbench; corpus: CorpusWorkbench; hasProject: boolean; model: ModelStatus | null;
+  onGuide: (runId: string) => void;
   onProject: () => void; onSources: () => void; onModel: () => void;
 }) {
   const [sourceIds, setSourceIds] = useState<string[]>([]);
@@ -64,6 +65,10 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
       {run && <>
         <section className="command-card" aria-labelledby="compile-progress-title">
           <div className="command-heading"><div><h2 id="compile-progress-title">{compileStatusLabel[run.status] ?? run.status}</h2><p>未核验知识 · {["not_run", "not_measured"].includes(run.scientific_quality) ? "科学质量尚未测量" : run.scientific_quality} · 任务 {run.run_id}</p></div><span className="small-badge">{run.out_of_scope_pages > 0 ? "固定物理页范围" : "整本资料"}</span></div>
+          <div className="runtime-actions">
+            <button type="button" className="button button-secondary" disabled={!!c.busy} onClick={() => onGuide(run.run_id)}>在工作台打开</button>
+            <span className="workflow-note">查看进度、对照原文或导出阅读草稿。</span>
+          </div>
           <dl className="runtime-details model-details"><div><dt>原书总页数</dt><dd>{run.physical_pages.toLocaleString()} 页</dd></div><div><dt>所选页数</dt><dd>{run.selected_pages.toLocaleString()} 页</dd></div><div><dt>范围外页数</dt><dd>{run.out_of_scope_pages.toLocaleString()} 页</dd></div><div><dt>已尝试准备</dt><dd>{run.prepared_pages.toLocaleString()} 页</dd></div><div><dt>尚未准备</dt><dd>{run.unprepared_pages.toLocaleString()} 页</dd></div><div><dt>范围内失败页</dt><dd>{run.failed_pages.toLocaleString()} 页</dd></div><div><dt>已确认单元</dt><dd>{run.units_confirmed.toLocaleString()} / {run.units_total.toLocaleString()}</dd></div><div><dt>单元失败</dt><dd>{run.units_failed.toLocaleString()}</dd></div><div><dt>待 OCR 页</dt><dd>{run.pending_ocr_pages.toLocaleString()}</dd></div><div><dt>未解决页面</dt><dd>{run.unresolved_pages.toLocaleString()}</dd></div><div><dt>概念 / 原子 / 证据</dt><dd>{run.concepts.toLocaleString()} / {run.atoms.toLocaleString()} / {run.evidence.toLocaleString()}</dd></div><div><dt>本任务尝试次数</dt><dd>{run.attempts.toLocaleString()}</dd></div></dl>
           <dl className="runtime-details model-details">
             <div><dt>任务绑定服务</dt><dd>{binding ? `${binding.service} · ${binding.mode}` : "未知"}</dd></div>

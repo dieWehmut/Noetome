@@ -25,6 +25,7 @@ export default function useCompile(project: ProjectSummary | null) {
   const [queryBinding, setQueryBinding] = useState<{ key: string; value: CompileQuery } | null>(null);
   const [evidenceBinding, setEvidenceBinding] = useState<{ key: string; value: CompileEvidence } | null>(null);
   const [error, setError] = useState("");
+  const [syncError, setSyncError] = useState("");
   const [queryError, setQueryError] = useState("");
   const [evidenceError, setEvidenceError] = useState("");
   const [notice, setNotice] = useState("");
@@ -69,6 +70,7 @@ export default function useCompile(project: ProjectSummary | null) {
     try {
       let result = await invoke<CompileRun[]>("compile_list", { project: projectPath });
       if (generationRef.current !== generation || listRequest.current !== request) return;
+      let problem = "";
       const target = selectedRef.current ?? result[0]?.run_id;
       if (target && result.some((run) => run.run_id === target)) {
         // List rows contain cheap persisted counts. Status supplies the current shared budget.
@@ -77,23 +79,25 @@ export default function useCompile(project: ProjectSummary | null) {
           if (status.run_id !== target) throw new Error("DESKTOP_COMPILE_BINDING：状态返回了其他任务。");
           result = result.map((run) => run.run_id === target ? status : run);
         } catch (cause) {
-          if (generationRef.current === generation && listRequest.current === request) setError(localError(cause));
+          problem = localError(cause);
+          result = result.map((run) => run.run_id === target ? { ...run, budget: null } : run);
         }
       }
       if (generationRef.current !== generation || listRequest.current !== request) return;
+      setSyncError(problem);
       setRuns(result);
       setSelectedId((id) => result.some((run) => run.run_id === id) ? id : result[0]?.run_id ?? null);
     } catch (cause) {
       if (generationRef.current === generation && listRequest.current === request) {
         setRuns((previous) => previous.map((run) => ({ ...run, budget: null })));
-        setError(localError(cause));
+        setSyncError(localError(cause));
       }
     }
     finally { if (listLock.current === generation) listLock.current = null; }
   }, [projectPath, generation]);
   useEffect(() => {
     setDataGeneration(generation); setRuns([]); setSelectedId(null); setKind("concepts"); setOffset(0); setSearch("");
-    setQueryBinding(null); setEvidenceBinding(null); setError(""); setQueryError(""); setEvidenceError(""); setNotice("");
+    setQueryBinding(null); setEvidenceBinding(null); setError(""); setSyncError(""); setQueryError(""); setEvidenceError(""); setNotice("");
     setBusy(null); setQueryBusy(false); setEvidenceBusy(false); setExportBinding(null);
     syncRunningIds();
     operationLock.current = null;
@@ -202,7 +206,7 @@ export default function useCompile(project: ProjectSummary | null) {
   }
   function select(id: string) { setSelectedId(id); setOffset(0); setSearch(""); }
   function changeQuery(next: CompileKind, nextSearch: string) { setKind(next); setSearch(nextSearch); setOffset(0); }
-  return { runs: dataGeneration === generation ? runs : [], selected, kind, offset, search, query, evidence, error, queryError, evidenceError, notice,
+  return { runs: dataGeneration === generation ? runs : [], selected, kind, offset, search, query, evidence, error: [error, syncError].filter(Boolean).join(" · "), queryError, evidenceError, notice,
     busy, queryBusy, evidenceBusy, runningIds, exportResult, pageSize: PAGE_SIZE, refresh, refreshQuery, create, start, control, showEvidence, exportNotes, select, changeQuery, setOffset };
 }
 export type CompileWorkbench = ReturnType<typeof useCompile>;

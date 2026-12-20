@@ -25,6 +25,7 @@ export default function GuideClaim({ atom, index, activeId, onEvidence }: { atom
   const rawValue = measurement?.value, value = cleanText(rawValue), rawUnit = measurement?.unit, unit = cleanText(rawUnit);
   const conditions = readTextList(measurement?.conditions), missingValue = measurement !== null && status === "known" && !value;
   const badDetail = measurement !== null && ((rawValue != null && !value && !missingValue) || (rawUnit != null && !unit) || conditions.invalid);
+  const showMeasurement = rawMeasurement != null && (status !== "not_applicable" || !!value || !!unit || !!conditions.items.length || badDetail);
   const rawLinks = atom.evidence_links, linksValid = Array.isArray(rawLinks);
   const links = Array.isArray(rawLinks) ? (rawLinks as unknown[]).map((raw, i) => {
     const link = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
@@ -39,7 +40,7 @@ export default function GuideClaim({ atom, index, activeId, onEvidence }: { atom
     <section className="g-panel">
       <div className="g-stack">
         <div className="g-row"><span aria-hidden="true"><AppIcon name="book" /></span><h2>主张详情</h2></div>
-        <p className="g-muted">核对正文、限定条件与测量信息；风险提示不代表已核验。</p>
+        <p className="g-muted">请对照原文核实表述、条件与单位。</p>
         <article className="g-claim">
           <div className="g-stack">
             <h3>第 {index} 条主张</h3>
@@ -51,7 +52,7 @@ export default function GuideClaim({ atom, index, activeId, onEvidence }: { atom
             {unknownLinks.length > 0 && <p className="g-warn">有 {unknownLinks.length} 条依据类型{unknownTypes.length > 0 ? `（${unknownTypes.join("、")}）` : ""}暂不支持，未生成查看按钮。</p>}
             {qualifiers.items.length > 0 && <TextItems title="限定语" items={qualifiers.items} />}
             {qualifiers.invalid && <p className="g-warn">限定语内容不完整或无法识别，未能全部展示。</p>}
-            {rawMeasurement != null && (
+            {showMeasurement && (
               <div className="g-stack">
                 <h3>测量信息</h3>
                 {measurement ? (

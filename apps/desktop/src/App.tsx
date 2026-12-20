@@ -5,7 +5,7 @@ import type { AppMenu } from "./AppMenuBar";
 import AppSidebar from "./AppSidebar";
 import AppProject from "./AppProject";
 import AppSources from "./AppSources";
-import StudyGuide from "./StudyGuide";
+import StudyGuide, { type GuideTarget } from "./StudyGuide";
 import AppTasks from "./AppTasks";
 import AppSettings from "./AppSettings";
 import Icon from "./AppIcon";
@@ -67,6 +67,7 @@ export default function App() {
   const workbench = useWorkbench();
   const corpus = useCorpus(workbench.project);
   const compile = useCompile(workbench.project);
+  const [guideTarget, setGuideTarget] = useState<GuideTarget | null>(null);
   const [draftView, setDraftView] = useState(false);
   const draft = useStudyDraft(page === "tasks" && draftView);
   const [sourceView, setSourceView] = useState<"pdf" | "legacy">("pdf");
@@ -247,7 +248,7 @@ export default function App() {
           </div>}
           {theme.error && <p className="error-message theme-feedback" role="alert">{theme.error}</p>}
           {editFeedback && <p className={editFeedback.error ? "error-message edit-feedback" : "edit-feedback"} role={editFeedback.error ? "alert" : "status"}>{editFeedback.message}</p>}
-          <StudyGuide visible={page === "workspace"} workbench={workbench} corpus={corpus} compile={compile}
+          <StudyGuide target={guideTarget} visible={page === "workspace"} workbench={workbench} corpus={corpus} compile={compile}
             navigate={(target) => {
               if (target === "tasks" && !draft.busy) setDraftView(false);
               if (target === "sources") setSourceView("pdf");
@@ -268,7 +269,13 @@ export default function App() {
             </div>
             {draftView && draft.reader && <DraftReader doc={draft.reader} onClose={draft.closeReader} confirm={draft.confirmReader} />}
             {draftView ? <StudyDraft draft={draft} /> : <>
-              <AppCompile compile={compile} corpus={corpus} hasProject={!!workbench.project} model={workbench.model} onProject={() => navigate("project")} onSources={() => navigate("sources")} onModel={() => navigate("model", "model-settings-title")} />
+              <AppCompile key={JSON.stringify([workbench.project?.project_id, workbench.project?.path])}
+                onGuide={(runId) => {
+                  if (!workbench.project || compile.selected?.run_id !== runId) return;
+                  setGuideTarget({project:workbench.project, runId});
+                  navigate("workspace");
+                }}
+                compile={compile} corpus={corpus} hasProject={!!workbench.project} model={workbench.model} onProject={() => navigate("project")} onSources={() => navigate("sources")} onModel={() => navigate("model", "model-settings-title")} />
               <details className="workflow-record"><summary>查看旧任务与本地自检记录</summary><AppTasks /></details>
             </>}
           </>}

@@ -35,6 +35,14 @@ class GuideProgressTest(unittest.TestCase):
                 self.assertEqual((progress["done"], progress["total"], progress["unit"]), expected)
                 self.assertTrue(progress["message"])
 
+    def test_pending_pages_do_not_get_called_missing_or_unverified_before_start(self):
+        run = {"status": "queued", "stage": "preparing", "units_total": 0,
+               "units_confirmed": 0, "units_failed": 0, "selected_pages": 3,
+               "prepared_pages": 0, "unresolved_pages": 3}
+        self.assertEqual(call("runProgress", run)["message"], "等待开始")
+        run.update(status="running", prepared_pages=3, units_total=5)
+        self.assertIn("待核对 3 页", call("runProgress", run)["message"])
+
     def test_run_progress_counts_paused_and_unknown_total(self):
         cases = [
             ({"status": "preparing", "prepared_pages": 2, "selected_pages": 5,

@@ -40,7 +40,7 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
       <div className="g-between"><h2>{title}</h2><span className="g-muted">物理页 {runRange(run)}</span></div>
       <GuideMeter progress={runProgress(run)} active={active} />
       {active && <div className="g-between">
-        <span className="g-muted">已保存 {run.atoms} 条草稿 · 已发起 {run.attempts} 次请求</span>
+        <span className="g-muted">已保存 {run.atoms} 条草稿 · 已记录 {run.attempts} 次尝试</span>
         <button className="g-button" disabled={!!c.busy} onClick={() => void c.control("pause")}>暂停整理</button>
       </div>}
       {active && <p className="g-muted">请保持应用开启。暂停会保留已完成的内容，未结算请求仍占用预留额度。</p>}

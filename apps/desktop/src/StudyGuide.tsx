@@ -24,7 +24,8 @@ type FileChoice = { path: string; info: CorpusPreflight };
 type View = { step: "home" } | { step: "import"; file: FileChoice } |
   { step: "scope"; owner: string; sourceId: string } |
   { step: "run" | "read" | "export"; owner: string; runId: string };
-type Props = { visible: boolean; workbench: Workbench; corpus: CorpusWorkbench;
+export type GuideTarget = { project: ProjectSummary; runId: string };
+type Props = { target: GuideTarget | null; visible: boolean; workbench: Workbench; corpus: CorpusWorkbench;
   compile: CompileWorkbench; navigate: (page: Page) => void; };
 const home = { step: "home" } as const;
 
@@ -32,7 +33,8 @@ function projectKey(project: ProjectSummary | null) {
   return project ? JSON.stringify([project.path, project.project_id]) : "";
 }
 
-export default function StudyGuide({ visible, workbench: w, corpus, compile: c, navigate }: Props) {
+export default function StudyGuide({ target, visible, workbench: w, corpus, compile: c, navigate }: Props) {
+  const consumed = useRef<GuideTarget | null>(null);
   const [view, setView] = useState<View>(home);
   const [error, setError] = useState("");
   const [action, setAction] = useState("");
@@ -51,6 +53,13 @@ export default function StudyGuide({ visible, workbench: w, corpus, compile: c, 
   useEffect(() => {
     if (activeView !== view) setView(home);
   }, [activeView, view]);
+  useEffect(() => {
+    if (!target || consumed.current === target || !visible) return;
+    consumed.current = target;
+    if (projectKey(target.project) !== owner || c.selected?.run_id !== target.runId) return;
+    setView({step:"run", owner, runId:target.runId});
+    setError("");
+  }, [visible, target, owner, c.selected?.run_id]);
   useEffect(() => {
     if (!visible || activeView.step === "home") return;
     header.current?.focus({preventScroll: true});
