@@ -2,7 +2,7 @@
 
 本目录是 Noetome 的需求、技术、设计和执行标准入口。用户已经采纳原需求文档 D01 至 D15 的建议；按已定基线小步执行，不重复询问相同默认策略。
 
-B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R02.md)查看覆盖范围和缺页。新版[按页阅读](validation/B20-T02.md#按页阅读学习稿)从物理页直达主题段落和逐条引文。[手选同段对读](validation/B20-T02.md#手选同段对读的实测)可收起重合解释并逐条返回原文。恢复、停机和隔离导出按[学习草稿契约](technical/STUDY_DRAFT.md)操作。前序记录见 [T01 冻结样本](validation/assets/B20-T01/closure.md)和 [R01 生产链路](validation/B20-R01.md)。
+[桌面章节对读](validation/B20-R07.md)支持点段落看原文、搜索主题与按页核对缺口。B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R02.md)查看覆盖范围和缺页。新版[按页阅读](validation/B20-T02.md#按页阅读学习稿)从物理页直达主题段落和逐条引文。[手选同段对读](validation/B20-T02.md#手选同段对读的实测)可收起重合解释并逐条返回原文。恢复、停机和隔离导出按[学习草稿契约](technical/STUDY_DRAFT.md)操作。前序记录见 [T01 冻结样本](validation/assets/B20-T01/closure.md)和 [R01 生产链路](validation/B20-R01.md)。
 
 本机打开方式见[学习草稿与隔离回滚](validation/B20-R03.md)。[更新对照演练](validation/B20-R04.md)可查看已有批注、新稿与上次生成稿，试用逐篇选择和保存意见。演练只用于独立测试副本。操作步骤及恢复限制见[托管契约](technical/MANAGED_VAULT_UPDATE_CONTRACT.md#b20-r04-计划前的人工改动)。
 

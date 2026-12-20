@@ -6644,7 +6644,7 @@
       "id": "B20-R07",
       "title": "在桌面端从已复验的主题草稿逐段对读原文",
       "batch": "B20D",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B20-R02",
         "B20-R05"
@@ -6670,6 +6670,30 @@
           "note": "从桌面主题草稿读取本次复验的投影。逐段对照每份来源与缺页，保护待审和外部改动边界，以隔离 Windows 实机和离线样例验证。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T08:42:56Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "按主题对读已复验的隔离草稿，点击正文查看原文、重复出处、风险和缺页。后续新任务使用原账本时保留旧作业停机及只读检查。",
+          "validation": [
+            "冻结 47638826 独立只读审查 GO。Windows 逐个打开 167 个位置，264 个引文与原页相符，417 份输入及旧产物未动。两端 CLI、预算、桌面和前端专项通过。WSL Python 1731 通过 56 跳过，Rust 1847 通过 118 项与 R06 同名同位失败、4 忽略。T01 48/48，R01 46=41+5。不作人工签署。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R07.md",
+              "sha256": "cc44e30fcb22d29054dd909ba02f466731dab50838b1bb498f0302df19ade765"
+            },
+            {
+              "path": "crates/noetome-cli/src/study_draft/vault/reader.rs",
+              "sha256": "83fa9c8f89ddd4c0114659182dbac73c34ce36e62c7d02394ecc22207152d8d3"
+            },
+            {
+              "path": "apps/desktop/src/DraftReader.tsx",
+              "sha256": "e9acfc136bd1961529b77eabc805d2046548f21963d92ab1a381536e025b8fb7"
+            }
+          ]
         }
       ]
     },
