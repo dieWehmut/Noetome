@@ -133,6 +133,29 @@ fn widen_legacy_attempt_numbers(tx: &Transaction<'_>) -> Result<(), ProjectError
     tx.execute_batch("PRAGMA defer_foreign_keys=OFF;")
         .map_err(db)
 }
+// A per-request overrun is terminal even when the shared ledger still
+// has funds. Test under the same transaction that would clear the error.
+fn ensure_resumable(
+    tx: &rusqlite::Connection,
+    run_id: &str,
+    cancelled_message: &str,
+) -> Result<(), ProjectError> {
+    let (cancelled, overrun): (bool, bool) = tx.query_row(
+        "SELECT cancel_requested!=0, COALESCE(error_code='COMPILE_BUDGET_STOP',0) OR status='budget_stop' FROM runs WHERE run_id=?1",
+        [run_id], |row| Ok((row.get(0)?, row.get(1)?))
+    ).map_err(db)?;
+    if cancelled {
+        return Err(error("COMPILE_CANCELLED", cancelled_message));
+    }
+    if overrun {
+        return Err(error(
+            "COMPILE_BUDGET_STOP",
+            "本次任务已触发用量上限，保留已保存的结果，不能继续或重试。",
+        ));
+    }
+    Ok(())
+}
+
 fn pause_revision(connection: &Connection, run_id: &str) -> Result<u32, ProjectError> {
     if !table_exists(connection, "pause_revisions")? {
         return Ok(0);
@@ -1644,16 +1667,7 @@ impl Store {
     pub(super) fn resume_at(&self, run_id: &str, expected: u32) -> Result<bool, ProjectError> {
         self.run_directory(run_id)?;
         let tx = self.transaction()?;
-        let cancelled: bool = tx
-            .query_row(
-                "SELECT cancel_requested!=0 FROM runs WHERE run_id=?1",
-                [run_id],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if cancelled {
-            return Err(error("COMPILE_CANCELLED", "取消是终态，不能恢复。"));
-        }
+        ensure_resumable(&tx, run_id, "取消是终态，不能恢复。")?;
         if pause_revision(&tx, run_id)? != expected {
             return Ok(false);
         }
@@ -1710,16 +1724,7 @@ impl Store {
     pub(super) fn retry_failed(&self, run_id: &str) -> Result<(), ProjectError> {
         self.run_directory(run_id)?;
         let tx = self.transaction()?;
-        let cancelled: bool = tx
-            .query_row(
-                "SELECT cancel_requested!=0 FROM runs WHERE run_id=?1",
-                [run_id],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if cancelled {
-            return Err(error("COMPILE_CANCELLED", "已取消运行不能重试。"));
-        }
+        ensure_resumable(&tx, run_id, "已取消运行不能重试。")?;
         self.verify_no_requests(&tx, run_id, None)?;
         initialize_failure_run(&tx, run_id)?;
         tx.execute(

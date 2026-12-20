@@ -5352,6 +5352,18 @@ fn budget_stop_survives_crash_before_run_error_handler() {
     drop(store);
     drop(budget);
 
+    assert_eq!(
+        super::super::control(&fixture.project, &run, "retry")
+            .unwrap_err()
+            .code(),
+        "COMPILE_BUDGET_STOP"
+    );
+    let reopened = Store::open(&fixture.project).unwrap().unwrap();
+    assert_eq!(
+        reopened.resume(&run).unwrap_err().code(),
+        "COMPILE_BUDGET_STOP"
+    );
+    drop(reopened);
     // Reopen through the public entry point twice, without manually setting a run error.
     for _ in 0..2 {
         let resumed = super::super::run(
@@ -7892,3 +7904,6 @@ fn precise_bundle_rejects_unknown_bbox_scope() {
         "坐标范围无效",
     );
 }
+
+#[path = "reading_export_tests.rs"]
+mod reading_export_tests;

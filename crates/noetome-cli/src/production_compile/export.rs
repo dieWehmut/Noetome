@@ -1,5 +1,10 @@
 use super::*;
 mod by_concept;
+mod overview;
+
+const LEGACY_OVERVIEW: &str = "# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n";
+const LEGACY_STYLE: &str = "detailed_supported_candidates";
+const READING_STYLE: &str = "reading_candidates_v1";
 #[cfg(test)]
 mod t02_tests;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -765,6 +770,30 @@ fn fingerprint_guard(path: &Path, mut input: File) -> Result<Value, ProjectError
 }
 
 pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, ProjectError> {
+    export_inner(project, run_id, output, false, None)
+}
+
+/// Publish a reading copy, retaining the exact same page and evidence indexes.
+pub fn export_reading(project: &Path, run_id: &str, output: &Path) -> Result<Value, ProjectError> {
+    export_inner(project, run_id, output, true, None)
+}
+
+pub fn export_reading_at(
+    project: &Path,
+    run_id: &str,
+    output: &Path,
+    revision: u64,
+) -> Result<Value, ProjectError> {
+    export_inner(project, run_id, output, true, Some(revision))
+}
+
+fn export_inner(
+    project: &Path,
+    run_id: &str,
+    output: &Path,
+    reading: bool,
+    expected_revision: Option<u64>,
+) -> Result<Value, ProjectError> {
     let store = required(project)?;
     let _lease = store.lease(run_id)?;
     let config = store.config(run_id)?;
@@ -799,6 +828,12 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
     store.pin_export_budget(run_id, &mut BudgetAuthority::open(&config.usage_ledger)?)?;
     let snapshot = store.read_snapshot()?;
     let mut summary = snapshot.summary_with_lease(run_id)?;
+    if expected_revision.is_some_and(|revision| revision != summary.ir_revision) {
+        return Err(error(
+            "COMPILE_READING_CHANGED",
+            "整理内容已经更新，请核对当前草稿后重新导出。",
+        ));
+    }
     if snapshot.config(run_id)?.usage_ledger != config.usage_ledger {
         return Err(integrity("固定导出预算后运行版本或账本改变。"));
     }
@@ -807,6 +842,12 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
     summary.budget = Some(truth.budget.saved.clone());
     summary.has_recoverable_attempt = truth.budget.recoverable;
     let precise = precise_request(&summary);
+    if reading && (!precise || truth.atoms.is_empty() || truth.evidence_by_id.is_empty()) {
+        return Err(error(
+            "COMPILE_READING_EMPTY",
+            "没有可定位的精确草稿。请先检查任务结果或使用原始导出。",
+        ));
+    }
     let text_literal = if precise { precise_literal } else { literal };
     for source in &summary.sources {
         corpus::verify_source(project, &source.source_id)?;
@@ -892,9 +933,18 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
         let mut blocks = new_file(&index.join("note-blocks.ndjson"))?;
         let mut notes_index = new_file(&index.join("notes.ndjson"))?;
         let mut overview = new_file(&output.join("学习笔记.md"))?;
-        overview
-            .write_all("# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n".as_bytes())
-            .map_err(|e| ProjectError::io(&output, e))?;
+        if reading {
+            let body = overview::render(
+                &summary,
+                &truth.concepts,
+                &truth.atoms,
+                &truth.evidence_by_id,
+            )?;
+            overview.write_all(body.as_bytes())
+        } else {
+            overview.write_all(LEGACY_OVERVIEW.as_bytes())
+        }
+        .map_err(|e| ProjectError::io(&output, e))?;
         let mut total_block_bytes = 0u64;
         let mut total_blocks = 0usize;
         render_notes(
@@ -922,8 +972,11 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
                 save_artifact(&path, note.body.as_bytes())?;
                 manifest.push(json!({"path":note.path,"fingerprint":fingerprint(&path)?}));
                 line(&mut notes_index, &note.index_entry())?;
-                writeln!(overview, "- [{}]({})", text_literal(&note.title), note.path)
-                    .map_err(|e| ProjectError::io(&output, e))
+                if !reading {
+                    writeln!(overview, "- [{}]({})", text_literal(&note.title), note.path)
+                        .map_err(|e| ProjectError::io(&output, e))?;
+                }
+                Ok(())
             },
         )?;
         for (path, file) in [
@@ -1006,7 +1059,7 @@ pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, Proj
         };
         let report = json!({"schema_version":1,"run_id":run_id,"scope":scope_kind,"scope_schema_version":1,"summary":&summary,
         "knowledge_status":&summary.knowledge_status,"scientific_quality":&summary.scientific_quality,"raw_pdf_included":false,
-        "notes_style":"detailed_supported_candidates","manifest":"export-manifest.json","files":&manifest});
+        "notes_style":if reading {READING_STYLE} else {LEGACY_STYLE},"manifest":"export-manifest.json","files":&manifest});
         let scope_json = output.join("处理范围.json");
         save_artifact(&scope_json, &serde_json::to_vec_pretty(&report).unwrap())?;
         manifest.push(json!({"path":"处理范围.json","fingerprint":fingerprint(&scope_json)?}));
@@ -3096,6 +3149,10 @@ fn validate_export_indexes(
             return Err(integrity(format!("笔记块序号不连续：{note_id}。")));
         }
     }
+    // Reconstruct from the checked indexes rather than trusting the manifest's
+    // style flag. A re-sealed, edited reading copy cannot pass as an old index.
+    let body = read_text_bounded(&output.join("学习笔记.md"), MAX_NOTE_BYTES, "学习笔记")?;
+    let mut overview_style = LEGACY_STYLE;
     if precise {
         // A bundle without a project can still be checked for internal
         // consistency. Publication always binds the indexes to the snapshot.
@@ -3119,6 +3176,23 @@ fn validate_export_indexes(
             &standalone
         };
         validate_precise_notes(output, &concepts, &atoms, evidence, &notes, &note_blocks)?;
+        if body.starts_with(LEGACY_OVERVIEW) {
+            let mut legacy = LEGACY_OVERVIEW.to_owned();
+            for concept in &concepts {
+                let id = field_nonempty_str(concept, "concept_id")?;
+                let title = precise_literal(field_nonempty_str(concept, "canonical_name")?);
+                let _ = writeln!(legacy, "- [{title}](知识/{id}.md)");
+                check_note_size(&legacy)?;
+            }
+            if legacy != body {
+                return Err(integrity("学习笔记目录与概念索引不一致。"));
+            }
+        } else {
+            if overview::render(summary, &concepts, &atoms, evidence)? != body {
+                return Err(integrity("学习草稿与已保存的主张、条件或来源不一致。"));
+            }
+            overview_style = READING_STYLE;
+        }
     } else {
         if atom_block_counts.len() != atom_revisions.len()
             || atom_block_counts.values().any(|count| *count != 1)
@@ -3128,7 +3202,7 @@ fn validate_export_indexes(
         validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
     }
     validate_source_index(output, run_id, summary)?;
-    validate_overview_links(output, declared, &note_paths)?;
+    validate_overview_links(&body, declared, &note_paths)?;
     let mut expected_paths = canonical_expected_paths(&concept_ids, precise_request(summary));
     if summary.dispositions > 0
         || page_rows
@@ -3187,7 +3261,14 @@ fn validate_export_indexes(
         &locations,
         precise,
     )?;
-    validate_scope_report(output, run_id, summary, declared, &expected_paths)?;
+    validate_scope_report(
+        output,
+        run_id,
+        summary,
+        declared,
+        &expected_paths,
+        overview_style,
+    )?;
     Ok(())
 }
 
@@ -3497,19 +3578,17 @@ fn validate_source_index(
 }
 
 fn validate_overview_links(
-    output: &Path,
+    overview: &str,
     declared: &BTreeMap<String, (u64, String)>,
     note_paths: &BTreeMap<String, String>,
 ) -> Result<(), ProjectError> {
-    let path = output.join("学习笔记.md");
-    let overview = read_text_bounded(&path, MAX_NOTE_BYTES, "学习笔记")?;
     for note_path in note_paths.values() {
         let needle = format!("]({note_path})");
         if overview.matches(&needle).count() != 1 {
             return Err(integrity(format!("学习笔记链接缺失或重复：{note_path}。")));
         }
     }
-    let mut rest = overview.as_str();
+    let mut rest = overview;
     while let Some(start) = rest.find("](知识/") {
         let after = &rest[start + 2..];
         let end = after
@@ -3530,6 +3609,7 @@ fn validate_scope_report(
     summary: &RunSummary,
     declared: &BTreeMap<String, (u64, String)>,
     expected_paths: &BTreeSet<String>,
+    overview_style: &str,
 ) -> Result<(), ProjectError> {
     let path = output.join("处理范围.json");
     let raw = read_bounded(&path, MAX_CONTROL_BYTES, "处理范围报告")?;
@@ -3545,7 +3625,7 @@ fn validate_scope_report(
         || value.get("scope").and_then(Value::as_str) != Some(expected_scope)
         || value.get("scope_schema_version").and_then(Value::as_u64) != Some(1)
         || value.get("raw_pdf_included").and_then(Value::as_bool) != Some(false)
-        || value.get("notes_style").and_then(Value::as_str) != Some("detailed_supported_candidates")
+        || value.get("notes_style").and_then(Value::as_str) != Some(overview_style)
         || value.get("manifest").and_then(Value::as_str) != Some("export-manifest.json")
     {
         return Err(integrity("处理范围报告控制字段无效。"));

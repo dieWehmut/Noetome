@@ -1,0 +1,129 @@
+use super::*;
+
+#[test]
+fn reading_export_recomputes_saved_candidates_and_rejects_resealed_fake_notes() {
+    let text = "Diffusion and transport.";
+    let mut fixture = Fixture::new(&[(text, "text_ready")]);
+    fixture.config.request_strategy_version = Some(PRECISE_REQUEST_STRATEGY);
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let (attempt, batch) = fixture.sealed(&store, &run, &unit, &[], |candidates| {
+        let mut second = candidates.concepts[0].clone();
+        second.concept_id = "local_transport".into();
+        second.canonical_name = "Transport".into();
+        candidates.atoms[0]
+            .atom
+            .concept_ids
+            .push(second.concept_id.clone());
+        candidates.concepts.push(second);
+    });
+    store.commit_batch(&run, &unit, &attempt, batch).unwrap();
+    crate::production_compile::finish_run(&store, &run).unwrap();
+    drop(store);
+    let original_output = fixture._temp.path().join("reading-export-original");
+    let report =
+        crate::production_compile::export(&fixture.project, &run, &original_output).unwrap();
+    let summary: RunSummary = serde_json::from_value(report["summary"].clone()).unwrap();
+    assert_eq!((summary.concepts, summary.atoms), (2, 1));
+    let original_files = manifest_files(&original_output);
+    let original_report_bytes = fs::read(original_output.join("处理范围.json")).unwrap();
+    let original_report: Value = serde_json::from_slice(&original_report_bytes).unwrap();
+    assert_eq!(
+        original_report["notes_style"].as_str(),
+        Some("detailed_supported_candidates")
+    );
+    let original_note = fs::read(original_output.join("学习笔记.md")).unwrap();
+
+    let reading_output = fixture._temp.path().join("reading-export");
+    let stale = crate::production_compile::export_reading_at(
+        &fixture.project,
+        &run,
+        &reading_output,
+        summary.ir_revision + 1,
+    )
+    .unwrap_err();
+    assert_eq!(stale.code(), "COMPILE_READING_CHANGED");
+    assert!(!reading_output.exists());
+    let exported = crate::production_compile::export_reading(
+        &fixture.project,
+        &summary.run_id,
+        &reading_output,
+    )
+    .unwrap();
+    let reading_summary: RunSummary = serde_json::from_value(exported["summary"].clone()).unwrap();
+
+    assert_eq!(
+        fs::read(original_output.join("处理范围.json")).unwrap(),
+        original_report_bytes
+    );
+    assert_eq!(
+        fs::read(original_output.join("学习笔记.md")).unwrap(),
+        original_note
+    );
+    assert_eq!(manifest_files(&original_output), original_files);
+
+    let reading_report: Value =
+        serde_json::from_slice(&fs::read(reading_output.join("处理范围.json")).unwrap()).unwrap();
+    assert_eq!(
+        reading_report["notes_style"].as_str(),
+        Some("reading_candidates_v1")
+    );
+
+    let overview = fs::read_to_string(reading_output.join("学习笔记.md")).unwrap();
+    assert_eq!(overview.matches(text).count(), 1);
+    assert!(overview.contains("语义未核验"));
+
+    let reading_files = manifest_files(&reading_output);
+    let concept_paths = reading_files
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .filter(|path| path.starts_with("知识/") && path.ends_with(".md"))
+        .collect::<Vec<_>>();
+    assert!(!concept_paths.is_empty());
+    for path in concept_paths {
+        assert!(reading_output.join(path).is_file());
+        assert!(
+            overview.contains(&format!("]({path})"))
+                || overview.contains(&format!("](./{path})"))
+                || overview.contains(&format!("](<{path}>)")),
+            "学习笔记缺少概念链接：{path}"
+        );
+    }
+
+    crate::production_compile::export::validate_export_bundle_with_project(
+        Some(fixture.project.as_path()),
+        &reading_output,
+        &reading_summary.run_id,
+        &reading_summary,
+        &reading_files,
+    )
+    .unwrap();
+
+    let reading_files_before_repeat = reading_files.clone();
+    let repeated = crate::production_compile::export_reading(
+        &fixture.project,
+        &summary.run_id,
+        &reading_output,
+    );
+    assert!(repeated.is_err());
+    assert_eq!(manifest_files(&reading_output), reading_files_before_repeat);
+
+    let mut tampered_note = overview.into_bytes();
+    tampered_note.extend_from_slice("\n伪造知识：无证据断言。\n".as_bytes());
+    let tampered_files =
+        rewrite_artifact_and_report(&reading_output, "学习笔记.md", &tampered_note);
+    let failure = crate::production_compile::export::validate_export_bundle_with_project(
+        Some(fixture.project.as_path()),
+        &reading_output,
+        &reading_summary.run_id,
+        &reading_summary,
+        &tampered_files,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code(), "COMPILE_EXPORT_INTEGRITY");
+    assert!(
+        failure.to_string().contains("学习草稿与已保存"),
+        "{failure}"
+    );
+}
