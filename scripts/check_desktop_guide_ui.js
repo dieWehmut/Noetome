@@ -79,6 +79,7 @@ async (page) => {
             page_number, page_sha256: "e".repeat(64), evidence_id: mock.badEvidence === "id" ? "other" : args.evidenceId,
             quote, start_byte: mock.badEvidence === "utf8" ? 1 : 3, end_byte: new TextEncoder().encode(text).length } };
         }
+        if (cmd === "compile_read_export" && mock.publishBusy) throw Error("文件仍被占用，未能发布笔记。请稍后重新导出，无需再次请求模型。");
         if (cmd === "compile_read_export") return { revision: mock.wrongReceipt ? 9 : run.ir_revision,
           run_id: runId, receipt: "b".repeat(64), path: args.parent + "\\" + args.name };
         if (cmd === "open_study_export") return null;
@@ -138,10 +139,24 @@ async (page) => {
   await btn("导出到 Obsidian").click(); await btn("选择文件夹").click(); await btn("生成新仓库").click();
   await guide.getByRole("alert").waitFor();
   check(!(await guide.locator("#guide-receipt-path").count()), "reject stale export receipt");
-  await update({wrongReceipt:false}); await btn("生成新仓库").click();
+  const sends = (await calls("compile_run")).length;
+  const outputName = await guide.locator("#guide-export-name").inputValue();
+  await update({wrongReceipt:false, publishBusy:true}); await btn("生成新仓库").click();
+  await guide.getByRole("alert").filter({hasText:"文件仍被占用"}).waitFor();
+  check(!(await guide.locator("#guide-receipt-path").count()) &&
+    await guide.locator("#guide-export-name").inputValue() === outputName, "a failed publish keeps the destination and grants no receipt");
+  await update({publishBusy:false}); await btn("生成新仓库").click();
   await page.locator("#guide-receipt-path").waitFor();
   const saves = await calls("compile_read_export");
-  check(saves.length === 2 && saves.every(s => s.revision === 3 && s.runId === "test-saved-run"), "exports use the visible snapshot");
+  check(saves.length === 3 && saves.every(s => s.revision === 3 && s.runId === "test-saved-run" && s.name === outputName),
+    "exports use the visible snapshot");
+  check(await guide.getByText(/管理仓库.*Manage vaults/).isVisible(), "show manual vault chooser for older Obsidian");
+  await btn("选择本地仓库").click();
+  await btn("跳转到笔记").click();
+  const opened = await calls("open_study_export");
+  check(opened.length === 2 && opened[0].action === "choose" && opened[1].action === "obsidian" &&
+    opened.every(s => s.receipt === "b".repeat(64) && s.runId === "test-saved-run"), "only the active receipt may launch a reading target");
+  check((await calls("compile_run")).length === sends, "publishing again and opening notes never send a model request");
   await btn("返回草稿").click(); await btn("返回任务").click(); await btn("返回工作台").click();
   await page.evaluate(() => {const m=window.guideTest; m.save({...m.load(),status:"budget_stop",error:{code:"COMPILE_BUDGET_STOP",message:"测试停机"}});});
   await page.reload(); await guide.locator(".g-item").click(); await btn("阅读草稿").waitFor();

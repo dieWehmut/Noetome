@@ -46,8 +46,8 @@ export default function GuideReceipt({ path, busy, onOpen }: { path: string; bus
         {copyState === "copied" && <p className="g-muted" role="status">路径已复制，可粘贴到 Obsidian。</p>}
         {copyState === "failed" && <p className="g-error" role="alert">复制失败，请在上方路径框中手动选中并复制。</p>}
         <h3>在 Obsidian 中打开</h3>
-        <p className="g-muted">首次使用请点“选择本地仓库”打开 Obsidian，在 Obsidian 里选择“打开本地仓库”，粘贴刚复制的路径并确认，再打开学习笔记.md。</p>
-        <p className="g-warn">“选择本地仓库”只会打开 Obsidian，不会自动登记仓库，需要你手动粘贴路径完成打开。</p>
+        <p className="g-muted">首次打开请先复制路径，再点「选择本地仓库」。在 Obsidian 选「打开本地仓库」，粘贴路径并打开「学习笔记.md」。</p>
+        <p className="g-muted">如果没弹出选择窗口，点 Obsidian 左下角的仓库名 → 管理仓库（Manage vaults）→ 打开本地仓库。</p>
         <p className="g-muted">
           此前已打开过此仓库？可直接{" "}
           <button type="button" className="g-link" disabled={busy} onClick={() => onOpen("obsidian")}>
