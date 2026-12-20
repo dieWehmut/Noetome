@@ -2,10 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import AppIcon from "./AppIcon";
 import type { Page, Theme } from "./appTypes";
 import type { ProjectSummary } from "./workbenchTypes";
+import { pdfName } from "./guideFilename";
 
 const pageLabels: Record<Page, string> = {
-  workspace: "工作台", project: "项目", sources: "资料", tasks: "任务中心", runtime: "运行检查", appearance: "外观设置", window: "窗口设置", model: "模型与预算", about: "关于 Noetome",
+  workspace: "工作台", project: "项目", sources: "资料", tasks: "任务中心", model: "模型与预算",
+  runtime: "运行检查", appearance: "外观设置", window: "窗口设置", about: "关于 Noetome",
 };
+const navGroups: { id: string; title: string; pages: readonly Page[] }[] = [
+  { id: "study", title: "学习", pages: ["workspace", "project", "sources", "tasks"] },
+  { id: "tools", title: "工具", pages: ["model", "runtime"] },
+];
+const railPages = navGroups.flatMap((group) => group.pages);
+const pageIcons = {
+  workspace: "home", project: "folder", sources: "book", tasks: "queue", model: "compose", runtime: "pulse",
+  appearance: "settings", window: "settings", about: "more",
+} as const;
 
 interface AppSidebarProps {
   page: Page;
@@ -20,15 +31,16 @@ interface AppSidebarProps {
 export default function AppSidebar({ page, visible, recentPages, theme, onNavigate, onToggleTheme, project }: AppSidebarProps) {
   const [searchVisible, setSearchVisible] = useState(false);
   const [query, setQuery] = useState("");
-  const [projectsExpanded, setProjectsExpanded] = useState(true);
+  const [recentOpen, setRecentOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
-  const inSettings = page === "appearance" || page === "window" || page === "model" || page === "about";
   const search = query.trim().toLocaleLowerCase();
   const matches = (target: Page) => pageLabels[target].toLocaleLowerCase().includes(search);
   const results = (Object.keys(pageLabels) as Page[]).filter(matches);
-  const tools = (["sources", "tasks", "runtime", "about"] as const).filter(matches);
-  const recent = recentPages.filter(matches);
+  const recent = recentPages.filter((target, index, list) => list.indexOf(target) === index && matches(target)).slice(0, 5);
+  const inSettings = page === "appearance" || page === "window";
+  const themeLabel = theme === "light" ? "切换到暗色" : "切换到亮色";
+  const projectName = project ? pdfName(project.path) || "当前项目" : "";
 
   useEffect(() => {
     if (searchVisible && visible) searchRef.current?.focus();
@@ -40,51 +52,65 @@ export default function AppSidebar({ page, visible, recentPages, theme, onNaviga
     searchButtonRef.current?.focus();
   }
 
-  function pageButton(target: Page, icon?: "pulse" | "info" | "queue" | "book") {
-    return (
-      <button key={target} className={`nav-item ${page === target ? "is-active" : ""}`} aria-current={page === target ? "page" : undefined} onClick={() => onNavigate(target)}>
-        {icon && <AppIcon name={icon} />}<span>{pageLabels[target]}</span>
-      </button>
-    );
+  function navButton(target: Page) {
+    const active = page === target;
+    return <button key={target} type="button" className={`nav-item${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} onClick={() => onNavigate(target)}><AppIcon name={pageIcons[target]} filled={active} /><span>{pageLabels[target]}</span></button>;
+  }
+
+  function railButton(target: Page, label = pageLabels[target], active = page === target, icon = pageIcons[target]) {
+    return <button key={target} type="button" className={`rail-button${active ? " is-active" : ""}`} aria-label={label} title={label} aria-current={active ? "page" : undefined} onClick={() => onNavigate(target)}><AppIcon name={icon} filled={active} /></button>;
   }
 
   return (
     <>
-      <nav className="activity-rail" aria-label="快捷导航">
-        <div className="rail-top">
-          <button className={`rail-button ${page === "workspace" ? "is-active" : ""}`} aria-label="工作台" title="工作台" aria-current={page === "workspace" ? "page" : undefined} onClick={() => onNavigate("workspace")}><AppIcon name="home" filled={page === "workspace"} /></button>
-          <button className={`rail-button ${page === "project" ? "is-active" : ""}`} aria-label="项目" title="项目" aria-current={page === "project" ? "page" : undefined} onClick={() => onNavigate("project")}><AppIcon name="folder" filled={page === "project"} /></button>
-          <button className={`rail-button ${page === "sources" ? "is-active" : ""}`} aria-label="资料" title="资料" aria-current={page === "sources" ? "page" : undefined} onClick={() => onNavigate("sources")}><AppIcon name="book" filled={page === "sources"} /></button>
-          <button className={`rail-button ${page === "tasks" ? "is-active" : ""}`} aria-label="任务中心" title="任务中心" aria-current={page === "tasks" ? "page" : undefined} onClick={() => onNavigate("tasks")}><AppIcon name="queue" filled={page === "tasks"} /></button>
-          <button className={`rail-button ${page === "runtime" ? "is-active" : ""}`} aria-label="运行检查" title="运行检查" aria-current={page === "runtime" ? "page" : undefined} onClick={() => onNavigate("runtime")}><AppIcon name="pulse" /></button>
-          <button className="rail-button" aria-label="关于 Noetome" title="关于 Noetome" onClick={() => onNavigate("about")}><AppIcon name="more" /></button>
-        </div>
-        <div className="rail-bottom">
-          <button className="rail-button theme-toggle" aria-label={theme === "light" ? "切换到暗色" : "切换到亮色"} title={theme === "light" ? "切换到暗色" : "切换到亮色"} onClick={onToggleTheme}><AppIcon name={theme === "light" ? "moon" : "sun"} /></button>
-          <button className={`rail-button ${inSettings ? "is-active" : ""}`} aria-label="设置" title="设置" aria-current={inSettings ? "page" : undefined} onClick={() => onNavigate("appearance")}><AppIcon name="settings" /></button>
-        </div>
-      </nav>
-
+      {!visible && (
+        <nav className="activity-rail" aria-label="快捷导航">
+          <div className="rail-top">{railPages.map((target) => railButton(target))}</div>
+          <div className="rail-bottom">
+            {railButton("about")}
+            <button type="button" className="rail-button theme-toggle" aria-label={themeLabel} title={themeLabel} onClick={onToggleTheme}><AppIcon name={theme === "light" ? "moon" : "sun"} /></button>
+            {railButton("appearance", "设置", inSettings, "settings")}
+          </div>
+        </nav>
+      )}
       <aside id="app-sidebar" className="sidebar" aria-label="应用导航" hidden={!visible}>
         <header className="sidebar-heading">
-          <a className="brand" href="#workspace" aria-label="Noetome 工作台" onClick={(event) => { event.preventDefault(); onNavigate("workspace"); }}>Noetome</a>
-          <button className={`sidebar-tool ${searchVisible ? "is-active" : ""}`} aria-label="搜索导航" title="搜索导航" aria-expanded={searchVisible} aria-controls="navigation-search" ref={searchButtonRef} onClick={() => searchVisible ? closeSearch() : setSearchVisible(true)}><AppIcon name="search" /></button>
+          <a className="brand" href="#workspace" aria-label="Noetome 工作台" onClick={(event) => { event.preventDefault(); onNavigate("workspace"); }}><span className="g-brand-mark"><AppIcon name="book" /></span><span>Noetome</span></a>
+          <button type="button" className={`sidebar-tool${searchVisible ? " is-active" : ""}`} aria-label="搜索导航" title="搜索导航" aria-expanded={searchVisible} aria-controls="navigation-search" ref={searchButtonRef} onClick={() => searchVisible ? closeSearch() : setSearchVisible(true)}><AppIcon name="search" /></button>
         </header>
-
-        {searchVisible && <div className="sidebar-search"><input id="navigation-search" type="search" aria-label="搜索导航页面" placeholder="搜索导航…" ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }} /></div>}
-        {!search && <button className="sidebar-primary" onClick={() => onNavigate("workspace")}><AppIcon name="compose" /><span>工作台</span></button>}
-
+        {searchVisible && <div className="sidebar-search"><input id="navigation-search" type="search" aria-label="搜索导航页面" placeholder="搜索导航…" ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeSearch(); } }} /></div>}
         <div className="sidebar-scroll">
-          {!search && <section className="sidebar-section" aria-labelledby="projects-heading">
-            <h2 id="projects-heading" className="nav-section-label">项目</h2>
-            <button className="project-toggle" aria-expanded={projectsExpanded} aria-controls="sidebar-projects" onClick={() => setProjectsExpanded((expanded) => !expanded)}><AppIcon name="folder" /><span>学习项目</span><span className={`project-caret ${projectsExpanded ? "is-expanded" : ""}`}><AppIcon name="caret" /></span></button>
-            <div id="sidebar-projects" className="sidebar-empty" hidden={!projectsExpanded}>{project ? <><p className="sidebar-project-path" title={project.path}>{project.path}</p><p>项目 ID：{project.project_id}</p><button className="text-button" onClick={() => onNavigate("sources")}>打开项目资料<AppIcon name="arrow" /></button></> : <><p>当前会话尚未载入项目</p><button className="text-button" onClick={() => onNavigate("project")}>新建或打开项目<AppIcon name="arrow" /></button></>}</div>
-          </section>}
-
-          {!search && tools.length > 0 && <section className="sidebar-section" aria-labelledby="tools-heading"><h2 id="tools-heading" className="nav-section-label">工具</h2><nav aria-label="工具导航">{tools.map((target) => pageButton(target, target === "sources" ? "book" : target === "runtime" ? "pulse" : target === "tasks" ? "queue" : "info"))}</nav></section>}
-          {!search && recent.length > 0 && <section className="sidebar-section recent-section" aria-labelledby="recent-heading"><h2 id="recent-heading" className="nav-section-label">最近访问</h2><nav aria-label="最近访问">{recent.map((target) => pageButton(target))}</nav></section>}
-          {search && <section className="sidebar-section" aria-labelledby="search-results-heading"><h2 id="search-results-heading" className="nav-section-label">搜索结果</h2>{results.length > 0 ? <nav aria-label="搜索结果">{results.map((target) => pageButton(target))}</nav> : <p className="navigation-empty" role="status">没有匹配的页面</p>}</section>}
+          {!search && project && <button type="button" className="g-project-chip" title={project.path} onClick={() => onNavigate("project")}><AppIcon name="folder" /><span className="g-fill">{projectName}</span></button>}
+          {search ? (
+            <section className="sidebar-section" aria-labelledby="search-results-heading">
+              <h2 id="search-results-heading" className="nav-section-label">搜索结果</h2>
+              {results.length > 0 ? <nav aria-label="搜索结果">{results.map((target) => navButton(target))}</nav> : <p role="status" className="g-muted">没有匹配的页面</p>}
+            </section>
+          ) : (
+            <>
+              {navGroups.map((group) => (
+                <section key={group.id} className="sidebar-section" aria-labelledby={`${group.id}-heading`}>
+                  <h2 id={`${group.id}-heading`} className="nav-section-label">{group.title}</h2>
+                  <nav aria-label={`${group.title}导航`}>{group.pages.map((target) => navButton(target))}</nav>
+                </section>
+              ))}
+              {recent.length > 0 && (
+                <section className="sidebar-section g-recent" aria-labelledby="recent-heading">
+                  <div className="g-between">
+                    <h2 id="recent-heading" className="nav-section-label">最近访问</h2>
+                    <button type="button" className="g-link" aria-label={recentOpen ? "收起最近访问" : "展开最近访问"} aria-expanded={recentOpen} aria-controls="recent-pages" onClick={() => setRecentOpen((open) => !open)}>{recentOpen ? "收起" : "展开"}</button>
+                  </div>
+                  <nav id="recent-pages" aria-label="最近访问" hidden={!recentOpen}>{recent.map((target) => navButton(target))}</nav>
+                </section>
+              )}
+            </>
+          )}
         </div>
+        <footer className="g-nav-footer">
+          {navButton("about")}
+          <button type="button" className="nav-item" onClick={onToggleTheme}><AppIcon name={theme === "light" ? "moon" : "sun"} /><span>{themeLabel}</span></button>
+          <button type="button" className={`nav-item${inSettings ? " is-active" : ""}`} aria-current={inSettings ? "page" : undefined} onClick={() => onNavigate("appearance")}><AppIcon name="settings" filled={inSettings} /><span>设置</span></button>
+        </footer>
       </aside>
     </>
   );

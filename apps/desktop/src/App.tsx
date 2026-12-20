@@ -5,6 +5,7 @@ import type { AppMenu } from "./AppMenuBar";
 import AppSidebar from "./AppSidebar";
 import AppProject from "./AppProject";
 import AppSources from "./AppSources";
+import StudyGuide from "./StudyGuide";
 import AppTasks from "./AppTasks";
 import AppSettings from "./AppSettings";
 import Icon from "./AppIcon";
@@ -21,7 +22,7 @@ import DraftReader from "./DraftReader";
 
 type Phase = "idle" | "running" | "success" | "error";
 type PreviewOption = "help" | "version";
-const sidebarOverlayQuery = "(max-width: 620px)";
+const sidebarOverlayQuery = "(max-width: 850px)";
 
 interface RuntimeInfo {
   app_version: string;
@@ -233,7 +234,7 @@ export default function App() {
   ];
 
   return (
-    <div className="app-layout">
+    <div className="app-layout" data-page={page}>
       <AppMenuBar canGoBack={history.index > 0} canGoForward={history.index < history.entries.length - 1} sidebarVisible={showSidebar} sidebarDisabled={inSettings} onBack={() => moveHistory(-1)} onForward={() => moveHistory(1)} onToggleSidebar={toggleSidebar} menus={menus} />
       <div className="app-body">
       <AppSidebar page={page} visible={showSidebar} recentPages={recentPages} theme={theme.theme} project={workbench.project} onNavigate={navigate} onToggleTheme={() => theme.setTheme(theme.theme === "light" ? "dark" : "light")} />
@@ -246,26 +247,12 @@ export default function App() {
           </div>}
           {theme.error && <p className="error-message theme-feedback" role="alert">{theme.error}</p>}
           {editFeedback && <p className={editFeedback.error ? "error-message edit-feedback" : "edit-feedback"} role={editFeedback.error ? "alert" : "status"}>{editFeedback.message}</p>}
-          {page === "workspace" && (
-            <>
-              <div className="page-heading"><div><p className="eyebrow">YOUR KNOWLEDGE SPACE</p><h1>为理解，留一个空间。</h1><p className="page-description">从资料出发，让知识逐渐成为你的体系。</p></div></div>
-
-              <section className="welcome-card" aria-labelledby="welcome-title">
-                <div className="welcome-copy"><span className="section-kicker">认识你的工作台</span><h2 id="welcome-title">把阅读的线索，<br />连接成清晰的知识。</h2><p>Noetome 面向个人学科学习，将资料整理为<br className="desktop-break" />可追溯、可维护的 Obsidian 知识库。</p><button className="button button-primary" onClick={() => navigate("runtime")}>检查本地运行环境<Icon name="arrow" /></button></div>
-                <div className="welcome-art" aria-hidden="true"><img src="/app-icon.png" alt="" /><span className="art-label">让理解慢慢生长</span></div>
-              </section>
-
-              <div className="section-title-row"><h2>当前可以做什么</h2><span>从小而可靠的能力开始</span></div>
-              <div className="capability-grid">
-                <section className="capability-card"><div className="card-icon"><Icon name="terminal" /></div><span className="small-badge available">已接入</span><h3>查看帮助与版本</h3><p>通过本地组件查看 CLI 用法与版本，确认桌面应用连接状态。</p><button className="text-button" onClick={() => navigate("runtime")}>打开运行检查<Icon name="arrow" /></button></section>
-                <section className="capability-card"><div className="card-icon"><Icon name="folder" /></div><span className="small-badge available">已接入</span><h3>自己的资料与笔记</h3><p>整本 PDF 可逐页解析并恢复进度；全部物理页可以自动分批整理为未核验知识与 Obsidian 笔记。</p><button className="text-button" onClick={() => navigate(workbench.project ? "sources" : "project")}>开始整理资料<Icon name="arrow" /></button></section>
-                <section className="capability-card"><div className="card-icon"><Icon name="queue" /></div><span className="small-badge available">已接入</span><h3>整书任务与来源知识</h3><p>开始、暂停和恢复整书任务，分页查询概念、原子与固定版本证据，并导出未核验笔记。</p><button className="text-button" onClick={() => navigate("tasks")}>打开任务中心<Icon name="arrow" /></button></section>
-              </div>
-
-              <section className="command-card" aria-labelledby="selftest-title"><div className="command-heading"><div><h2 id="selftest-title">离线安装自检</h2><p>使用随应用提供的作者样例，零网络、零模型调用；与自己的资料整理分别保存。</p></div><button className="button button-secondary" disabled={workbench.sourceBusy !== null} onClick={() => void workbench.runSelfTest()}>{workbench.sourceBusy === "selftest" ? "正在自检…" : "运行离线样例"}</button></div>{workbench.selfTest && <div className="preview-result"><p role="status">{workbench.selfTest.failure ? "离线自检失败" : "离线作者样例自检完成"}</p><p className="workflow-path">{workbench.selfTest.output_root}</p>{workbench.selfTest.vault_path && <p className="workflow-path">样例 Vault：{workbench.selfTest.vault_path}</p>}<details className="workflow-record"><summary>完整离线记录</summary><pre>{JSON.stringify(workbench.selfTest.record, null, 2)}</pre></details></div>}{workbench.selfTestError && <p className="error-message" role="alert">{workbench.selfTestError}</p>}</section>
-            </>
-          )}
-
+          <StudyGuide visible={page === "workspace"} workbench={workbench} corpus={corpus} compile={compile}
+            navigate={(target) => {
+              if (target === "tasks" && !draft.busy) setDraftView(false);
+              if (target === "sources") setSourceView("pdf");
+              navigate(target);
+            }} />
           {page === "project" && <AppProject workbench={workbench} onSources={() => navigate("sources")} />}
           {page === "sources" && <AppSources workbench={workbench} corpus={corpus} view={sourceView} onView={setSourceView} onProject={() => navigate("project")} onModel={() => navigate("model", "model-settings-title")} onCompile={(ids) => {
             navigate("tasks");
@@ -288,8 +275,9 @@ export default function App() {
 
           {page === "runtime" && (
             <>
-              <div className="page-heading"><div><p className="eyebrow">LOCAL RUNTIME</p><h1>检查本地连接。</h1><p className="page-description">查看应用与 Rust 组件的实际状态，试运行已有命令。</p></div></div>
+              <div className="page-heading"><div><p className="eyebrow">LOCAL RUNTIME</p><h1>运行检查</h1><p className="page-description">先用随附样例验证离线环境，也可以查看组件版本。</p></div></div>
 
+              <section className="command-card" aria-labelledby="selftest-title"><div className="command-heading"><div><h2 id="selftest-title">离线安装自检</h2><p>使用随应用提供的作者样例，零网络、零模型调用；与自己的资料整理分别保存。</p></div><button className="button button-secondary" disabled={workbench.sourceBusy !== null} onClick={() => void workbench.runSelfTest()}>{workbench.sourceBusy === "selftest" ? "正在自检…" : "运行离线样例"}</button></div>{workbench.selfTest && <div className="preview-result"><p role="status">{workbench.selfTest.failure ? "离线自检失败" : "离线作者样例自检完成"}</p><p className="workflow-path">{workbench.selfTest.output_root}</p>{workbench.selfTest.vault_path && <p className="workflow-path">样例 Vault：{workbench.selfTest.vault_path}</p>}<details className="workflow-record"><summary>完整离线记录</summary><pre>{JSON.stringify(workbench.selfTest.record, null, 2)}</pre></details></div>}{workbench.selfTestError && <p className="error-message" role="alert">{workbench.selfTestError}</p>}</section>
               <section className="runtime-card" aria-labelledby="runtime-title">
                 <div className="runtime-card-heading"><div className="runtime-title"><div className="card-icon"><Icon name="pulse" /></div><div><h2 id="runtime-title">本地运行环境</h2><p>点击检查后读取实际版本和当前能力。</p></div></div><StateBadge phase={runtimePhase} /></div>
                 <dl className="runtime-details">
@@ -314,7 +302,12 @@ export default function App() {
 
         </main>
 
-        <footer className="app-footer"><span>Noetome · 为个人学习而构建</span><span>从清晰的来源，走向持续的理解。</span></footer>
+        {page !== "workspace" && (compile.runningIds.length > 0 || corpus.runningIds.length > 0) && (
+          <footer className="app-footer" aria-live="polite">
+            <span>正在解析 {corpus.runningIds.length} 份资料 · 正在整理 {compile.runningIds.length} 个任务</span>
+            <button className="text-button" onClick={() => navigate("workspace")}>返回工作台</button>
+          </footer>
+        )}
       </div>
       </div>
     </div>

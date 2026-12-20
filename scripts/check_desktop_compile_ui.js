@@ -67,7 +67,7 @@ async (page) => {
     };
   });
   await page.goto("http://127.0.0.1:1421/");
-  const nav = (name) => page.locator(".activity-rail").getByRole("button", { name, exact: true }).click();
+  const nav = (name) => page.locator(".activity-rail:visible, .sidebar:visible .sidebar-section:not(.g-recent)").getByRole("button", { name, exact: true }).click();
   const calls = () => page.evaluate(() => window.__compileMock.calls);
   await check("Selected source creates all 3648 physical pages without strategies or an HTTP request", async () => {
     await nav("资料"); await page.getByRole("button", { name: "整理整本资料（全部 3,648 页）" }).click();

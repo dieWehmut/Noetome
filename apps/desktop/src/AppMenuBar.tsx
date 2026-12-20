@@ -148,7 +148,7 @@ export default function AppMenuBar(props: AppMenuBarProps) {
       </div>
       <div className="app-menubar" role="menubar" aria-label="应用菜单" ref={menubarRef}>
         {menus.map((menu, index) => (
-          <button key={menu.label} id={`app-menu-${menu.label.toLowerCase()}`} className="app-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded={openMenu === index} aria-controls={openMenu === index ? "app-menu-dropdown" : undefined} tabIndex={activeTrigger === index ? 0 : -1} ref={(element) => { triggerRefs.current[index] = element; }} onFocus={() => setActiveTrigger(index)} onKeyDown={(event) => triggerKeyDown(event, index)} onClick={() => openMenu === index ? closeMenu(true) : showMenu(index)}>{menu.label}</button>
+          <button key={menu.label} id={`app-menu-${menu.label.toLowerCase()}`} className="app-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded={openMenu === index} aria-controls={openMenu === index ? "app-menu-dropdown" : undefined} tabIndex={activeTrigger === index ? 0 : -1} ref={(element) => { triggerRefs.current[index] = element; }} onFocus={() => setActiveTrigger(index)} onKeyDown={(event) => triggerKeyDown(event, index)} onClick={() => openMenu === index ? closeMenu(true) : showMenu(index)}>{({ File: "文件", Edit: "编辑", View: "视图", Help: "帮助" })[menu.label]}</button>
         ))}
         {openMenu !== null && (
           <div key={openMenu} id="app-menu-dropdown" className="app-menu-dropdown" role="menu" aria-labelledby={`app-menu-${menus[openMenu].label.toLowerCase()}`} style={{ left: position.left, top: position.top, maxHeight: `calc(100vh - ${position.top + 8}px)` }}>
