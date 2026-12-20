@@ -6332,7 +6332,7 @@
       "id": "B20-R03",
       "title": "学习草稿的 Obsidian 链接保护与隔离更新演练",
       "batch": "B20Q",
-      "status": "blocked",
+      "status": "in_progress",
       "depends_on": [
         "B07-T03",
         "B20-R02"
@@ -6369,6 +6369,24 @@
           "note": "冻结代码 02f30adf 完成两端回归与真实章节副本隔离演练。单名独立 WSL 审查因开发模型用量限制退出且未得报告，前两版静态审查不覆盖本版。待恢复原审查后验收，期间不合并推送。另在生成计划之前已有人工批注的场景复现普通批准可能覆盖原文。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T02:41:15Z",
+          "action": "reopen",
+          "from_status": "blocked",
+          "to_status": "todo",
+          "note": "恢复原独立审查，02f30adf 结论 NO-GO。Windows 两代程序实测旧全量计划可将笔记移入 .Obsidian，另复现库内候选、库内批准和重命名附件内容漏验。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-20T02:41:15Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "在单独的升级修复分支复用当前操作校验，保护配置目录和输入边界，重命名后仍按附件原始类型复核。用旧程序回归并重新冻结复审。",
+          "validation": [],
+          "artifacts": []
         }
       ]
     },
@@ -6376,7 +6394,7 @@
       "id": "B20-R04",
       "title": "审批前识别人工改动并逐项对照当前稿与新稿",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "blocked",
       "depends_on": [
         "B07-T03",
         "B20-R02"
@@ -6404,6 +6422,15 @@
           "from_status": "todo",
           "to_status": "in_progress",
           "note": "普通受管 Markdown 在计划前已经被人改动时，整批批准可直接覆盖。以已验收的 B07 路径重放，补三方差异与逐项保护。R03 冻结代码另待独立复审，未验收的累计改动不合并推送。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-20T02:41:14Z",
+          "action": "block",
+          "from_status": "in_progress",
+          "to_status": "blocked",
+          "note": "R04 工程保留在任务分支 5fe0939d。Windows 临时库已复现并修复跨计划覆盖与发布序号错位。上游 R03 独立审查未通过，旧计划配置目录与附件保护已实测有缺口，先单独修复并复审，随后回到本任务复验合并版。",
           "validation": [],
           "artifacts": []
         }
