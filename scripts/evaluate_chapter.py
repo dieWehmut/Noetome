@@ -46,6 +46,7 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
 import tempfile
 
@@ -127,11 +128,31 @@ def _strings(value, label):
 
 def _read_bytes(path, limit):
     path = Path(path)
-    require(path.is_file() and not path.is_symlink(), "not a regular input file: " + str(path))
-    require(path.stat().st_size <= limit, "input exceeds size limit: " + str(path))
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    require(len(data) <= limit, "input exceeds size limit: " + str(path))
+    invalid = f"not a regular input file: {path}"
+    try:
+        before = path.lstat()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise EvaluationError(invalid) from error
+    require(stat.S_ISREG(before.st_mode), invalid)
+    size = before.st_size
+    require(0 <= size <= limit, f"input exceeds size limit: {path}")
+    changed = f"input changed while reading: {path}"
+
+    def unchanged(current):
+        require(stat.S_ISREG(current.st_mode) and os.path.samestat(before, current)
+                and current.st_size == size and current.st_mtime_ns == before.st_mtime_ns,
+                changed)
+
+    try:
+        with path.open("rb") as stream:
+            unchanged(os.fstat(stream.fileno()))
+            # Reserve for the observed length plus one byte to detect growth.
+            data = stream.read(size + 1)
+            unchanged(os.fstat(stream.fileno()))
+        unchanged(path.lstat())
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError) as error:
+        raise EvaluationError(changed) from error
+    require(len(data) == size, changed)
     return data
 
 

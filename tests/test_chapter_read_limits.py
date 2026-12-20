@@ -1,5 +1,7 @@
 """Synthetic tests for evaluate_chapter._read_bytes limits and change detection."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -96,14 +98,60 @@ class ReadBytesTests(unittest.TestCase):
                 with observe_read(action), self.assertRaises(evaluation.EvaluationError):
                     evaluation._read_bytes(path, 10)
 
+    def test_changed_mtime_with_unchanged_size_is_rejected(self):
+        path = self.file("note", b"abc")
+
+        def touch(stream, size):
+            data = stream.read(size)
+            os.utime(path, (1000000000, 1000000000))
+            return data
+
+        with observe_read(touch), self.assertRaisesRegex(evaluation.EvaluationError, "input changed"):
+            evaluation._read_bytes(path, 3)
+
+    def test_access_denied_is_not_reported_as_drift(self):
+        path = self.file("note", b"abc")
+        with mock.patch.object(Path, "open", side_effect=PermissionError("access denied")):
+            with self.assertRaises(PermissionError):
+                evaluation._read_bytes(path, 3)
+
+    def test_cli_records_only_invalid_input_when_file_grows(self):
+        reference = self.file("reference.json", b"{}")
+        output = self.root / "report.json"
+
+        def append(stream, size):
+            data = stream.read(size)
+            with open(reference, "ab") as target:
+                target.write(b" ")
+            return data
+
+        args = ["--candidate", str(self.root / "candidate.json"),
+                "--notes-root", str(self.root / "notes"), "--review", str(self.root / "review.json"),
+                "--reference", str(reference), "--errata", str(self.root / "errata.json"),
+                "--output", str(output)]
+        with observe_read(append), redirect_stdout(io.StringIO()):
+            self.assertEqual(evaluation.main(args), 2)
+        report = json.loads(output.read_bytes())
+        self.assertEqual(report["status"], "invalid_input")
+        self.assertIn("input changed", report["errors"][0])
+        for field in ("gate_passed", "human_gold_claim", "scientific_pass_claim",
+                      "formal_200_atom_benchmark_claim"):
+            self.assertIs(report[field], False)
+
     def test_rejects_growth_shrink_or_replacement_before_open(self):
         def append(target):
             with open(target, "ab") as stream:
                 stream.write(b"x")
 
         replacement = self.file("other.bin", b"dcba")
+
+        def substitute(target):
+            mtime = target.stat().st_mtime_ns
+            os.utime(replacement, ns=(mtime, mtime))
+            replacement.replace(target)
+
         mutations = (("append", append), ("truncate", lambda p: os.truncate(p, 3)),
-                     ("same length replacement", replacement.replace))
+                     ("same length replacement", substitute))
         for name, mutate in mutations:
             with self.subTest(name):
                 path, original = self.file("change.bin", b"abcd"), Path.open
