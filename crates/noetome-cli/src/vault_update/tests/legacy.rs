@@ -128,6 +128,36 @@ fn legacy_plan_binding_every_managed_path_still_approves_and_publishes() {
 }
 
 #[test]
+fn a_legacy_approval_cannot_publish_from_inside_the_vault() {
+    let old = legacy("legacy-internal", true);
+    let source = old.root.join(VAULT).join("incoming");
+    copy_tree(&fixture().join("candidates/edit-body"), &source);
+    let mut record: ApprovalRecord = strict(&fs::read(&old.approval).unwrap()).unwrap();
+    let store = VaultStore::open(&old.root).unwrap();
+    let row = store.plan_record(&record.plan_id).unwrap().unwrap();
+    let mut payload: PlanPayload = strict(row.payload_json.as_bytes()).unwrap();
+    payload.source.root = absolute(&source).unwrap();
+    record.source = payload.source.clone();
+    record.plan_id = store
+        .insert_plan(
+            &payload.kind,
+            &canonical(&payload).unwrap(),
+            &payload.created_at,
+        )
+        .unwrap();
+    record.plan_sha256 = record.plan_id.clone();
+    drop(store);
+    let internal = old.base.join("inside-source.json");
+    fs::write(&internal, canonical(&record).unwrap()).unwrap();
+    let before = snapshot(&old.root);
+    assert_eq!(
+        publish(&old.root, &internal).unwrap_err().code(),
+        "VAULT_ARGUMENT"
+    );
+    assert_eq!(snapshot(&old.root), before);
+}
+
+#[test]
 fn already_published_legacy_approval_reports_without_rewriting() {
     let old = legacy("legacy-published", true);
     publish(&old.root, &old.approval).unwrap();

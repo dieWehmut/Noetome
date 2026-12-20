@@ -188,7 +188,7 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
     require_dir(&candidate_root)?;
-    checks::check_output(&store, &plan_path, Some(&candidate_root))?;
+    checks::check_external_file(&store, &plan_path, Some(&candidate_root))?;
     let operations_path = candidate_root.join(OPERATIONS_FILE);
     if !project::exists(&operations_path)? {
         return Err(ProjectError::new(
@@ -208,6 +208,12 @@ pub fn plan(root: &Path, candidate: &Path, plan_out: &Path) -> Result<String, Pr
     let baseline = store.baseline_bytes()?;
     let analysis =
         analyze(&store.author, &candidate_record, &current, &baseline).map_err(refuse)?;
+    check_images(
+        &store.author,
+        &candidate_record.operations,
+        &candidate_record.files,
+        crate::vault_model::CANDIDATE_INVALID,
+    )?;
     check_names(&store, &analysis.final_paths, &analysis.final_links)?;
     let affected = affected_paths(&analysis);
     let stamps = snapshot_stamps(&store, &affected, &current)?;
@@ -351,18 +357,13 @@ pub fn approve(root: &Path, plan: &Path, approval_out: &Path) -> Result<String, 
     }
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
-    legacy::require_link_scope(&store, &payload)?;
+    checks::check_plan_scope(&store, &payload, &[&plan_path, &approval_path])?;
     if payload.owner_sha256 != store.owner_sha256() {
         return Err(stale("所有权记录 owner.json 在 plan 之后发生了变化"));
     }
     if payload.metadata_sha256 != store.metadata_sha256() {
         return Err(stale("账本元数据在 plan 之后发生了变化"));
     }
-    checks::check_output(
-        &store,
-        &approval_path,
-        (payload.kind == KIND_UPDATE).then(|| Path::new(&payload.source.root)),
-    )?;
     let staged = source_bytes(&store, &payload)?;
     verify_scene(&store, &payload, &states_from(&payload.entries))?;
     verify_graph(&store, &payload, Some(&staged))?;
@@ -548,7 +549,7 @@ fn publish_inner(
     }
     ensure_available(&store, Some(&approval_sha256))?;
     // 已发布的旧记录只读返回。其余批准在暂存或续写之前必须足以证明绑定范围。
-    legacy::require_link_scope(&store, &payload)?;
+    checks::check_plan_scope(&store, &payload, &[&approval_path])?;
     let mut states: Vec<ReleaseEntryState> = match &release_row {
         Some(current) => {
             let stored: Vec<ReleaseEntryState> = strict(current.entries_json.as_bytes())?;
@@ -636,40 +637,14 @@ fn publish_inner(
                 ),
             ));
         }
-        if is_png(&store.author, &entry.path) {
-            validate_png(&bytes).map_err(|reason| {
-                error(
-                    "VAULT_STAGE_MISMATCH",
-                    format!(
-                        "暂存的附件 {} 不能按 PNG 结构解析（{reason}）；vault 未写入任何字节。",
-                        entry.path
-                    ),
-                )
-            })?;
-        }
         restaged.insert(entry.path.clone(), bytes);
     }
-    let managed = store.author.managed();
-    let mut introduced = BTreeSet::new();
-    for operation in &payload.operations {
-        if let Operation::Rename { to, .. } = operation {
-            if !managed.contains(to) {
-                introduced.insert(to.clone());
-            }
-        }
-    }
-    for entry in &record.entries {
-        if !managed.contains(&entry.path) && !introduced.contains(&entry.path) {
-            return Err(ProjectError::new(
-                PATH_OUTSIDE,
-                3,
-                format!(
-                    "批准里出现托管集合之外的路径 {}；vault 未写入任何字节。",
-                    entry.path
-                ),
-            ));
-        }
-    }
+    check_images(
+        &store.author,
+        &payload.operations,
+        &restaged,
+        "VAULT_STAGE_MISMATCH",
+    )?;
     verify_graph(&store, &payload, Some(&restaged))?;
     verify_scene(&store, &payload, &states)?;
 
@@ -777,7 +752,7 @@ pub fn rollback(root: &Path, rollback_plan_out: &Path) -> Result<String, Project
     store.require_baseline()?;
     let _lock = store.lock()?;
     ensure_available(&store, None)?;
-    checks::check_output(&store, &plan_path, None)?;
+    checks::check_external_file(&store, &plan_path, None)?;
     let latest = store
         .releases()?
         .into_iter()
@@ -1096,11 +1071,37 @@ fn categories(impacts: &[Impact]) -> String {
     seen.into_iter().collect::<Vec<_>>().join("/")
 }
 
-fn is_png(author: &Author, path: &str) -> bool {
-    author
+/// 附件的类型来自原始声明，改名后仍须验证新位置的字节，不能依赖文件后缀。
+fn check_images(
+    author: &Author,
+    operations: &[Operation],
+    files: &BTreeMap<String, Vec<u8>>,
+    code: &'static str,
+) -> Result<(), ProjectError> {
+    let mut png: BTreeSet<_> = author
         .resources
         .iter()
-        .any(|resource| resource.path == path && resource.media_type == "image/png")
+        .filter(|r| r.media_type == "image/png")
+        .map(|r| r.path.as_str())
+        .collect();
+    for op in operations {
+        if let Operation::Rename { from, to } = op
+            && png.contains(from.as_str())
+        {
+            png.insert(to.as_str());
+        }
+    }
+    for (path, body) in files {
+        if png.contains(path.as_str()) {
+            validate_png(body).map_err(|reason| {
+                error(
+                    code,
+                    format!("附件 {path} 不能按 PNG 结构解析（{reason}），未改写笔记。"),
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// 只做结构解析，不猜像素含义：拒绝动画分块、要求 IEND 正好落在文件末尾。
@@ -1203,16 +1204,7 @@ fn write_vault_file(
 ) -> Result<(), ProjectError> {
     // Reject unsafe spellings before PathBuf::push can normalize them on
     // Windows verbatim roots. The persisted contract always uses `/`.
-    if relative.is_empty()
-        || relative.contains('\\')
-        || relative
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        return Err(argument(format!(
-            "路径必须是托管根内的规范相对路径：{relative}；vault 未写入任何字节。"
-        )));
-    }
+    crate::vault_model::check_relative(relative).map_err(refuse)?;
     let vault = store.root().join(VAULT);
     let safe = project::check_components(&store.vault_path(relative))?;
     if safe == vault || !safe.starts_with(&vault) {
@@ -1290,9 +1282,12 @@ mod tests {
     use super::*;
 
     mod approval;
+    mod approval_location;
     mod binding;
     mod legacy;
     mod reading;
+    mod rename_png;
+    mod upgrade;
 
     fn fixture() -> PathBuf {
         fs::canonicalize(
@@ -1424,6 +1419,8 @@ mod tests {
             "笔记/../../outside.md",
             "笔记//力学.md",
             "笔记/./力学.md",
+            "归档/.Obsidian/新主题.md",
+            ".obsidian/工作区.json",
             "笔记\\..\\outside.md",
         ] {
             assert!(

@@ -3,7 +3,7 @@ use super::*;
 use crate::vault_model::{CANDIDATE_INVALID, LINK_WOULD_BREAK, MANAGED_CONFLICT};
 
 /// 独立审阅文件不属于托管根，也不能混进之后还要核验的候选目录。
-pub(super) fn check_output(
+pub(super) fn check_external_file(
     store: &VaultStore,
     out: &Path,
     candidate: Option<&Path>,
@@ -15,7 +15,7 @@ pub(super) fn check_output(
     let root = folder(store.root())?;
     let parent = folder(
         out.parent()
-            .ok_or_else(|| argument("输出文件没有父目录。"))?,
+            .ok_or_else(|| argument("独立审阅文件没有父目录。"))?,
     )?;
     if parent.starts_with(&root) {
         return Err(argument("计划与批准文件请保存在托管根之外。"));
@@ -24,6 +24,67 @@ pub(super) fn check_output(
         let source = folder(path)?;
         if source.starts_with(&root) || root.starts_with(&source) || parent.starts_with(&source) {
             return Err(argument("候选目录须与托管根分离，计划与批准请另选目录。"));
+        }
+    }
+    Ok(())
+}
+
+/// 全量指纹只能证明旧计划绑定了哪些文件，不能证明其中的操作在当前版本仍然允许。
+/// 在访问候选、核对现场或暂存任何字节前，批准、发布和恢复执行同一份检查。
+pub(super) fn check_plan_scope(
+    store: &VaultStore,
+    plan: &PlanPayload,
+    external: &[&Path],
+) -> Result<(), ProjectError> {
+    legacy::require_link_scope(store, plan)?;
+    let candidate = match plan.kind.as_str() {
+        KIND_UPDATE => {
+            crate::vault_model::validate_operations(&store.author, &plan.operations)
+                .map_err(refuse)?;
+            Some(Path::new(&plan.source.root))
+        }
+        KIND_ROLLBACK if plan.operations.is_empty() => None,
+        _ => return Err(integrity("计划类型与操作清单不符。")),
+    };
+    for file in external {
+        check_external_file(store, file, candidate)?;
+    }
+
+    let managed = store.author.managed();
+    let destinations: BTreeSet<_> = plan
+        .operations
+        .iter()
+        .filter_map(Operation::candidate_path)
+        .collect();
+    let sources: BTreeSet<_> = plan
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            Operation::Rename { from, .. } => Some(from.as_str()),
+            _ => None,
+        })
+        .collect();
+    for entry in &plan.entries {
+        let path = entry.path.as_str();
+        crate::vault_model::check_relative(path).map_err(refuse)?;
+        let allowed = match entry.action {
+            EntryAction::Delete => sources.contains(path),
+            EntryAction::Write if candidate.is_some() => destinations.contains(path),
+            EntryAction::Write => managed.contains(path),
+        };
+        if !allowed {
+            return Err(error(
+                PATH_OUTSIDE,
+                format!("路径 {path} 不属于此计划许可的操作。"),
+            ));
+        }
+    }
+    for slot in &plan.stamps {
+        crate::vault_model::check_relative(&slot.path).map_err(refuse)?;
+        if !managed.contains(&slot.path)
+            && (slot.stamp.is_some() || !destinations.contains(slot.path.as_str()))
+        {
+            return Err(error(PATH_OUTSIDE, "现场指纹包含未授权的路径。"));
         }
     }
     Ok(())
@@ -172,6 +233,12 @@ pub(super) fn source_bytes(
             if expected.len() != record.files.len() {
                 return Err(error(CANDIDATE_MISSING, "候选缺少操作清单中的文件。"));
             }
+            check_images(
+                &store.author,
+                &plan.operations,
+                &record.files,
+                CANDIDATE_INVALID,
+            )?;
             record.files
         }
         _ => return Err(integrity("计划与来源类型不匹配。")),

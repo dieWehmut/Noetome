@@ -416,10 +416,10 @@ impl Candidate {
     }
 }
 
-fn check_relative(path: &str) -> Result<(), Refusal> {
+pub(crate) fn check_relative(path: &str) -> Result<(), Refusal> {
     if path.is_empty()
         || path.starts_with('/')
-        || path.contains('\\')
+        || path.contains(['\\', ':'])
         || path.split('/').any(|part| {
             part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".obsidian")
         })
@@ -505,29 +505,25 @@ pub fn resolve_link(from: &str, raw: &str) -> Option<String> {
     Some(path)
 }
 
-/// 校验并归一化一份候选，返回影响清单与逐项落盘条目。
-///
-/// `current` 是此刻 `vault/` 中的托管字节；`baseline` 是 adopt 冻结的字节。
-/// 两者都由调用方从磁盘重新读取，模型层不假定任何缓存。
-pub fn analyze(
+/// 只依赖作者声明与操作清单。尚未写入和部分写入的旧计划都必须重验，
+/// 不能通过对半成品重做分析来推断原来有哪些目标。
+pub(crate) fn validate_operations(
     author: &Author,
-    candidate: &Candidate,
-    current: &BTreeMap<String, Vec<u8>>,
-    baseline: &BTreeMap<String, Vec<u8>>,
-) -> Result<Analysis, Refusal> {
-    if candidate.operations.is_empty() {
+    operations: &[Operation],
+) -> Result<(), Refusal> {
+    if operations.is_empty() {
         return Err(Refusal::new(
             CANDIDATE_INVALID,
             "候选必须声明至少一个操作。",
         ));
     }
-    if candidate.operations.len() as u64 > author.limits.max_operations_per_plan {
+    if operations.len() as u64 > author.limits.max_operations_per_plan {
         return Err(Refusal::new(
             OPERATION_LIMIT,
             format!(
                 "单个计划最多 {} 个操作，候选声明了 {} 个。",
                 author.limits.max_operations_per_plan,
-                candidate.operations.len()
+                operations.len()
             ),
         ));
     }
@@ -537,7 +533,7 @@ pub fn analyze(
 
     let mut destinations: BTreeSet<_> = managed.iter().map(|p| p.to_lowercase()).collect();
     let mut moved = BTreeSet::new();
-    for operation in &candidate.operations {
+    for operation in operations {
         if let Operation::Rename { from, to } = operation {
             if !destinations.insert(to.to_lowercase()) || !moved.insert(from) {
                 return Err(Refusal::new(MANAGED_CONFLICT, "重命名重复或目标已被占用。"));
@@ -586,8 +582,7 @@ pub fn analyze(
 
     // 重命名已经提供目标的新字节，不能同时在原位置再次写入。
     for path in &moved {
-        if candidate
-            .operations
+        if operations
             .iter()
             .any(|op| op.candidate_path() == Some(path.as_str()))
         {
@@ -597,6 +592,22 @@ pub fn analyze(
             ));
         }
     }
+    Ok(())
+}
+
+/// 校验并归一化一份候选，返回影响清单与逐项落盘条目。
+///
+/// `current` 是此刻 `vault/` 中的托管字节；`baseline` 是 adopt 冻结的字节。
+/// 两者都由调用方从磁盘重新读取，模型层不假定任何缓存。
+pub fn analyze(
+    author: &Author,
+    candidate: &Candidate,
+    current: &BTreeMap<String, Vec<u8>>,
+    baseline: &BTreeMap<String, Vec<u8>>,
+) -> Result<Analysis, Refusal> {
+    validate_operations(author, &candidate.operations)?;
+    let managed = author.managed();
+    let notes = author.notes_set();
 
     // 候选字节必须恰好覆盖操作声明的写入目标。
     let mut declared: BTreeMap<String, &Operation> = BTreeMap::new();
