@@ -20,14 +20,16 @@ launcher创建独立TEMP运行根，复制所选作者资料，创建中文空�
 `WEBVIEW2_USER_DATA_FOLDER` 和 loopback remote-debugging port，不改变父进程环境或注册表。
 退出只终止本轮亲自启动并仍存活的进程树，不查找或终止旧 Noetome。
 
-验证实际17条能力、项目创建、作者文字PDF/扫描PDF、完整预检原文和物理页定位、切页保留、
+验证当前 38 条能力、项目创建、作者文字 PDF 与扫描 PDF、完整预检原文和物理页定位、切页保留、
 missing凭据/账本门禁、默认未勾选恢复、payload离线自检和明暗主题。
-唯一模型形状响应来自作者本地HTTP假服务：安装CLI独立调用一次，保存原始HTTP正文/响应，
+新 PDF 不能通过旧入口登记。用随包 CLI 把自编文字 PDF 和扫描 PDF 保存为旧版记录，再由桌面恢复。
+文字页导入应成功。扫描页必须保留退出码 3、`PDF_INCOMPLETE` 与待复核记录，不能产生可选文字。
+安装 CLI 仅调用一次本机 HTTP 假服务，保存原始请求和响应，
 GUI恢复到新的待核验Vault，核对0额外HTTP、来源不写、原件字节相同、unknown/null和证据定位。
 这不证明真实外部模型或科学质量，实际Obsidian阅读视图和原生picker明确记为未运行。
 
 每项检查及失败、原生截图、只读IPC DTO、真实CLI命令/退出码/stdout/stderr、指纹和隔离
-收据保存到manifest选定证据目录。任一检查失败、缺少收据、非零exit都使launcher失败。
+收据保存到manifest选定证据目录。任一检查失败、缺少收据或测试进程异常退出都会使 launcher 失败。
 `local_staged_payload` 与干净CI安装目录的 `ci_clean_installed` 范围分别记录，不能互相替代。
 CI真实安装目录快照ZIP在本机解压后，使用 `local_ci_installed_payload` 并记录
 `delivery_installer_sha256`/`installed_payload_zip_sha256`；此模式验证安装产物相同字节，

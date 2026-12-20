@@ -10,7 +10,7 @@ async (page) => {
     const a = "C:\\synthetic\\project-a", b = "C:\\synthetic\\project-b";
     localStorage.setItem("noetome.last-project.v1", a);
     const source = (id, count) => ({ source_id: id, display_name: `Synthetic ${id}`, content_sha256: "a".repeat(64), byte_length: 80000, status: "needs_review", page_count: count, processed_pages: count, text_pages: count - 2, ocr_pages: 0, needs_ocr_pages: 1, review_pages: 2, failed_pages: 1, blank_pages: 0, error: null, created_at: "2026-11-16T00:00:00Z" });
-    const summary = (project, sources) => ({ schema_version: 1, run_id: project === b ? "run_B" : "run_A", status: "queued", stage: "queued", sources: sources.map((id) => ({ source_id: id, source_sha256: "a".repeat(64), display_name: `Synthetic ${id}`, byte_length: 80000, physical_pages: id === "selected_A" ? 3648 : 100 })), physical_pages: sources.includes("selected_A") ? 3648 : 100, prepared_pages: 3648, units_total: 5000, units_confirmed: 0, units_failed: 1, pending_ocr_pages: 1, unresolved_pages: 2, concepts: 45, atoms: 45, evidence: 45, attempts: 0, ir_revision: 0, knowledge_status: "pending", scientific_quality: "not_measured", budget: { accounted_tokens: 33185, pending_reserved_tokens: 9000, remaining_tokens: 9957815, model_attempts: 10, stopped: false }, error: null, created_at: "2026-11-16T00:00:00Z" });
+    const summary = (project, sources) => ({ schema_version: 1, run_id: project === b ? "run_B" : "run_A", status: "queued", stage: "queued", sources: sources.map((id) => ({ source_id: id, source_sha256: "a".repeat(64), display_name: `Synthetic ${id}`, byte_length: 80000, physical_pages: id === "selected_A" ? 3648 : 100 })), physical_pages: sources.includes("selected_A") ? 3648 : 100, selected_pages: sources.includes("selected_A") ? 3648 : 100, out_of_scope_pages: 0, request_strategy_version: 6, unprepared_pages: 0, failed_pages: 1, blank_pages: 0, retryable_units: 1, bound_provider: { mode: "live", model: "fake-ui", service: "https://mock.invalid" }, prepared_pages: sources.includes("selected_A") ? 3648 : 100, units_total: 5000, units_confirmed: 0, units_failed: 1, pending_ocr_pages: 1, unresolved_pages: 2, concepts: 45, atoms: 45, evidence: 45, attempts: 0, ir_revision: 0, knowledge_status: "pending", scientific_quality: "not_measured", budget: { accounted_tokens: 33185, pending_reserved_tokens: 9000, remaining_tokens: 9957815, model_attempts: 10, stopped: false }, error: null, created_at: "2026-11-16T00:00:00Z" });
     const persisted = JSON.parse(localStorage.getItem("noetome.mock-compile-runs") || "{}");
     const save = () => localStorage.setItem("noetome.mock-compile-runs", JSON.stringify(persisted));
     const mock = window.__compileMock = { calls: [], pending: null, wrongQuery: false, deferQuery: false, releaseQuery: null,
@@ -74,7 +74,7 @@ async (page) => {
     await page.getByRole("heading", { name: "查询未核验知识" }).waitFor();
     const creation = (await calls()).filter((call) => call.command === "compile_create");
     assert(creation.length === 1, "create once"); assert(JSON.stringify(creation[0].args.sourceIds) === '["selected_A"]', "only explicitly selected PDF");
-    assert(Object.keys(creation[0].args).sort().join() === "project,sourceIds", "no limits/model/config in UI IPC");
+    assert(Object.keys(creation[0].args).sort().join() === "project,scope,sourceIds" && creation[0].args.scope === null, "all pages with no limits/model/config in UI IPC");
     assert(!(await calls()).some((call) => call.command === "compile_run" || call.command === "source_extract"), "create does not send requests");
     await page.getByText("3,648 页", { exact: true }).last().waitFor();
   });
@@ -167,7 +167,7 @@ async (page) => {
     await page.getByRole("button", { name: "下一页结果" }).click();
     await page.waitForFunction(() => typeof window.__compileMock.releaseQuery === "function");
     await nav("项目"); await page.getByRole("textbox", { name: "项目目录", exact: true }).fill("C:\\synthetic\\project-b"); await page.getByRole("button", { name: "打开项目", exact: true }).click();
-    await nav("任务中心"); await page.getByRole("checkbox").first().check(); await page.getByRole("button", { name: "建立整书任务", exact: true }).click();
+    await nav("任务中心"); await page.getByRole("checkbox").first().check(); await page.getByRole("button", { name: "建立整本任务", exact: true }).click();
     await page.getByRole("heading", { name: "B concept 0", exact: true }).waitFor();
     await page.evaluate(() => window.__compileMock.releaseQuery()); await page.waitForTimeout(100);
     assert(await page.getByRole("heading", { name: "A concept 20", exact: true }).count() === 0, "stale project hidden");

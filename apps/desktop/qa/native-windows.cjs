@@ -13,7 +13,10 @@ const evidence = manifest.evidence_root;
 fs.mkdirSync(evidence, { recursive: true });
 const checks = [], commands = [], ipc = [], pageErrors = [], consoleErrors = [];
 let browser, page, fakeServer, fakeRequests = 0;
-const expectedCapabilities = ["help", "version", "project.create", "project.open", "task.read", "source.pick", "project.create_in_parent", "source.import", "source.choices", "source.units", "source.extract", "source.preview_export", "model.status", "model.credential_store", "model.budget_restore", "desktop.self_test", "source.cancel"];
+const expectedCapabilities = ["help", "version", "project.create", "project.open", "task.read", "source.pick", "project.create_in_parent", "source.import", "source.choices", "source.units", "source.extract", "source.preview_export", "model.status", "model.credential_store", "model.budget_restore", "desktop.self_test", "source.cancel",
+  "source.saved", "corpus.pick", "corpus.preflight", "corpus.import", "corpus.list", "corpus.status", "corpus.pages", "corpus.process", "corpus.pause", "corpus.retry",
+  "compile.create", "compile.run", "compile.list", "compile.status", "compile.control", "compile.query", "compile.evidence", "compile.export", "compile.policy",
+  "compile.read_export", "study_export.open"];
 const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 const save = (name, value) => fs.writeFileSync(path.join(evidence, name), JSON.stringify(value, null, 2) + "\n");
 const fingerprint = file => { const bytes = fs.readFileSync(file); return { sha256: sha(bytes), byte_length: bytes.length }; };
@@ -35,7 +38,9 @@ async function native(command, args = {}) {
   ipc.push({ command, args, value }); save("actual-readonly-ipc.json", ipc); return value;
 }
 const main = () => page.locator("#main-content");
-async function navigate(name) { await page.locator(".activity-rail").getByRole("button", { name, exact: true }).click(); }
+const sidebarButton = (name) => page.locator("#app-sidebar:not([hidden]), .activity-rail").getByRole("button", { name, exact: true });
+async function navigate(name) { await sidebarButton(name).click(); }
+async function navigateLegacySources() { await navigate("资料"); await main().getByRole("button", { name: "文本与旧资料", exact: true }).click(); }
 async function screenshot(name) { await page.screenshot({ path: path.join(evidence, name + ".png") }); }
 function snapshot(root) {
   const files = {};
@@ -48,7 +53,7 @@ function snapshot(root) {
   }
   walk(root); return files;
 }
-async function cli(name, args, env = {}) {
+async function cli(name, args, env = {}, expectedCode = 0) {
   const started = new Date().toISOString();
   const proc = spawn(manifest.cli_exe, args, { cwd: manifest.run_root, env: { ...process.env, ...env }, windowsHide: true });
   const stdout = [], stderr = [];
@@ -61,7 +66,28 @@ async function cli(name, args, env = {}) {
   const out = Buffer.concat(stdout), err = Buffer.concat(stderr);
   fs.writeFileSync(path.join(evidence, name + ".stdout.bin"), out); fs.writeFileSync(path.join(evidence, name + ".stderr.bin"), err);
   commands.push({ name, command: [manifest.cli_exe, ...args], started, finished: new Date().toISOString(), ...exit }); save("actual-cli-commands.json", commands);
-  assert.equal(exit.code, 0, err.toString()); return out;
+  assert.equal(exit.code, expectedCode, err.toString());
+  if (expectedCode === 3) assert.match(err.toString(), /PDF_INCOMPLETE/);
+  return out;
+}
+// The legacy tab accepts new text only. Seed a real old-style PDF with the
+// matching packaged CLI, then restore that saved import through the actual UI.
+async function restorePdf(project, file, scan) {
+  await page.locator("#source-path").fill(file);
+  assert(await main().getByRole("button", { name: "导入并检查", exact: true }).isDisabled());
+  const record = JSON.parse(await cli(scan ? "legacy-scan" : "legacy-text-pdf", ["source", "import", project, file], {}, scan ? 3 : 0));
+  assert.equal(record.report_kind, "source_pdf_import");
+  assert.equal(record.version.content_sha256, fingerprint(file).sha256);
+  assert.match(record.import_id, /^[a-f0-9-]{36}$/);
+  if (scan) assert.equal(record.status, "needs_review");
+  const summary = main().getByText("恢复已保存的文本与旧版 PDF", { exact: true });
+  if (!(await summary.evaluate(el => el.parentElement.open))) await summary.click();
+  await main().getByRole("button", { name: "刷新旧资料列表", exact: true }).click();
+  const choice = main().locator(".corpus-source").filter({ hasText: path.basename(file) });
+  await choice.click();
+  await waitFor(async () => (await main().locator('[aria-labelledby="source-choice-title"]').innerText()).includes(path.basename(file)), "restore saved source");
+  assert.equal(await choice.getAttribute("aria-pressed"), "true");
+  return record;
 }
 async function localFakeApi(project, importId, selection) {
   const apiRoot = path.join(manifest.run_root, "作者 HTTP 假服务结果");
@@ -104,7 +130,7 @@ async function localFakeApi(project, importId, selection) {
       return false;
     }, "actual embedded Tauri page");
     page.on("pageerror", error => pageErrors.push(String(error))); page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
-    await check("embedded release UI and actual runtimeInfo17 capabilities", async () => {
+    await check("embedded release UI and current runtime capabilities", async () => {
       assert(!/localhost:1420|127\.0\.0\.1:1420/.test(page.url()));
       const actual = await native("runtime_info"); assert.deepEqual(actual.capabilities, expectedCapabilities); assert.equal(actual.target, "x86_64-pc-windows-msvc"); assert.equal(actual.app_version, actual.cli_version);
       await navigate("运行检查"); await main().getByRole("button", { name: "检查连接", exact: true }).click();
@@ -117,14 +143,15 @@ async function localFakeApi(project, importId, selection) {
       await navigate("项目"); await page.locator("#project-path").fill(manifest.project_parent); await page.locator("#project-name").fill(projectName); await main().getByRole("button", { name: "新建项目", exact: true }).click();
       await waitFor(async () => await main().locator(".project-details").isVisible(), "project real fields");
       const actual = await native("project_open", { path: project }); assert.equal(actual.state, "initialized"); assert.equal(actual.schema_version, 1);
-      assert.deepEqual(fs.readdirSync(project).sort(), ["project.json", "project.sqlite"]); assert((await page.locator("#sidebar-projects").innerText()).includes(actual.project_id));
+      assert.deepEqual(fs.readdirSync(project).sort(), ["project.json", "project.sqlite"]); assert((await main().locator(".project-details").innerText()).includes(actual.project_id));
+      assert((await page.locator(".g-project-chip").innerText()).includes(projectName));
       await screenshot("native-project"); return actual;
     });
     let importId, choices, units, selection;
-    await check("actual author PDF import and full selected Region preflight", async () => {
-      await navigate("资料"); await page.locator("#source-path").fill(manifest.selected_text_pdf); await main().getByRole("button", { name: "导入并检查", exact: true }).click();
-      await waitFor(async () => await page.locator("#source-choice-title").isVisible(), "actual PDF choices", 60000);
-      importId = await page.locator("#source-import-id").inputValue(); assert.match(importId, /^[a-f0-9-]{36}$/);
+    await check("restore an actual author PDF and preflight the full selected region", async () => {
+      await navigateLegacySources();
+      const record = await restorePdf(project, manifest.selected_text_pdf, false);
+      importId = record.import_id;
       choices = await native("source_choices", { project, importId }); assert.notEqual(choices.source_status, "failed"); assert(choices.choices.some(c => c.selectable && c.byte_length > 0));
       const chosen = choices.choices.find(c => c.selectable && c.byte_length > 0); selection = [chosen.selection]; assert.equal(chosen.selection.kind, "pdf");
       const index = choices.choices.indexOf(chosen); await page.locator(".source-choice input").nth(index).check(); await main().getByRole("button", { name: "查看将发送的完整原文", exact: true }).click();
@@ -133,7 +160,7 @@ async function localFakeApi(project, importId, selection) {
       assert((await page.locator(".source-unit").first().innerText()).includes(`物理第 ${units.units[0].locator.page_index + 1} 页`)); await screenshot("native-pdf-preflight"); return { import_id: importId, choices, units };
     });
     await check("page switching preserves selection and consent while missing model blocks paid action", async () => {
-      await main().getByLabel("我已核对以上原文，同意将这些文字发送给当前模型服务。").check(); await navigate("运行检查"); await navigate("资料");
+      await main().getByLabel("我已核对以上原文，同意将这些文字发送给当前模型服务。").check(); await navigate("运行检查"); await navigateLegacySources();
       assert.equal(await page.locator(".source-unit > pre").first().textContent(), units.units[0].text); assert(await main().getByLabel("我已核对以上原文，同意将这些文字发送给当前模型服务。").isChecked());
       const status = await native("model_status"); assert.equal(status.ready, false); assert.equal(status.credential_state, "missing"); assert.equal(status.ledger_state, "missing");
       assert.equal(status.accounted_tokens, null); assert(await main().getByRole("button", { name: "生成候选（调用模型）", exact: true }).isDisabled());
@@ -146,7 +173,7 @@ async function localFakeApi(project, importId, selection) {
     const outputName = "作者 待核验笔记", output = path.join(manifest.output_parent, outputName);
     await check("GUI recovers actual API result into a new pending Vault with zero extra HTTP", async () => {
       const sourceBefore = snapshot(project), apiBefore = snapshot(apiRoot), callsBefore = fakeRequests;
-      await navigate("资料"); await page.locator("#result-root").fill(apiRoot); await page.locator("#export-parent").fill(manifest.output_parent); await page.locator("#export-name").fill(outputName); await main().getByRole("button", { name: "导出待核验笔记", exact: true }).click();
+      await navigateLegacySources(); await page.locator("#result-root").fill(apiRoot); await page.locator("#export-parent").fill(manifest.output_parent); await page.locator("#export-name").fill(outputName); await main().getByRole("button", { name: "导出待核验笔记", exact: true }).click();
       await waitFor(async () => (await main().innerText()).includes("待核验笔记已导出"), "actual GUI pending export");
       assert.equal(fakeRequests, callsBefore); assert.deepEqual(snapshot(project), sourceBefore); assert.deepEqual(snapshot(apiRoot), apiBefore);
       const preview = JSON.parse(fs.readFileSync(path.join(output, "reports/preview.json"))); assert.equal(preview.producer, "extraction_preview"); assert.equal(preview.published, false); assert.equal(preview.scientific_quality, "not_run"); assert.deepEqual(preview.units, units.units);
@@ -160,21 +187,15 @@ async function localFakeApi(project, importId, selection) {
       await waitFor(async () => (await main().innerText()).includes("EXTRACT_OUTPUT_EXISTS"), "existing output refusal"); assert.deepEqual(snapshot(output), before); assert.equal(fakeRequests, 1); await screenshot("native-export-refused");
     });
     await check("actual scan PDF remains needs_review with no selectable fake text", async () => {
-      await page.locator("#source-path").fill(manifest.selected_scan_pdf); await main().getByRole("button", { name: "导入并检查", exact: true }).click();
-      await waitFor(async () => await page.locator("#source-choice-title").isVisible() || (await main().innerText()).includes("资料导入失败，未进入模型步骤"), "scan PDF completed report", 60000);
-      let scanId = await page.locator("#source-import-id").inputValue(), record = null;
-      const nonzeroIncomplete = (await main().innerText()).includes("资料导入失败，未进入模型步骤");
-      if (nonzeroIncomplete) {
-        const summary = main().getByText("完整本地记录", { exact: true }).first(); await summary.click();
-        record = JSON.parse(await summary.locator("..").locator("pre").textContent()); scanId = record.import_id;
-        assert.equal(record.pdf?.status || record.status, "needs_review"); assert((await main().innerText()).includes("PDF_INCOMPLETE"));
-        assert.equal(await main().getByRole("button", { name: "生成候选（调用模型）", exact: true }).count(), 0);
-      } else assert((await main().innerText()).includes("没有可用于模型整理的文字区域"));
+      const record = await restorePdf(project, manifest.selected_scan_pdf, true);
+      const scanId = record.import_id;
+      assert((await main().innerText()).includes("没有可用于模型整理的文字区域"));
+      assert.equal(await main().getByRole("button", { name: "生成候选（调用模型）", exact: true }).count(), 0);
       const actual = await native("source_choices", { project, importId: scanId }); assert.equal(actual.source_status, "needs_review"); assert(!actual.choices.some(c => c.selectable && c.byte_length > 0));
-      assert.equal(await page.locator(".source-unit").count(), 0); assert.equal(fakeRequests, 1); await screenshot("native-scan-needs-review"); return { nonzero_pdf_incomplete_retained: nonzeroIncomplete, import_record: record, choices: actual };
+      assert.equal(await page.locator(".source-unit").count(), 0); assert.equal(fakeRequests, 1); await screenshot("native-scan-needs-review"); return { nonzero_pdf_incomplete_retained: true, import_record: record, choices: actual };
     });
     await check("payload offline author fixture self-test stays separate from own PDF", async () => {
-      await navigate("工作台"); await main().getByRole("button", { name: "运行离线样例", exact: true }).click();
+      await navigate("运行检查"); await main().getByRole("button", { name: "运行离线样例", exact: true }).click();
       await waitFor(async () => (await main().innerText()).includes("离线作者样例自检完成"), "actual payload selftest", 60000);
       await main().getByText("完整离线记录", { exact: true }).click(); const record = JSON.parse(await main().locator(".workflow-record pre").textContent());
       assert.equal(record.desktop_self_test.kind, "fixture_authored_offline"); assert.equal(record.desktop_self_test.model_calls, 0); assert.equal(record.desktop_self_test.network_requests, 0); assert.equal(fakeRequests, 1); await screenshot("native-offline-selftest"); return record;
@@ -188,8 +209,8 @@ async function localFakeApi(project, importId, selection) {
       return { owner, close_behavior: "hide_to_tray", requested_data_root: manifest.data_root };
     });
     await check("native light and dark screenshots, no page or console errors", async () => {
-      await navigate("资料"); await page.locator(".activity-rail").getByRole("button", { name: "切换到暗色", exact: true }).click(); assert.equal(await page.locator("html").getAttribute("data-theme"), "dark"); await screenshot("native-scan-dark");
-      await page.locator(".activity-rail").getByRole("button", { name: "切换到亮色", exact: true }).click(); await screenshot("native-scan-light"); assert.deepEqual(pageErrors, []); assert.deepEqual(consoleErrors, []);
+      await navigateLegacySources(); await sidebarButton("切换到暗色").click(); assert.equal(await page.locator("html").getAttribute("data-theme"), "dark"); await screenshot("native-scan-dark");
+      await sidebarButton("切换到亮色").click(); await screenshot("native-scan-light"); assert.deepEqual(pageErrors, []); assert.deepEqual(consoleErrors, []);
       return await page.evaluate(() => ({ innerWidth, innerHeight, devicePixelRatio, userAgent: navigator.userAgent, platform: navigator.platform }));
     });
   } catch (error) { save("fatal-error.json", { error: String(error.stack || error) }); if (page) await screenshot("native-failure").catch(() => {}); process.exitCode = 1; }

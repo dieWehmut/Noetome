@@ -1,5 +1,14 @@
 # 桌面资料流程浏览器 QA
 
+## 工作台与任务中心
+
+从仓库根目录执行 `npm run web:dev -- --port 1421` 启动桌面 Web 前端。分别用独立、全新的 Playwright 页面执行
+`scripts/check_desktop_guide_ui.js` 和 `scripts/check_desktop_compile_ui.js` 中的异步页面函数。
+工作台用例覆盖即时项目创建、快速双击、选页、模型绑定、暂停及重开、证据错误、收据失效及超限停机。
+两个用例均要求 `failed === 0`、所有检查通过，且无页面异常。使用模拟 IPC，无真实模型用量。
+
+## 文本与旧资料
+
 这是开发环境中的 Tauri mock IPC 交互测试，不代表真实 PDF、模型调用、Windows 窗口或
 安装后的 UI 已验收。生产 App 不导入此目录，构建后的安装前端不包含这些模拟入口。
 
