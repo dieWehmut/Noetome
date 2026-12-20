@@ -37,6 +37,78 @@ fn missing_or_corrupt_publication_cannot_silently_fall_back_to_adoption() {
 }
 
 #[test]
+fn swapped_sequence_numbers_must_not_reclassify_a_hand_restored_note() {
+    let (base, root) = fresh("generation-order");
+    let approval = publish_full(&base, &root, "edit-body");
+    publish(&root, &approval).unwrap();
+    let target = root.join(VAULT).join(NOTE);
+    let first = fs::read(&target).unwrap();
+    let reverse = base.join("reverse.json");
+    rollback(&root, &reverse).unwrap();
+    let rollback_approval = base.join("reverse.approval.json");
+    approve(&root, &reverse, &rollback_approval).unwrap();
+    publish(&root, &rollback_approval).unwrap();
+    assert_ne!(fs::read(&target).unwrap(), first);
+    fs::write(&target, &first).unwrap();
+    let source = base.join("next");
+    copy_tree(&fixture().join("candidates/edit-body"), &source);
+    let mut candidate = first;
+    candidate.extend_from_slice("\n另一版候选。\n".as_bytes());
+    fs::write(source.join(NOTE), candidate).unwrap();
+    let reference = base.join("reference.json");
+    plan(&root, &source, &reference).unwrap();
+    assert_eq!(json(&reference)["manual_edits"][0]["generation"], 2);
+    db(&root)
+        .execute_batch(
+            "UPDATE releases SET sequence=sequence+2; UPDATE releases SET sequence=5-sequence;",
+        )
+        .unwrap();
+    let before = snapshot(&root);
+    let next = base.join("swapped.json");
+    assert_eq!(
+        plan(&root, &source, &next).unwrap_err().code(),
+        "VAULT_INTEGRITY"
+    );
+    assert_eq!(
+        rollback(&root, &next).unwrap_err().code(),
+        "VAULT_INTEGRITY"
+    );
+    assert!(
+        crate::vault_store::status(&root)
+            .unwrap()
+            .contains("无法核实上次生成稿")
+    );
+    assert_eq!(snapshot(&root), before);
+    assert!(!next.exists());
+}
+
+#[test]
+fn published_log_must_cover_every_committed_entry_in_order() {
+    for damage in ["missing", "partial", "duplicate", "foreign"] {
+        let (base, root) = fresh("generation-evidence");
+        let approval = publish_full(&base, &root, "edit-body");
+        let id = release_id(&publish(&root, &approval).unwrap());
+        let log = root.join("releases").join(id).join(RELEASE_LOG);
+        let line = fs::read_to_string(&log).unwrap();
+        match damage {
+            "missing" => fs::remove_file(log).unwrap(),
+            "partial" => fs::write(log, line.trim_end()).unwrap(),
+            "duplicate" => fs::write(log, line.repeat(2)).unwrap(),
+            _ => fs::write(log, line.replace(NOTE, "other.md")).unwrap(),
+        }
+        let before = snapshot(&root);
+        let next = base.join("reverse.json");
+        assert_eq!(
+            rollback(&root, &next).unwrap_err().code(),
+            "VAULT_INTEGRITY",
+            "{damage}"
+        );
+        assert_eq!(snapshot(&root), before);
+        assert!(!next.exists());
+    }
+}
+
+#[test]
 fn an_incomplete_keep_cannot_reactivate_an_older_approval() {
     for kind in ["managed-vault-kept-choices-v1", "managed-vault-hold-v1"] {
         let (base, root) = fresh("lost-keep");

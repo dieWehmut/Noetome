@@ -3,7 +3,7 @@ use super::preplan::{NOTE, OTHER, annotate, json};
 use super::*;
 use serde_json::{Value, json};
 
-fn two() -> (PathBuf, PathBuf, PathBuf, Value) {
+pub(super) fn two() -> (PathBuf, PathBuf, PathBuf, Value) {
     let (base, root) = fresh("decisions");
     for name in [NOTE, OTHER] {
         annotate(&root, name);

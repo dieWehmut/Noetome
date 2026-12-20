@@ -151,6 +151,41 @@ fn manual_restore_to_adopted_contents_is_an_edit_since_publication() {
 }
 
 #[test]
+fn a_reviewed_update_becomes_the_origin_for_the_next_annotation() {
+    let (base, root, input) = setup("gen-repeated-review");
+    annotate(&root, NOTE);
+    let first = plans(&base).join("first.json");
+    plan(&root, &input, &first).unwrap();
+    let view = json(&first);
+    assert_eq!(view["manual_edits"][0]["generation"], 1);
+    let approval = decisions::reviewed(&base, &root, &first, &decisions::choices(&view)).unwrap();
+    publish(&root, &approval).unwrap();
+    let saved = base.join("old.approval");
+    fs::rename(approval, &saved).unwrap();
+    let latest = fs::read(input.join(NOTE)).unwrap();
+    let current = annotate(&root, NOTE);
+    let next = plans(&base).join("next.json");
+    plan(&root, &fixture().join("candidates/edit-body"), &next).unwrap();
+    let second = json(&next);
+    let edit = &second["manual_edits"][0];
+    assert_eq!(edit["generation"], 2);
+    assert_eq!(edit["generated_sha256"], sha256(&latest));
+    assert_eq!(edit["current_sha256"], sha256(&current));
+    let mut keep = decisions::choices(&second);
+    keep["decisions"][0]["decision"] = serde_json::json!("keep");
+    assert_eq!(
+        decisions::reviewed(&base, &root, &next, &keep)
+            .unwrap_err()
+            .code(),
+        "manual-review-kept"
+    );
+    let before = snapshot(&root);
+    assert!(publish(&root, &saved).unwrap().contains("已发布过"));
+    assert_eq!(snapshot(&root), before);
+    assert_eq!(fs::read(root.join(VAULT).join(NOTE)).unwrap(), current);
+}
+
+#[test]
 fn successful_rollback_is_a_new_generation_and_later_edits_are_protected() {
     let (base, root, input) = setup("gen-rollback");
     let reverse = plans(&base).join("rb.json");

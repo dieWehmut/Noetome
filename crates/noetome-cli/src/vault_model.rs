@@ -323,6 +323,7 @@ pub enum EntryAction {
     Delete,
 }
 
+#[cfg(test)]
 impl EntryAction {
     pub fn as_str(self) -> &'static str {
         match self {

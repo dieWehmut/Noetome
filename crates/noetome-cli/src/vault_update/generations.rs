@@ -65,6 +65,7 @@ pub(super) fn published(
             row.sequence
         )));
     }
+    journal::require_complete(&store.release_dir(&row.release_id), row.sequence, &states)?;
     if !payload.manual_edits.is_empty() {
         manual::check_receipt(store, &row.approval_sha256, &release.plan_sha256, &payload)?;
     }

@@ -32,6 +32,7 @@ use crate::vault_store::{
 
 mod checks;
 mod generations;
+mod journal;
 mod legacy;
 mod manual;
 mod review;
@@ -608,6 +609,7 @@ fn publish_inner(
     let mut release_row = store.release_record(&approval_sha256)?;
     if let Some(current) = &release_row {
         if current.status == STATUS_PUBLISHED {
+            generations::published(&store, current)?;
             return Ok(format!(
                 "已发布过：release_id={} status={STATUS_PUBLISHED}（第 {} 个版本，{}；本次未写入任何字节，逐项条目 {} 条）\n未批准覆盖：0\n",
                 current.release_id,
@@ -789,6 +791,7 @@ fn publish_inner(
     checkpoint(confirmed);
     verify_scene(&store, &payload, &states)?;
     verify_graph(&store, &payload, Some(&restaged))?;
+    journal::resume(&release_dir, sequence, &states, confirmed)?;
     for (index, entry) in record.entries.iter().enumerate() {
         if states[index].state != STATE_PENDING {
             continue;
@@ -837,7 +840,7 @@ fn publish_inner(
             }
         }
         store.set_release_entries(&approval_sha256, &canonical(&states)?)?;
-        append_log(&release_dir, sequence, index, entry, &states[index].state)?;
+        journal::append(&release_dir, sequence, index, &states[index])?;
         confirmed += 1;
         crash_after_entries(confirmed);
         checkpoint(confirmed);
@@ -846,6 +849,7 @@ fn publish_inner(
     verify_scene(&store, &payload, &states)?;
     verify_graph(&store, &payload, None)?;
     verify_scene(&store, &payload, &states)?;
+    journal::require_complete(&release_dir, sequence, &states)?;
     store.finish_release(&approval_sha256, STATUS_PUBLISHED)?;
     let at = release_row
         .as_ref()
@@ -1305,27 +1309,6 @@ fn write_vault_file(
     }
 }
 
-fn append_log(
-    release_dir: &Path,
-    sequence: u64,
-    index: usize,
-    entry: &Entry,
-    state: &str,
-) -> Result<(), ProjectError> {
-    let at = now()?;
-    let path_json = serde_json::to_string(&entry.path)
-        .map_err(|failure| integrity(format!("无法记录提交日志：{failure}")))?;
-    let at_json = serde_json::to_string(&at)
-        .map_err(|failure| integrity(format!("无法记录提交日志：{failure}")))?;
-    let line = format!(
-        "{{\"at\":{at_json},\"sequence\":{sequence},\"index\":{index},\"action\":\"{}\",\"path\":{path_json},\"sha256\":\"{}\",\"byte_length\":{},\"state\":\"{state}\"}}\n",
-        entry.action.as_str(),
-        entry.sha256,
-        entry.byte_length,
-    );
-    append_bytes(&release_dir.join(RELEASE_LOG), line.as_bytes())
-}
-
 fn stale(text: impl Into<String>) -> ProjectError {
     ProjectError::new(crate::vault_model::APPROVAL_STALE, 3, text)
 }
@@ -1373,6 +1356,7 @@ mod tests {
     mod generations;
     mod history;
     mod legacy;
+    mod pending_log;
     mod preplan;
     mod preview;
     mod reading;
