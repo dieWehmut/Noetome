@@ -27,7 +27,11 @@ fn book(key: &str) -> Result<Chapter> {
             include_bytes!("../../../../../fixtures/study-chapters-v1/echo.json"),
             "a0faf088a5454bcfeaad334f245f08d4ae1f62a18b1c17905f414d90abd19e0f",
         ),
-        _ => return Err("请选择内置离线样例 atlas 或 echo".into()),
+        "context" => (
+            include_bytes!("../../../../../fixtures/study-chapters-v1/context.json"),
+            "c9f155c529659a31274a487589297bcc04e17765b3f49947de9012bcbb5c1b19",
+        ),
+        _ => return Err("请选择内置离线样例 atlas、echo 或 context".into()),
     };
     check(hash(raw) == pin, "内置样例指纹不符")?;
     let chapter: Chapter = serde_json::from_slice(raw)?;
@@ -155,7 +159,7 @@ pub(super) struct Prepared {
     located: Vec<usize>,
 }
 
-/// The two bundled documents are a closed offline exercise, never an alternate
+/// The bundled documents are a closed offline exercise, never an alternate
 /// way to import projects. Bind *all* fields, including failed units, to the
 /// original bytes on every open. A partially cleared marker is not a fallback.
 pub(super) fn bind(input: &Snapshot) -> Result<Option<std::sync::Arc<Prepared>>> {
