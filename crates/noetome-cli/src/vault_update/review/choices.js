@@ -100,7 +100,7 @@ async function restore() {
         choices.clear();for (const [path,value] of loaded) choices.set(path,value);
         el('search').value='';filter='manual';
         refilter(manual.find(f=>!choices.has(f.path)) || manual[0]);
-        toggle(false);window.scrollTo({top:0});
+        toggle(false);showTop();
         notice('已载入 '+choices.size+' 项选择。没有改写笔记。');
       });
   }catch{

@@ -94,8 +94,15 @@ function draw() {
   const [a,b]=view==='edits'?['generated','current']:['current','candidate'];
   const diff=selected[view];
   if(diff===null || !diff.length) {
-    range.textContent=diff===null?'包含非文本内容，请核对字节数和摘要。':'两个版本的内容相同。';
-    if(diff===null) panes.append(pane(a,'minus',null),pane(b,'plus',null));
+    // 缺失与空文件都没有文本行，只有文件指纹也一致时才能说相同。
+    const left=selected[a].sha256, right=selected[b].sha256;
+    if(left===right) {
+      range.textContent=left===null?'两个版本均无此文件。':'两个版本的内容相同。';
+      return;
+    }
+    range.textContent=diff===null?'包含非文本内容，请核对字节数和摘要。':
+      left===null?'新增了空文件。':'空文件已不在原位置。';
+    panes.append(pane(a,'minus',null),pane(b,'plus',null));
     return;
   }
   const shift=step=>{hunk+=step;draw();};

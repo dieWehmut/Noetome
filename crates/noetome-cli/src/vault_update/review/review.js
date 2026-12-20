@@ -24,16 +24,17 @@ let selected = first;
 let filter = manual.length ? 'manual' : 'all';
 let view = manual.length ? 'edits' : 'changes';
 let filtered = [], page = 1, hunk = 0, endings = false;
-let noticeTimer;
-
 function notice(message, error=false) {
-  clearTimeout(noticeTimer);
-  el('notice').textContent = message;
+  el('message').textContent = message;
   el('notice').hidden = false;
   el('notice').classList.toggle('error',error);
-  noticeTimer = setTimeout(() => { el('notice').hidden=true; }, error ? 8500 : 4800);
 }
-el('notice').onclick = () => { el('notice').hidden=true; };
+el('dismiss').onclick = () => { el('notice').hidden=true; };
+
+function showTop() {
+  el('workspace').scrollTop=0;
+  el('main').scrollTop=0;
+}
 
 function setup() {
   const kind = data.kind==='rollback' ? '回滚' : '更新';
@@ -114,7 +115,7 @@ function select(file,focus) {
     if (focus) {
       toggle(false);
       el('title').focus({preventScroll:true});
-      window.scrollTo({top:0});
+      showTop();
     }
   }
 }

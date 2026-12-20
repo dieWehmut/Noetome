@@ -32,7 +32,7 @@ summary::marker{color:var(--accent)}
 .offline{margin-right:9px}
 .offline:before{content:"";display:inline-block;background:#328471;border-radius:50%;width:7px;height:7px;margin-right:6px}
 .layout{display:grid;grid-template-columns:clamp(268px,22vw,340px) minmax(0,1fr);max-width:1780px;margin:auto}
-.side{min-width:0;border-right:1px solid var(--line);background:#f8faf9;height:calc(100dvh - var(--top));position:sticky;top:var(--top);padding:23px 18px 18px;display:flex;flex-direction:column}
+.side{min-width:0;min-height:0;border-right:1px solid var(--line);background:#f8faf9;padding:23px 18px 18px;display:flex;flex-direction:column}
 h2{font-size:1.06rem;line-height:1.45}
 .side-head{margin:0 3px 16px}
 #index{display:flex;flex-direction:column;gap:12px;min-height:0}
@@ -113,8 +113,16 @@ h1:focus{outline:none}
 .line button{font-size:.83rem;margin:5px}
 #digests{margin-top:22px;border-top:1px solid var(--line);padding:12px 0}
 .digest{display:block;overflow-wrap:anywhere;color:var(--text);margin:2px 0 10px}
-#notice,noscript{position:fixed;right:16px;top:calc(var(--top) + 8px);background:#1e3736;color:#fff;max-width:min(430px,90vw);padding:12px 18px;border-radius:8px;z-index:5;box-shadow:0 6px 24px #18382826}
+#notice,noscript{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#1e3736;color:#fff;padding:8px 18px}
+#dismiss{color:inherit;background:transparent;font-size:1.25rem;padding:0 9px;flex:none}
+#dismiss:focus-visible{outline-color:white}
 #notice.error{background:#84362b}
+/* 通知单独占一行，不遮挡文件导航或决定按钮。打印时仍按文档排版。 */
+@media screen{
+  body{height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr)}
+  .layout{grid-row:3;width:100%;margin:0 auto;grid-template-rows:minmax(0,1fr)}
+  main{overflow-y:auto}
+}
 footer{margin-top:20px}
 dialog{border:0;border-radius:14px;max-width:min(450px,92vw);padding:26px;color:var(--text)}
 dialog::backdrop{background:#132d3055}
@@ -131,7 +139,8 @@ dialog .tools{justify-content:flex-end;margin-top:22px}
   .tabs{gap:10px}
 }
 @media (max-width:800px),(max-height:540px){
-  .layout{display:block}
+  .layout{display:block;overflow-y:auto}
+  main{overflow-y:visible}
   .mobile{display:inline-block!important}
   .side{height:auto;position:static;border:0;border-bottom:1px solid var(--line);padding:10px 18px}
   .side-head{margin:0}

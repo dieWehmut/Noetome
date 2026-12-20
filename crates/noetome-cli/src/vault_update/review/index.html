@@ -25,8 +25,11 @@
   </div>
 </header>
 <noscript>请允许此本地文件运行内嵌脚本以查看差异。无法读取脚本时请保留原件，不要批准。</noscript>
-<div id="notice" role="status" hidden></div>
-<div class="layout">
+<div id="notice" hidden>
+  <span id="message" role="status"></span>
+  <button id="dismiss" aria-label="关闭提示">×</button>
+</div>
+<div class="layout" id="workspace">
   <nav class="side" aria-label="计划文件">
     <div class="side-head">
       <button id="toggle" class="mobile" aria-controls="index" aria-expanded="false">浏览文件</button>
