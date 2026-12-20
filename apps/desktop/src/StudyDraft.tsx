@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { DraftAudit, ReadingPair, StudyDraftState } from "./StudyDraftState";
 
 const stages = { review: "逐批核对", coordinate: "协调重叠知识", plan: "主题编排", ready: "编排完成" };
@@ -10,7 +12,7 @@ const outcomes: Record<string, string> = {
 const operations = {
   init: "正在只读核验来源并创建工作目录…", open: "正在核验来源和已有草稿…", status: "正在查看正式状态…",
   recheck: "正在复核检查点…", run: "正在核对", resume: "正在恢复核对", settling: "正在核实回执和余额…",
-  export: "正在生成并校验新目录…", verify: "正在复验导出…", local_pairs: "正在查看同段对读…",
+  export: "正在生成并校验新目录…", verify: "正在复验导出…", read: "正在复验并打开阅读…", local_pairs: "正在查看同段对读…",
 };
 const count = (value: number) => value.toLocaleString("zh-CN");
 type Props = { draft: StudyDraftState };
@@ -51,10 +53,33 @@ function DraftBudget({ audit }: { audit: DraftAudit }) {
 }
 
 function PathField({ draft, name, label, hint }: Props & { name: keyof StudyDraftState["paths"]; label: string; hint: string }) {
-  return <label className="draft-field">{label}
-    <input type="text" value={draft.paths[name]} disabled={!!draft.busy} placeholder={hint} autoComplete="off" spellCheck={false}
-      onChange={event => draft.changePath(name, event.currentTarget.value)} />
-  </label>;
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState("");
+  const inputId = `draft-path-${name}`;
+  const disabled = !!draft.busy || picking;
+  const browse = async () => {
+    if (disabled) return;
+    setPicking(true);
+    setPickError("");
+    try {
+      const path = await invoke<string | null>("pick_directory");
+      if (path) draft.changePath(name, path);
+    } catch {
+      setPickError("选择目录失败，请手动填写。");
+    } finally {
+      setPicking(false);
+    }
+  };
+  return <div className="draft-field">
+    <label htmlFor={inputId}>{label}</label>
+    <div className="draft-path-row">
+      <input id={inputId} type="text" value={draft.paths[name]} disabled={disabled} placeholder={hint} autoComplete="off" spellCheck={false}
+        onChange={event => { setPickError(""); draft.changePath(name, event.currentTarget.value); }} />
+      <button type="button" className="button button-secondary" aria-label={`浏览：${label}`} aria-busy={picking || undefined}
+        disabled={disabled} onClick={() => void browse()}>{picking ? "浏览中…" : "浏览"}</button>
+    </div>
+    {pickError && <p role="alert" className="draft-field-error">{pickError}</p>}
+  </div>;
 }
 
 function Review({ draft }: Props) {
@@ -197,10 +222,11 @@ export default function StudyDraft({ draft }: Props) {
     {localReady && <DraftPairs draft={draft} />}
     <section className="draft-box" aria-labelledby="draft-export-title">
       <h2 id="draft-export-title">导出隔离 Vault</h2>
-      <PathField draft={draft} name="output" label="导出目录" hint="新建时填不存在的完整路径，复验时填已导出的目录" />
+      <PathField draft={draft} name="output" label="导出目录" hint="复验选已有目录，新建写新子目录名" />
       <div className="draft-actions">
         <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.publish("export")}>{localReady ? "导出本地编排草稿" : "导出主题草稿"}</button>
         <button className="button button-secondary" disabled={!canPublish} onClick={() => void draft.publish("verify")}>复验导出</button>
+        {localReady && <button className="button button-primary" disabled={!canPublish} onClick={() => void draft.openReader()}>复验并阅读</button>}
       </div>
       <p>{exportHint(draft)}仅新建私有目录，请在使用 Obsidian 打开前复验。</p>
       {localReady && draft.pairs && <p aria-live="polite" className="draft-choice">

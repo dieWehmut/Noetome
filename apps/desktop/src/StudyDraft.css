@@ -27,6 +27,10 @@
   font-weight: 400;
 }
 .draft-box select { width: auto; }
+.draft-path-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.draft-path-row input { flex: 1 1 160px; width: auto; min-width: 0; }
+.draft-path-row .button { flex: 0 0 auto; white-space: nowrap; }
+.draft-field .draft-field-error { margin: 0; color: var(--error-text); font-size: 12px; font-weight: 400; }
 .draft-sources, .draft-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
 .draft-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 124px), 1fr)); background: var(--surface-muted); padding: 12px; border-radius: 7px; font-variant-numeric: tabular-nums; }
 .draft-metrics strong { display: block; font-size: 17px; color: var(--text); }

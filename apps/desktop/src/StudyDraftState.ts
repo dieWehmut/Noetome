@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { localError } from "./workbenchTypes";
+import { readDocument, type ReaderDoc } from "./ReaderModel.ts";
 
 type Stage = "review" | "coordinate" | "plan" | "ready";
 type Paths = { main: string; overlap: string; work: string; output: string };
-type Operation = "init" | "open" | "status" | "recheck" | "run" | "resume" | "export" | "verify" | "local_pairs";
+type Operation = "init" | "open" | "status" | "recheck" | "run" | "resume" | "export" | "verify" | "local_pairs" | "read";
 type Action =
   | { study_draft: "init" | "open"; work: string; overlap: string }
   | { study_draft: "progress" | "pause" | "status" | "recheck" | "local_pairs" }
   | { study_draft: "run"; limit: number }
   | { study_draft: "resume"; limit: number; pause_revision: string }
-  | { study_draft: "export" | "verify"; output: string; parallel?: number[] };
+  | { study_draft: "read_check"; manifest: string }
+  | { study_draft: "export" | "verify" | "read"; output: string; parallel?: number[] };
 
 interface Progress {
   job: string;
@@ -161,7 +163,12 @@ export function draftBlockReason(audit: DraftAudit) {
   return audit.blocked ? "当前作业受限，请重新查看状态。" : "";
 }
 
-export function useStudyDraft() {
+export function useStudyDraft(active = true) {
+  const [reader, setReader] = useState<ReaderDoc | null>(null);
+  const [concealed, setConcealed] = useState(false);
+  const readGeneration = useRef(0);
+  const openDoc = useRef<ReaderDoc | null>(null);
+  const refreshing = useRef<Promise<boolean> | null>(null);
   const [paths, setPaths] = useState<Paths>({ main: "", overlap: "", work: "", output: "" });
   const [audit, setAudit] = useState<DraftAudit | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -199,6 +206,7 @@ export function useStudyDraft() {
 
   // The next action may arrive before React has rendered the last click.
   function saveChoice(value: ReadingChoice | null) {
+    closeReader();
     latestChoice.current = value;
     setChoice(value);
     setPublication(null);
@@ -211,6 +219,7 @@ export function useStudyDraft() {
 
   function changePath(key: keyof Paths, value: string) {
     if (lock.current) return;
+    closeReader();
     setPaths(previous => ({ ...previous, [key]: value }));
     setPublication(null);
     setNotice("");
@@ -240,6 +249,7 @@ export function useStudyDraft() {
 
   function begin(action: Operation) {
     if (lock.current || observed.current !== audit) return false;
+    closeReader();
     lock.current = true;
     setBusy(action);
     setNotice("");
@@ -386,6 +396,94 @@ export function useStudyDraft() {
     }
   }
 
+  function closeReader() {
+    readGeneration.current++;
+    openDoc.current = null;
+    refreshing.current = null;
+    setReader(null);
+    setConcealed(false);
+  }
+
+  useEffect(() => {
+    if (!active) closeReader();
+    return () => { readGeneration.current++; openDoc.current = null; };
+  }, [active]);
+
+  function expireReader() {
+    closeReader();
+    setPublication(null);
+    clearPairs();
+    setStale(true);
+    setError("来源、草稿或导出已变化，需重建映射。请查看状态，确认同段选择和目录后重新复验。");
+  }
+
+  async function openReader() {
+    const output = cleanPath(paths.output);
+    const digest = audit?.local_outline?.digest;
+    if (!active || !localReady || !output || !audit || !digest || !begin("read")) return;
+    const generation = readGeneration.current;
+    try {
+      const choice = latestChoice.current;
+      if (choice && choice.audit !== audit) throw new Error();
+      const parallel = choice?.parallel ?? [];
+      const result = await request<unknown>(project, audit.session, {study_draft: "read", output, parallel});
+      if (generation !== readGeneration.current || observed.current !== audit) return;
+      const doc = readDocument(result, { session: audit.session, job: audit.job,
+        revision: audit.revision, digest, parallel, output });
+      openDoc.current = doc;
+      setConcealed(typeof document !== "undefined" && document.hidden);
+      setReader(doc);
+    } catch {
+      if (generation === readGeneration.current) expireReader();
+    } finally {
+      finish();
+    }
+  }
+
+  function confirmReader(): Promise<boolean> {
+    if (!reader || openDoc.current !== reader || !audit || observed.current !== audit || !active) {
+      return Promise.resolve(false);
+    }
+    if (refreshing.current) return refreshing.current;
+    const generation = readGeneration.current;
+    const manifest = reader.manifest;
+    const check = async () => {
+      try {
+        const result = await request<{session: string; manifest: string}>(project, audit.session,
+          { study_draft: "read_check", manifest });
+        if (generation !== readGeneration.current || openDoc.current !== reader) return false;
+        if (result.session !== audit.session || result.manifest !== manifest) throw new Error();
+        return true;
+      } catch {
+        if (generation === readGeneration.current) expireReader();
+        return false;
+      } finally {
+        if (generation === readGeneration.current) refreshing.current = null;
+      }
+    };
+    refreshing.current = check();
+    return refreshing.current;
+  }
+
+  useEffect(() => {
+    if (!reader || !active) return;
+    const visibility = () => {
+      if (document.hidden) setConcealed(true);
+      else void confirmReader().then(ok => {
+        if (ok && !document.hidden && openDoc.current === reader) setConcealed(false);
+      });
+    };
+    const tick = () => { if (!document.hidden) void confirmReader(); };
+    const timer = window.setInterval(tick, 5000);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("focus", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("focus", tick);
+    };
+  }, [reader, active, project, audit]);
+
   async function publish(action: "export" | "verify") {
     const output = cleanPath(paths.output);
     if ((!ready && !localReady) || !audit || !output || !begin(action)) return;
@@ -414,6 +512,7 @@ export function useStudyDraft() {
 
   return { paths, changePath, selected, busy, running, pause, pauseState, audit, progress: progress ?? audit,
     reason, ready, localReady, stale, inspect, inspectPairs, closePairs, pairs, parallel, togglePair,
+    reader: active && !concealed ? reader : null, openReader, closeReader, confirmReader,
     start, publish, publication, error, notice, limit, setLimit, maxLimit };
 }
 

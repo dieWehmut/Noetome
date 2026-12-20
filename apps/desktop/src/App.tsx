@@ -17,6 +17,7 @@ import AppCompile from "./AppCompile";
 import StudyDraft, { DraftPause } from "./StudyDraft";
 import { useStudyDraft } from "./StudyDraftState";
 import "./StudyDraft.css";
+import DraftReader from "./DraftReader";
 
 type Phase = "idle" | "running" | "success" | "error";
 type PreviewOption = "help" | "version";
@@ -65,8 +66,8 @@ export default function App() {
   const workbench = useWorkbench();
   const corpus = useCorpus(workbench.project);
   const compile = useCompile(workbench.project);
-  const draft = useStudyDraft();
   const [draftView, setDraftView] = useState(false);
+  const draft = useStudyDraft(page === "tasks" && draftView);
   const [sourceView, setSourceView] = useState<"pdf" | "legacy">("pdf");
   const theme = useThemePreference();
   const recentPages = [...new Set(history.entries.slice(0, history.index + 1).reverse())].slice(0, 5);
@@ -278,6 +279,7 @@ export default function App() {
               <button aria-pressed={!draftView} disabled={!!draft.busy} onClick={() => setDraftView(false)}>整理资料与章节</button>
               <button aria-pressed={draftView} onClick={() => setDraftView(true)}>主题草稿</button>
             </div>
+            {draftView && draft.reader && <DraftReader doc={draft.reader} onClose={draft.closeReader} confirm={draft.confirmReader} />}
             {draftView ? <StudyDraft draft={draft} /> : <>
               <AppCompile compile={compile} corpus={corpus} hasProject={!!workbench.project} model={workbench.model} onProject={() => navigate("project")} onSources={() => navigate("sources")} onModel={() => navigate("model", "model-settings-title")} />
               <details className="workflow-record"><summary>查看旧任务与本地自检记录</summary><AppTasks /></details>
