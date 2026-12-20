@@ -75,12 +75,12 @@ export default function GuideReader({ c, run, onExport, onBack }: { c: CompileWo
             <button type="button" className="g-button g-primary" onClick={onExport} disabled={!canExport} title={canExport ? undefined : "有证据且任务未运行时才能导出。"}>导出到 Obsidian</button>
           </div>
         </header>
-        <p className="g-muted">点「查看原文」对照出处。引文位置一致，仍需判断是否支持这条主张。</p>
+        <p className="g-muted">点击「查看原文」，核对含义、条件和单位。按 Esc 返回。</p>
         <div className={activeId ? "g-reader has-passage" : "g-reader"}>
           <div className="g-claims">
             <div className="g-stack">
               <div className="g-row">
-                <label className="g-label" htmlFor={searchId}>搜索已保存字段</label>
+                <label className="g-label" htmlFor={searchId}>搜索草稿</label>
                 <input id={searchId} className="g-fill" type="search" value={c.search} onChange={(event) => changeSearch(event.target.value)} placeholder="输入关键词" autoComplete="off" />
                 <button type="button" className="g-link" disabled={!c.search} onClick={() => changeSearch("")}>清除</button>
               </div>
@@ -94,20 +94,18 @@ export default function GuideReader({ c, run, onExport, onBack }: { c: CompileWo
               ) : (
                 <>
                   <div className="g-between">
-                    <p className="g-muted" aria-live="polite">第 {page} / {pageCount} 页 · 共 {total} 条</p>
-                    <div className="g-actions">
+                    <p className="g-muted" aria-live="polite">{pageCount > 1 && `第 ${page} / ${pageCount} 页 · `}共 {total} 条草稿</p>
+                    {pageCount > 1 && <div className="g-actions">
                       <button type="button" className="g-button" disabled={!canPrev} onClick={() => goTo(offset - limit)}>上一页</button>
                       <button type="button" className="g-button" disabled={!canNext} onClick={() => goTo(offset + limit)}>下一页</button>
-                    </div>
+                    </div>}
                   </div>
                   {items.length === 0 ? (
                     <p className="g-muted">{c.search.trim() ? "没有找到匹配的主张，换个关键词试试。" : "还没有可阅读的主张。"}</p>
                   ) : (
                     <div className="g-list">
                       {items.map((atom, index) => (
-                        <div key={offset + index}>
-                          <GuideClaim atom={atom} index={offset + index + 1} activeId={activeId} onEvidence={selectEvidence} />
-                        </div>
+                        <GuideClaim key={offset + index} atom={atom} index={offset + index + 1} activeId={activeId} onEvidence={selectEvidence} />
                       ))}
                     </div>
                   )}

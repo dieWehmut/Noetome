@@ -138,7 +138,7 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
   return <div className={`guide${activeView.step === "read" ? " g-wide" : ""}`} hidden={!visible} data-view={activeView.step}>
     <div ref={header} tabIndex={-1} className="g-head">
       {activeView.step !== "home" && <>
-        <button className="g-link" disabled={busy} onClick={goHome}>返回工作台</button>
+        <button className="g-link" aria-label="返回工作台" disabled={busy} onClick={goHome}>返回工作台</button>
         <GuideSteps step={activeView.step}/>
       </>}
     </div>

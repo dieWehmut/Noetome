@@ -15,7 +15,7 @@ function readTextList(value: unknown): { items: string[]; invalid: boolean } {
 }
 
 const TextItems = ({ title, items }: { title: string; items: string[] }) => (
-  <div className="g-stack"><h3>{title}</h3><ul className="g-list">{items.map((item, i) => <li className="g-item" key={`${i}-${item}`}><span className="g-fill">{item}</span></li>)}</ul></div>
+  <p className="g-detail"><strong>{title}</strong> {items.join("、")}</p>
 );
 
 export default function GuideClaim({ atom, index, activeId, onEvidence }: { atom: Record<string, unknown>; index: number; activeId: string; onEvidence: (evidenceId: string) => void }) {
@@ -36,52 +36,46 @@ export default function GuideClaim({ atom, index, activeId, onEvidence }: { atom
   const badRefs = links.filter((link) => !link.evidenceId), unknownLinks = links.filter((link) => link.evidenceId && !link.relation);
   const unknownTypes = Array.from(new Set(unknownLinks.flatMap((link) => (link.rawRelation ? [link.rawRelation] : []))));
   const buttons = links.flatMap((link) => (link.relation && link.evidenceId ? [{ ...link, relation: link.relation }] : []));
+  const kind = atom.kind === "definition" ? "定义" : atom.kind === "comparison_value" ? "数值与条件" : "知识要点";
+  const remaining = showMeasurement && status && !badDetail
+    ? qualifiers.items.filter(item => item !== unit && !conditions.items.includes(item)) : qualifiers.items;
   return (
-    <section className="g-panel">
-      <div className="g-stack">
-        <div className="g-row"><span aria-hidden="true"><AppIcon name="book" /></span><h2>主张详情</h2></div>
-        <p className="g-muted">请对照原文核实表述、条件与单位。</p>
-        <article className="g-claim">
-          <div className="g-stack">
-            <h3>第 {index} 条主张</h3>
-            {content ? <p className="g-body">{content}</p> : <p className="g-warn">缺少主张正文，暂时无法阅读。</p>}
-            {hasRefutes && <p className="g-warn">含反证原文，存在相反依据，不代表已核验。</p>}
-            {!hasSupports && <p className="g-warn">暂无支持原文，不代表已核验。</p>}
-            {!linksValid && <p className="g-warn">原文依据列表缺失或无法识别，暂时无法查看。</p>}
-            {badRefs.length > 0 && <p className="g-warn">有 {badRefs.length} 条原文引用无效，暂时无法查看。</p>}
-            {unknownLinks.length > 0 && <p className="g-warn">有 {unknownLinks.length} 条依据类型{unknownTypes.length > 0 ? `（${unknownTypes.join("、")}）` : ""}暂不支持，未生成查看按钮。</p>}
-            {qualifiers.items.length > 0 && <TextItems title="限定语" items={qualifiers.items} />}
-            {qualifiers.invalid && <p className="g-warn">限定语内容不完整或无法识别，未能全部展示。</p>}
-            {showMeasurement && (
-              <div className="g-stack">
-                <h3>测量信息</h3>
-                {measurement ? (
-                  <>
-                    <div className="g-row">
-                      <span className="g-muted">测量状态</span><span className="g-tag">{status ? statusText[status] : "暂不支持"}</span>
-                      {value && <span>数值：{value}</span>}{unit && <span>单位：{unit}</span>}
-                    </div>
-                    {!status && <p className="g-warn">{rawStatusText ? `测量状态“${rawStatusText}”暂不支持，暂不能完整说明。` : "测量状态缺失或无法识别。"}</p>}
-                    {missingValue && <p className="g-warn">测量状态为已知，但缺少可读数值。</p>}
-                    {badDetail && <p className="g-warn">部分测量信息缺失或无法识别，未能完整展示。</p>}
-                    {conditions.items.length > 0 && <TextItems title="测量条件" items={conditions.items} />}
-                  </>
-                ) : <p className="g-warn">测量信息无法识别，暂时无法展示。</p>}
-              </div>
-            )}
-            {buttons.length > 0 && (
-              <div className="g-stack">
-                <h3>原文依据</h3>
-                <div className="g-actions">
-                  {buttons.map((link) => (
-                    <button key={link.number} type="button" className={activeId === link.evidenceId ? "g-button g-primary" : "g-button"} aria-pressed={activeId === link.evidenceId} onClick={() => onEvidence(link.evidenceId)}><span aria-hidden="true"><AppIcon name="book" /></span> {relationText[link.relation]} {link.number}</button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </article>
+    <article className="g-claim" data-highlighted={buttons.some(link => link.evidenceId === activeId)}>
+      <div className="g-between">
+        <h3><span>{String(index).padStart(2, "0")}</span> {kind}</h3>
+        {buttons.length > 0 && <div className="g-actions" role="group" aria-label={`第 ${index} 条原文依据`}>
+          {buttons.map(link => (
+            <button key={link.number} type="button" className={activeId === link.evidenceId ? "g-button g-primary" : "g-button"}
+              aria-pressed={activeId === link.evidenceId} onClick={() => onEvidence(link.evidenceId)}>
+              <AppIcon name="book" /> {relationText[link.relation]}{links.length > 1 ? ` ${link.number}` : ""}
+            </button>
+          ))}
+        </div>}
       </div>
-    </section>
+      {content ? <p className="g-body">{content}</p> : <p className="g-warn">缺少主张正文，暂时无法阅读。</p>}
+      {hasRefutes && <p className="g-warn">含反证原文，存在相反依据，不代表已核验。</p>}
+      {!hasSupports && <p className="g-warn">暂无支持原文，不代表已核验。</p>}
+      {!linksValid && <p className="g-warn">原文依据列表缺失或无法识别，暂时无法查看。</p>}
+      {badRefs.length > 0 && <p className="g-warn">有 {badRefs.length} 条原文引用无效，暂时无法查看。</p>}
+      {unknownLinks.length > 0 && <p className="g-warn">有 {unknownLinks.length} 条依据类型{unknownTypes.length > 0 ? `（${unknownTypes.join("、")}）` : ""}暂不支持，未生成查看按钮。</p>}
+      {remaining.length > 0 && <TextItems title="适用条件" items={remaining} />}
+      {qualifiers.invalid && <p className="g-warn">限定语内容不完整或无法识别，未能全部展示。</p>}
+      {showMeasurement && (
+        <div className="g-stack">
+          {measurement ? (
+            <>
+              <div className="g-row">
+                {(status !== "known" || !value) && <span className="g-tag">数值{status ? statusText[status] : "暂不支持"}</span>}
+                {value && <span>数值 {value}</span>}{unit && <span>单位 {unit}</span>}
+              </div>
+              {!status && <p className="g-warn">{rawStatusText ? `测量状态“${rawStatusText}”暂不支持，暂不能完整说明。` : "测量状态缺失或无法识别。"}</p>}
+              {missingValue && <p className="g-warn">测量状态为已知，但缺少可读数值。</p>}
+              {badDetail && <p className="g-warn">部分测量信息缺失或无法识别，未能完整展示。</p>}
+              {conditions.items.length > 0 && <TextItems title="测量条件" items={conditions.items} />}
+            </>
+          ) : <p className="g-warn">测量信息无法识别，暂时无法展示。</p>}
+        </div>
+      )}
+    </article>
   );
 }

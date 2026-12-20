@@ -34,7 +34,7 @@ export default function GuideScope({ source, value, onChange, onCreate, busy }: 
           <label className="g-label" htmlFor={inputId}>需要整理的页码</label>
           <div className="g-row">
             <input id={inputId} className="g-fill" value={value} onChange={(event) => onChange(event.target.value)} placeholder="1-5, 8" aria-invalid={Boolean(inputError)} aria-describedby={hintId} disabled={busy} />
-            <button type="button" className="g-link" onClick={() => onChange(defaultRange(pages))} disabled={busy || pages === 0}>前 5 页</button>
+            {pages > 5 && <button type="button" className="g-link" onClick={() => onChange(defaultRange(pages))} disabled={busy}>前 5 页</button>}
             <button type="button" className="g-link" onClick={() => onChange(allRange)} disabled={busy || pages === 0}>全部（{pages > 0 ? `${pages} 页` : "页数未知"}）</button>
           </div>
           <p id={hintId} className="g-muted">按 PDF 物理页填写，如 1-5, 8。</p>
