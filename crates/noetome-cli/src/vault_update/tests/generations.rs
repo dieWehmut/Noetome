@@ -16,6 +16,57 @@ fn setup(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 #[test]
+fn status_separates_the_adopted_baseline_from_each_last_publication() {
+    let (_, root, _) = setup("status-baseline");
+    let before = snapshot(&root);
+    let text = crate::vault_store::status(&root).unwrap();
+    assert!(
+        text.contains("当前差异：1 项") && text.contains("与上次生成稿不同：0 项"),
+        "{text}"
+    );
+    assert_eq!(snapshot(&root), before);
+    fs::copy(
+        fixture().join("baseline").join(NOTE),
+        root.join(VAULT).join(NOTE),
+    )
+    .unwrap();
+    let current = snapshot(&root);
+    let text = crate::vault_store::status(&root).unwrap();
+    assert!(
+        text.contains("当前差异：0 项") && text.contains("与上次生成稿不同：1 项"),
+        "{text}"
+    );
+    assert!(text.contains("笔记/力学.md 内容变化") && !text.contains("即已发布态"));
+    assert_eq!(snapshot(&root), current);
+}
+
+#[test]
+fn status_reports_missing_blocks_and_damage_without_guessing_a_clean_state() {
+    let (_, root, _) = setup("status-links");
+    fs::write(root.join(VAULT).join(NOTE), b"[[absent#^block]]\n").unwrap();
+    let text = crate::vault_store::status(&root).unwrap();
+    assert!(text.contains("0 条可解析，1 条待核"), "{text}");
+    let row = VaultStore::open_readonly(&root)
+        .unwrap()
+        .releases()
+        .unwrap()
+        .pop()
+        .unwrap();
+    let record = root
+        .join("releases")
+        .join(row.release_id)
+        .join(RELEASE_RECORD);
+    fs::write(record, "{}").unwrap();
+    let before = snapshot(&root);
+    let text = crate::vault_store::status(&root).unwrap();
+    assert!(
+        text.contains("无法核实上次生成稿") && !text.contains("与上次生成稿不同：0 项"),
+        "{text}"
+    );
+    assert_eq!(before, snapshot(&root));
+}
+
+#[test]
 fn prior_publication_is_generated_even_after_an_unrelated_update() {
     let (base, root, input) = setup("gen-other");
     let second = publish_full(&base, &root, "add-link");

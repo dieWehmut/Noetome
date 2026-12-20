@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +39,7 @@ use checks::{
     bounded_json, check_names, ensure_available, snapshot_stamps, source_bytes, verify_graph,
     verify_scene,
 };
+pub(crate) use generations::status_line as generation_status;
 pub use review::review;
 
 const KIND_UPDATE: &str = "update";

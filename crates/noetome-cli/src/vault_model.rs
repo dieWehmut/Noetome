@@ -416,7 +416,7 @@ impl Candidate {
     }
 }
 
-fn check_relative(path: &str) -> Result<(), Refusal> {
+pub(crate) fn check_relative(path: &str) -> Result<(), Refusal> {
     if path.is_empty()
         || path.starts_with('/')
         || path.contains('\\')

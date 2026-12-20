@@ -10,6 +10,7 @@ fn assert_recovering(root: &Path) {
     let text = crate::vault_store::status(root).expect("status");
     assert!(text.contains("待恢复：是；needs_recovery。"), "{text}");
     assert_eq!(text.matches("status=pending").count(), 1, "{text}");
+    assert!(text.contains("与上次生成稿的比较暂缓"), "{text}");
     assert!(!text.contains("status=published"), "{text}");
 }
 

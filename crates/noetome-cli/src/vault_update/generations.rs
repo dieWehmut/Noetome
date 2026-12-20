@@ -75,25 +75,27 @@ pub(super) fn latest(
     store: &VaultStore,
     entries: &[Entry],
 ) -> Result<BTreeMap<String, Generated>, ProjectError> {
-    let mut requested = BTreeSet::new();
     for entry in entries {
         // 路径稍后还将用于读取历史副本，绝不允许替换根或退到父目录。
-        if entry.path.contains(':')
-            || entry.path.split('/').any(|p| {
-                p.is_empty()
-                    || p == "."
-                    || p == ".."
-                    || p.contains('\\')
-                    || p.eq_ignore_ascii_case(".obsidian")
-            })
-            || !requested.insert(entry.path.as_str())
-        {
-            return Err(integrity("生成版本查询有不合法或重复的路径。"));
+        if entry.path.contains(':') {
+            return Err(integrity("生成版本查询有不合法的路径。"));
         }
+        crate::vault_model::check_relative(&entry.path).map_err(refuse)?;
     }
+    let paths: BTreeSet<_> = entries.iter().map(|item| item.path.as_str()).collect();
+    if paths.len() != entries.len() {
+        return Err(integrity("生成版本查询有重复路径。"));
+    }
+    for_paths(store, paths, &store.releases()?)
+}
+
+fn for_paths(
+    store: &VaultStore,
+    mut requested: BTreeSet<&str>,
+    rows: &[ReleaseRow],
+) -> Result<BTreeMap<String, Generated>, ProjectError> {
     let mut found = BTreeMap::new();
-    let rows = store.releases()?;
-    store.check_release_index(&rows)?;
+    store.check_release_index(rows)?;
     for row in rows.iter().rev() {
         if row.status == STATUS_PENDING {
             continue;
@@ -134,6 +136,51 @@ pub(super) fn latest(
         );
     }
     Ok(found)
+}
+
+/// 与接管时的差异只用于历史对照，不足以判断从最近一次写入以来发生的外部改动。
+pub(crate) fn status_line(
+    store: &VaultStore,
+    current: &BTreeMap<String, Vec<u8>>,
+    rows: &[ReleaseRow],
+) -> Result<String, ProjectError> {
+    if rows.iter().any(|row| row.status == STATUS_PENDING)
+        || !store.incomplete_releases().is_empty()
+    {
+        return Ok(
+            "与上次生成稿的比较暂缓，存在待恢复版本，不能把部分写入识别为人工改动。".to_owned(),
+        );
+    }
+    store.require_baseline()?;
+    let paths = store.author.managed();
+    let origins = for_paths(store, paths.iter().map(String::as_str).collect(), rows)?;
+    let mut count = 0;
+    let mut sample = Vec::new();
+    for (path, origin) in origins {
+        let observed = current.get(&path).map(|bytes| sha256(bytes));
+        if observed != origin.sha256 {
+            count += 1;
+            if sample.len() < 10 {
+                let change = if observed.is_none() {
+                    "缺失"
+                } else if origin.sha256.is_none() {
+                    "重新出现"
+                } else {
+                    "内容变化"
+                };
+                sample.push(format!("{path} {change}"));
+            }
+        }
+    }
+    let mut line = format!("与上次生成稿不同：{count} 项（按最初声明的托管路径逐一比较）");
+    if count > 0 {
+        line.push_str("。以下内容按人工改动保护：");
+        line.push_str(&sample.join("、"));
+        if count > sample.len() {
+            line.push_str("等，最多列出 10 项");
+        }
+    }
+    Ok(line)
 }
 
 /// 按已验证的历史位置读取，不从已经被改写的现场或可变的候选目录补原稿。

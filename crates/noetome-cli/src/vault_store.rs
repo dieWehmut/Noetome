@@ -1522,36 +1522,40 @@ pub fn status(root: &Path) -> Result<String, ProjectError> {
         }
     }
     if differences.is_empty() {
-        lines.push("当前差异：0 项（vault 与基准一致，即已发布态）".to_owned());
+        lines.push("当前差异：0 项（与接管清单一致）".to_owned());
     } else {
         lines.push(format!(
-            "当前差异：{} 项（{}）",
+            "当前差异：{} 项（与接管清单比较，{}）",
             differences.len(),
             differences.join("；")
         ));
     }
 
-    let mut intact = 0usize;
-    let mut broken = Vec::new();
-    for link in &author.links {
-        let kept = current
-            .get(&link.from)
-            .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(link.raw.as_str()))
-            && current.contains_key(&link.resolves_to);
-        if kept {
-            intact += 1;
-        } else {
-            broken.push(format!("{}→{}", link.raw, link.resolves_to));
-        }
+    let releases = store.releases()?;
+    match crate::vault_update::generation_status(&store, &current, &releases) {
+        Ok(line) => lines.push(line),
+        Err(e) => lines.push(format!(
+            "无法核实上次生成稿（{}），请保留现场并核对基准和发布记录。",
+            e.code()
+        )),
     }
-    if broken.is_empty() {
-        lines.push(format!("链接：{intact} 条声明的相对链接全部可解析"));
-    } else {
-        lines.push(format!(
-            "链接：{intact} 条可解析，{} 条不可解析（{}）",
-            broken.len(),
-            broken.join("；")
-        ));
+    // 与计划共用解析器，不将代码片段中的字面量或文件名相同但锚点已丢失的目标视作有效链接。
+    let landing = current
+        .into_iter()
+        .map(|(key, value)| (key, Some(value)))
+        .collect();
+    match crate::vault_model::projected_links(author, &landing, &[]) {
+        Ok(links) => {
+            let valid = links.iter().filter(|link| link.present).count();
+            lines.push(format!(
+                "链接：初始托管范围内，按来源、写法和目标去重后，{valid} 条可解析，{} 条待核。",
+                links.len() - valid
+            ));
+        }
+        Err(e) => lines.push(format!(
+            "链接：无法核实当前托管范围内的链接（{}）。",
+            e.code
+        )),
     }
 
     let unrelated = store.unrelated_files();
@@ -1565,9 +1569,8 @@ pub fn status(root: &Path) -> Result<String, ProjectError> {
             sample.join("、")
         ));
     }
-    lines.push("未批准覆盖：0".to_owned());
+    lines.push("本次只读检查未批准覆盖：0".to_owned());
 
-    let releases = store.releases()?;
     let published: Vec<&ReleaseRow> = releases
         .iter()
         .filter(|row| row.status == "published")
