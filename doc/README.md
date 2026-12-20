@@ -6,6 +6,8 @@ B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R
 
 本机打开方式见[学习草稿与隔离回滚](validation/B20-R03.md)。[更新对照演练](validation/B20-R04.md)可查看已有批注、新稿与上次生成稿，试用逐篇选择和保存意见。演练只用于独立测试副本。操作步骤及恢复限制见[托管契约](technical/MANAGED_VAULT_UPDATE_CONTRACT.md#b20-r04-计划前的人工改动)。
 
+[多来源离线练习](technical/STUDY_DRAFT.md#多来源离线练习)提供三套原创中文样例。可从原段查看重复出处、限定条件及不同的隔离原因。首跑和修复后的差异见[样例核验](validation/B20-R05.md)。
+
 [离线章节回读](validation/B20-T02.md#离线章节回读)按物理页或 14 条必要缺口查看连续原文、样本和关联证据。正文仅在本机的私有目录中。[无正文追踪表](validation/assets/B20-T02/text-trace.json)可按 ID 查到请求、单元、证据及实际笔记。人工签署和新运行仍待完成，继续执行第 127 次请求后的停机决定。[具名复核工作台](validation/B20-T02.md#离线工作台)支持分次填写、导出和载入未签意见。工作台、具名打印页、意见文件及回读页均须与盲审者隔离。
 
 近期开发、最初 PRD 核验与发布安排见以下入口。[近期步骤](execution/NEXT_STEPS.md) · [B19 章节质量计划](execution/B19_CHAPTER_QUALITY_PLAN.md) · [B19 范围验证](validation/B19-T01.md) · [B19 精确证据与章节评测](validation/B19-T02.md) · [B18 核验](validation/B18-T02.md) · [Release 路线](execution/RELEASE_ROADMAP.md) · [真实缺口](execution/KNOWN_GAPS.md)

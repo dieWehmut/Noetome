@@ -6516,7 +6516,7 @@
       "id": "B20-R05",
       "title": "用独立新章节样例验证重叠资料的知识协调和来源追溯",
       "batch": "B20Q",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B20-R02"
       ],
@@ -6544,6 +6544,39 @@
           "note": "先冻结独立编写的多来源样例和验收组预期，再执行首跑，核查真实核心的主题、证据、处置和链接。仅离线合成工程材料，保留 Berg 原约束与停机状态。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-20T06:07:51Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "先冻结作者资料与独立预期。两组首跑六条误入一条漏入，首次审查 NO-GO 后补充单边时期和条件对照，首跑又见四条误入。修复后 66 条中正文覆盖 48、隔离 16、缺定位未入库 2，另计两个失败段。按来源、物理页和段落定位，区分缺证和冲突。在两版 Obsidian 回读通过，真实新教材、产品模型和人工科学验收仍未通过。",
+          "validation": [
+            "8b55d528。Windows 与 WSL 原生 draft example、export、verify 和 scripts/b20/verify_chapter.py 核对三组。两端 23 篇 Markdown 字节一致。两版 Obsidian 每个组合校验 456 条链接和 216 个块，合计 276 次实际跳转。每端 18 种改库反例均拒绝。原教材离线 48/48、五页 46=41+5，两端原作业 454 条与 721 处证据。Windows 隔离批注与回滚复验，停机与账本未变。",
+            "两端 fmt、check、前端、CLI、包清单通过。Rust 全仓 Windows 1987 过，WSL 1830 过、118 旧失败，两端各忽略 4。新增 33 项均过，旧失败逐项与 R04 对齐，Windows 对应项均过。Python Windows 1776、WSL 1715 过，各跳过 56，新增 25 项全过。3391ec6e 首审不通过，修复版 8b55d528 独立 WSL 单人复审 GO。保留单边例外限制、首轮内存错误和复跑证据。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R05.md",
+              "sha256": "b342100e078c9e9f37b5c04f49d1687508692638758495777d54bff9f5fa44f9"
+            },
+            {
+              "path": "doc/technical/STUDY_DRAFT.md",
+              "sha256": "c53cc2e965d6a331989b4069f9a5c66ad3db8a83ab279ccb093369c703b7b22f"
+            },
+            {
+              "path": "crates/noetome-cli/src/study_draft/chapter/coordinate.rs",
+              "sha256": "f9403baedf31e1c02a96184992d2711933004f0fa7f3552b994b9ea0ee5216a7"
+            },
+            {
+              "path": "scripts/b20/verify_chapter.py",
+              "sha256": "1231f05fd480a08dbe87acea617320f98cb55217f16dfe1f54b389adf99f679a"
+            },
+            {
+              "path": "tests/test_b20_chapter_examples.py",
+              "sha256": "8c9c97416d559e62db22cf0ba52d762fe7364828f88db2e935077476a27ee0d5"
+            }
+          ]
         }
       ]
     }

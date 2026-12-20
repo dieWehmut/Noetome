@@ -118,6 +118,25 @@ noetome draft live local-verify <工作目录> <主项目> <重叠项目> <隔�
 
 正式通道使用当前用户 `%LOCALAPPDATA%/Noetome`，隔离配置 `NOETOME_DESKTOP_DATA_ROOT` 下不会回退访问生产服务。发送前核对相邻载荷清单、CLI 和两个受控脚本的字节，安装目录须来自可信安装包。清单摘要用于发现漂移，不能替代外部安装包和载荷验收。生产凭据只由既有 Windows 桥读取，前端无法指定凭据、账本、命令行、模型或请求体。安装版的发送控制、本地导出和阅读按实际测试版本分别记录，离线模拟调用单独核对。
 
+## 多来源离线练习
+
+在仓库根目录构建 CLI。将 `out` 指向项目、Vault 和软件安装目录之外的新测试目录。Windows 可使用同一组 CLI 参数。校验后把三个 `-vault` 目录分别复制到新位置，在 Obsidian 中按文件夹打开副本，从 `首页.md` 开始。为保留校验基准，避免在原导出中创建 `.obsidian`。
+
+```bash
+cargo build --locked -p noetome-cli
+out="$(mktemp -d)"
+for key in atlas echo context; do
+  target/debug/noetome draft example "$key" "$out/$key"
+  target/debug/noetome draft export "$out/$key" "$out/$key-vault"
+  target/debug/noetome draft verify "$out/$key" "$out/$key-vault"
+  python3 -B scripts/b20/verify_chapter.py "$key" "$out/$key-vault"
+done
+```
+
+`example` 只接受已固定摘要的松湾地图、雾港声音档案和图书馆预约。每组都以给定的概念身份、前置关系和逐段原文演示实际投影、编排、导出和回读。所有尝试均为模拟，不发送请求，不创建模型回执。打开时重算每个 `authored-1` 事件。工作目录只允许查询、导出和复检，不能注入答复、更正或撤销。原有 Berg 导入、校验和正式作业授权范围不变。
+
+在“按资料阅读”中按资料和物理页找对应原段。来源索引的证据块区分原段一致、原段待核与仅有定位。对账清单的原始 `supports` 是模拟候选的引用关系，最终处置看每条主张的 `result`。两份资料的重复段落只在一个位置完整解释，重复来源链接仍指向自己的证据。风险清单中的“对照缺证项”与“对照冲突项”可跳到另一条待审记录。详见[首次与修复后结果](../validation/B20-R05.md)。
+
 ## 离线投影请求与回包
 
 `Request` 提供 `job,digest,stage,ticket,body,reserve,timeout_seconds`。`body` 是不含模型名的聊天请求，包含系统契约和用户 JSON `{"ticket":…, "rows":…}`。后续受控调用方应先核实真实来源、模型、额度和请求身份，再绑定最终请求字节；单次最多 8192 输出、60 秒。收到完整成功响应后，向 `request.envelope(content)` 传入未经重编码的 `message.content`，再 `apply(work, &bytes)`。离线模板中的 60 秒只供离线协议使用。本层不联网、不结算、不证明传输或模型身份，始终显示 `offline_unverified` 和人工待审。`reserve` 为当前紧凑请求 UTF-8 字节数 + 1024 + 输出上限；`forecast` 只计单轮无重试，协调与编排各预留一次（请求体上限 54000、34000 字节）。实际接入按最终字节另算，重试或更正重排另计，超限停止；本层不授予任何调用额度。
