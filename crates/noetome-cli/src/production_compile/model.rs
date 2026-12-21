@@ -128,6 +128,19 @@ pub struct CompileConfig {
 }
 
 impl CompileConfig {
+    /// v1 is retained byte for byte for historical receipts. In v2 the
+    /// provider decides the output length. Zero is never sent on the wire.
+    pub fn metered(&self) -> bool {
+        self.schema_version == 2
+    }
+
+    pub fn with_metering(mut self) -> Self {
+        self.schema_version = 2;
+        self.max_output_tokens = 0;
+        self.request_timeout_ms = 0;
+        self
+    }
+
     pub(super) fn strategy_version(&self) -> Result<u32, crate::project::ProjectError> {
         match self
             .request_strategy_version

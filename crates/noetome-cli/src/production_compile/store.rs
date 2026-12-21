@@ -29,8 +29,14 @@ const ATTEMPTS: &str = "CREATE TABLE attempts(request_id TEXT PRIMARY KEY,run_id
 const DISPOSITION_PINS: &str = "ALTER TABLE attempts ADD COLUMN disposition_count INTEGER;
     ALTER TABLE attempts ADD COLUMN disposition_rejected INTEGER;
     ALTER TABLE attempts ADD COLUMN disposition_sha256 TEXT;";
-const RETRYABLE: &str = "units.run_id=?1 AND units.status='failed' AND
-    (SELECT count(*) FROM attempts a WHERE a.run_id=units.run_id AND a.unit_id=units.unit_id AND a.state!='no_request')<2";
+fn retryable(config: &CompileConfig) -> &'static str {
+    if config.metered() {
+        "units.run_id=?1 AND units.status='failed'"
+    } else {
+        "units.run_id=?1 AND units.status='failed' AND
+        (SELECT count(*) FROM attempts a WHERE a.run_id=units.run_id AND a.unit_id=units.unit_id AND a.state!='no_request')<2"
+    }
+}
 const SCHEMA: &str = "
 CREATE TABLE metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version=1),project_id TEXT NOT NULL);
 CREATE TABLE runs(run_id TEXT PRIMARY KEY,config_json TEXT NOT NULL,config_sha256 TEXT NOT NULL,status TEXT NOT NULL,stage TEXT NOT NULL,created_at TEXT NOT NULL,ir_revision INTEGER NOT NULL DEFAULT 0,pause_requested INTEGER NOT NULL DEFAULT 0,cancel_requested INTEGER NOT NULL DEFAULT 0,error_code TEXT,error_message TEXT,directory_identity TEXT NOT NULL);
@@ -958,7 +964,7 @@ impl Store {
         config: &CompileConfig,
         sources: &[SourceScope],
     ) -> Result<String, ProjectError> {
-        if config.schema_version != 1 || sources.is_empty() {
+        if !matches!(config.schema_version, 1 | 2) || sources.is_empty() {
             return Err(invalid("运行版本或来源范围为空。"));
         }
         config.strategy_version()?;
@@ -1133,7 +1139,11 @@ impl Store {
         let request_strategy_version = config.strategy_version()?;
         let bound_provider = reqwest::Url::parse(&config.endpoint).ok().and_then(|endpoint| {
             matches!(config.transport_mode.as_str(), "live" | "local_openai" | "local_http_test")
-                .then(|| json!({"mode":config.transport_mode, "service":endpoint.origin().ascii_serialization(), "model":config.model}))
+                .then(|| {
+                    let mut bound = json!({"mode":config.transport_mode, "service":endpoint.origin().ascii_serialization(), "model":config.model});
+                    if config.metered() { bound["metered"] = json!(true); }
+                    bound
+                })
         });
         let prepared_pages = self.count_in(
             connection,
@@ -1203,7 +1213,7 @@ impl Store {
             )?,
             retryable_units: self.count_in(
                 connection,
-                &format!("SELECT count(*) FROM units WHERE {RETRYABLE}"),
+                &format!("SELECT count(*) FROM units WHERE {}", retryable(&config)),
                 run_id,
             )?,
             prepared_pages,
@@ -1716,7 +1726,10 @@ impl Store {
         self.verify_no_requests(&tx, run_id, None)?;
         initialize_failure_run(&tx, run_id)?;
         tx.execute(
-            &format!("UPDATE units SET status='pending' WHERE {RETRYABLE}"),
+            &format!(
+                "UPDATE units SET status='pending' WHERE {}",
+                retryable(&self.config_in(&tx, run_id)?)
+            ),
             [run_id],
         )
         .map_err(db)?;
@@ -1776,7 +1789,7 @@ impl Store {
                 |row| Ok((row.get(0)?,row.get(1)?)),
             )
             .map_err(db)?;
-        if count >= 2 {
+        if count >= 2 && !self.config_in(&tx, run_id)?.metered() {
             return Err(error("COMPILE_ATTEMPT_LIMIT", "本单元已达到两次请求上限。"));
         }
         if last > count {

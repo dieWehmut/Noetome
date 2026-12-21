@@ -352,7 +352,7 @@ impl DraftBudget {
 
     pub(crate) fn reserve(&mut self, request: &BudgetRequest) -> Result<(), ProjectError> {
         self.authority
-            .reserve_in(request, Some(self.opening))
+            .reserve_in(request, Some(self.opening), false)
             .map(|_| ())
     }
 
@@ -361,7 +361,8 @@ impl DraftBudget {
         key: &BudgetAttemptKey,
         check: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<(), ProjectError> {
-        self.authority.sent_in(key, Some(self.opening), check)
+        self.authority
+            .sent_in(key, Some(self.opening), false, check)
     }
 
     pub(crate) fn settle(
@@ -898,13 +899,24 @@ impl BudgetAuthority {
     /// Idempotent reservation never restores a settled reservation. Different
     /// request IDs for the same logical attempt are refused across all runs.
     pub fn reserve(&mut self, request: &BudgetRequest) -> Result<BudgetAttempt, ProjectError> {
-        self.reserve_in(request, None)
+        self.reserve_in(request, None, false)
+    }
+
+    /// Accounting-only jobs share the original event log and exactly-once gate.
+    /// An estimate remains pending until a receipt settles it, even when it
+    /// exceeds the historical allowance. No baseline or event is overwritten.
+    pub(crate) fn reserve_metered(
+        &mut self,
+        request: &BudgetRequest,
+    ) -> Result<BudgetAttempt, ProjectError> {
+        self.reserve_in(request, None, true)
     }
 
     fn reserve_in(
         &mut self,
         request: &BudgetRequest,
         opening: Option<u64>,
+        metered: bool,
     ) -> Result<BudgetAttempt, ProjectError> {
         if (request.key.run_id == DRAFT_RUN) != opening.is_some() {
             return Err(invalid("预算用途不符。"));
@@ -958,7 +970,11 @@ impl BudgetAuthority {
                 {
                     return Err(invalid("请求UUID或逻辑attempt已经被另一请求占用。"));
                 }
-                if opening.is_none() && same_unit && previous.state != BudgetAttemptState::NotSent {
+                if !metered
+                    && opening.is_none()
+                    && same_unit
+                    && previous.state != BudgetAttemptState::NotSent
+                {
                     used += 1;
                     if used >= 2 {
                         return Err(ProjectError::new(
@@ -969,7 +985,9 @@ impl BudgetAuthority {
                     }
                 }
             }
-            if view.status.stopped || request.reserved_tokens > view.status.remaining_tokens {
+            if !metered
+                && (view.status.stopped || request.reserved_tokens > view.status.remaining_tokens)
+            {
                 return Err(ProjectError::new(
                     "PRODUCTION_BUDGET_STOP",
                     3,
@@ -1006,13 +1024,22 @@ impl BudgetAuthority {
         attempt: &BudgetAttemptKey,
         before_commit: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<(), ProjectError> {
-        self.sent_in(attempt, None, before_commit)
+        self.sent_in(attempt, None, false, before_commit)
+    }
+
+    pub(crate) fn mark_metered_sent_if(
+        &mut self,
+        attempt: &BudgetAttemptKey,
+        before_commit: impl FnOnce() -> Result<(), ProjectError>,
+    ) -> Result<(), ProjectError> {
+        self.sent_in(attempt, None, true, before_commit)
     }
 
     fn sent_in(
         &mut self,
         attempt: &BudgetAttemptKey,
         opening: Option<u64>,
+        metered: bool,
         before_commit: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<(), ProjectError> {
         if (attempt.run_id == DRAFT_RUN) != opening.is_some() {
@@ -1039,7 +1066,7 @@ impl BudgetAuthority {
                 "原attempt发送许可已使用或结算；不得重发同一请求。",
             ));
         }
-        if view.status.overrun_tokens > 0 {
+        if !metered && view.status.overrun_tokens > 0 {
             return Err(ProjectError::new(
                 "PRODUCTION_BUDGET_STOP",
                 3,

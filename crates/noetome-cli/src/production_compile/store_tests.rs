@@ -2612,6 +2612,116 @@ fn local_http_test_credential_rejects_non_test_values() {
 }
 
 #[test]
+fn metered_receipt_keeps_content_and_accounts_above_legacy_limits() {
+    let mut fixture = Fixture::new(&[("Diffusion has authored budget evidence.", "text_ready")]);
+    fixture.config = fixture.config.clone().with_metering();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let (attempt, _) = fixture.originals(&store, &run, &unit, &[], false, |_| {});
+    let body: Value = serde_json::from_slice(
+        &fs::read(
+            store
+                .root
+                .join(&attempt.directory)
+                .join("request-body.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(body.get("max_tokens").is_none());
+    assert!(body.get("max_completion_tokens").is_none());
+    rewrite_authored_receipt(&store, &attempt, 1397, 9454, 200, true, None);
+    let mut budget = fixture.authority();
+    let key = super::super::key(&run, &attempt);
+    let request = BudgetRequest {
+        key: key.clone(),
+        request_sha256: attempt.request_sha256.clone(),
+        reserved_tokens: 1_000_001,
+    };
+    assert_eq!(
+        budget.reserve(&request).unwrap_err().code(),
+        "PRODUCTION_BUDGET_STOP"
+    );
+    budget.reserve_metered(&request).unwrap();
+    assert!(budget.status().unwrap().overrun_tokens > 0);
+    budget.mark_metered_sent_if(&key, || Ok(())).unwrap();
+    assert_eq!(
+        budget
+            .mark_metered_sent_if(&key, || Ok(()))
+            .unwrap_err()
+            .code(),
+        "PRODUCTION_BUDGET_ALREADY_SENT"
+    );
+    super::super::finish(
+        &fixture.project,
+        &run,
+        &store,
+        &fixture.config,
+        &mut budget,
+        &unit,
+        &attempt,
+        "noetome-test-artificial-credential-never-in-source",
+    )
+    .unwrap();
+    let summary = store.summary(&run).unwrap();
+    assert_eq!(summary.bound_provider.unwrap()["metered"], true);
+    assert_eq!((summary.units_confirmed, summary.atoms), (1, 1));
+    let paid = budget.status().unwrap();
+    assert_eq!(
+        (
+            paid.accounted_tokens,
+            paid.pending_reserved_tokens,
+            paid.model_attempts
+        ),
+        (10_951, 0, 2)
+    );
+}
+
+#[test]
+fn metered_retries_still_record_unknown_usage_and_never_reuse_a_send() {
+    let fixture = Fixture::new(&[("Diffusion has authored budget evidence.", "text_ready")]);
+    let mut budget = fixture.authority();
+    let run_id = Uuid::new_v4().to_string();
+    let unit_id = Uuid::new_v4().to_string();
+    for attempt_no in 1..=3 {
+        let key = crate::production_budget::BudgetAttemptKey {
+            run_id: run_id.clone(),
+            unit_id: unit_id.clone(),
+            request_id: Uuid::new_v4().to_string(),
+            attempt_no,
+        };
+        let request = BudgetRequest {
+            key: key.clone(),
+            request_sha256: "b".repeat(64),
+            reserved_tokens: 600_000,
+        };
+        budget.reserve_metered(&request).unwrap();
+        budget.mark_metered_sent_if(&key, || Ok(())).unwrap();
+        budget
+            .settle(
+                &key,
+                &BudgetSettlement {
+                    network_attempts: 1,
+                    usage: None,
+                    receipt_sha256: "a".repeat(64),
+                },
+            )
+            .unwrap();
+        assert!(budget.mark_metered_sent_if(&key, || Ok(())).is_err());
+    }
+    let record = budget.status().unwrap();
+    assert_eq!(
+        (
+            record.accounted_tokens,
+            record.pending_reserved_tokens,
+            record.model_attempts
+        ),
+        (100, 1_800_000, 4)
+    );
+    assert!(record.overrun_tokens > 0);
+}
+
+#[test]
 fn finish_rejects_usage_over_request_limits_after_accounting() {
     for case in [
         "exact_limits",

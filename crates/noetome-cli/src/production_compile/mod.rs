@@ -78,6 +78,11 @@ pub fn create_scoped(
         config.request_strategy_version = Some(ANCHOR_REQUEST_STRATEGY);
     }
     provider::validate_config(&config)?;
+    // Apply policy only at creation. Saved requests (including partially
+    // transmitted attempts) are always reconstructed from their own config.
+    if matches!(config.transport_mode.as_str(), "live" | "local_openai") {
+        config = config.with_metering();
+    }
     if source_ids.is_empty()
         || source_ids
             .iter()
@@ -831,15 +836,26 @@ fn execute(
         };
         let directory = store.root.join(&attempt.directory);
         save_artifact(&directory.join("request-body.json"), &prepared.body)?;
+        // Metering uses an estimate for unresolved requests, not a generation cap.
+        let output_estimate = if config.metered() {
+            32_768
+        } else {
+            config.max_output_tokens
+        };
         let reservation = (prepared.body.len() as u64)
             .checked_add(1024)
-            .and_then(|n| n.checked_add(config.max_output_tokens))
+            .and_then(|n| n.checked_add(output_estimate))
             .ok_or_else(|| error("COMPILE_BUDGET", "请求保守预留溢出。"))?;
-        let reserved = budget.reserve(&BudgetRequest {
+        let request = BudgetRequest {
             key: key(run_id, &attempt),
             request_sha256: request_sha.clone(),
             reserved_tokens: reservation,
-        })?;
+        };
+        let reserved = if config.metered() {
+            budget.reserve_metered(&request)
+        } else {
+            budget.reserve(&request)
+        }?;
         if reserved.state != BudgetAttemptState::Reserved {
             return Err(error("COMPILE_RECEIPT", "原请求已发送或已结算，不再派发。"));
         }
@@ -848,14 +864,22 @@ fn execute(
             &config.endpoint,
             credential,
             &prepared.body,
-            Duration::from_millis(config.request_timeout_ms),
+            if config.metered() {
+                Duration::MAX
+            } else {
+                Duration::from_millis(config.request_timeout_ms)
+            },
             1024 * 1024,
             &|started| check_transfer(store, run_id, cancel, started, &pause_at),
             |before_commit| {
                 attempt.state = "sending".into();
                 store.update_attempt(run_id, &attempt)?;
                 check_stop(store, run_id, cancel)?;
-                budget.mark_sent_if(&reserved.request.key, before_commit)
+                if config.metered() {
+                    budget.mark_metered_sent_if(&reserved.request.key, before_commit)
+                } else {
+                    budget.mark_sent_if(&reserved.request.key, before_commit)
+                }
             },
         )
         .unwrap_or_else(|failure| crate::extraction_api_transport::TransportResult {
@@ -1077,7 +1101,9 @@ fn finish(
         .ok_or_else(|| error("COMPILE_BUDGET_STOP", "请求输入上限溢出。"))?;
     let usage = settled.settlement.as_ref().and_then(|s| s.usage.as_ref());
     let reserved = settled.request.reserved_tokens;
-    let overrun = if let Some(usage) = usage {
+    let overrun = if config.metered() {
+        false
+    } else if let Some(usage) = usage {
         usage.input_tokens > input_limit
             || usage.output_tokens > config.max_output_tokens
             || usage.total_tokens > reserved

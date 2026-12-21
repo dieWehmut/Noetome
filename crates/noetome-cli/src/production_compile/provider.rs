@@ -65,8 +65,9 @@ pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError
                 "本地端点需 http://127.0.0.1:<port>/v1/chat/completions 或 localhost，同模型名不能为空。",
             ));
         }
-        if !(1..=32768).contains(&config.max_output_tokens)
-            || !(1..=300000).contains(&config.request_timeout_ms)
+        if !config.metered()
+            && (!(1..=32768).contains(&config.max_output_tokens)
+                || !(1..=300000).contains(&config.request_timeout_ms))
         {
             return Err(error(
                 "LOCAL_PROVIDER_LIMIT",
@@ -129,18 +130,25 @@ pub(super) fn validate_config(config: &CompileConfig) -> Result<(), ProjectError
     } else {
         60_000
     };
-    if config.schema_version != 1
+    let binding_ok = match config.schema_version {
+        1 => {
+            config.max_output_tokens > 0
+                && config.request_timeout_ms > 0
+                && (local
+                    || (config.max_output_tokens <= 8192
+                        && config.request_timeout_ms <= timeout_limit))
+        }
+        2 => config.max_output_tokens == 0 && config.request_timeout_ms == 0,
+        _ => false,
+    };
+    if !binding_ok
         || !(test || live || local)
         || !(256..=24000).contains(&config.max_chunk_bytes)
-        || config.max_output_tokens == 0
-        || (!local && config.max_output_tokens > 8192)
-        || config.request_timeout_ms == 0
-        || (!local && config.request_timeout_ms > timeout_limit)
         || config.usage_ledger.as_os_str().is_empty()
     {
         return Err(error(
             "COMPILE_CONFIG",
-            "生产编译需明确的同服务文本配置、累计账本与单请求限制。",
+            "生产编译需有效的服务、用量记录方式和累计账本。",
         ));
     }
     Ok(())
@@ -309,7 +317,10 @@ fn prepare_request(
         "messages":[{"role":"system","content":instruction},
             {"role":"user","content":serde_json::to_string(&input).map_err(|_| error("COMPILE_ENCODING","请求编码失败。"))?}],
         "thinking":{"type":"disabled"},"response_format":response_format,
-        "max_tokens":config.max_output_tokens,"stream":false});
+        "stream":false});
+    if !config.metered() {
+        payload["max_tokens"] = json!(config.max_output_tokens);
+    }
     apply_reasoning_policy(config, &mut payload);
     #[cfg(test)]
     super::replay_tests::apply_historical_policy(request_id, &mut payload);
