@@ -31,11 +31,12 @@ impl Audit {
         let next = self.state.next().and_then(|request| {
             request
                 .map(|_| {
-                    wire::prepare(
+                    wire::prepare_for_job(
                         work,
                         &self.state,
                         self.attempts.len() as u32 + 1,
                         "forecast",
+                        self.window.metered,
                     )
                     .map(|prepared| prepared.request.reserved_tokens)
                 })
@@ -43,7 +44,8 @@ impl Audit {
         });
         report["mode"] = json!("live_audit");
         report["reasoning_effort"] = json!("max");
-        report["request_timeout_seconds"] = json!(REQUEST_TIMEOUT_SECONDS);
+        report["request_timeout_seconds"] =
+            json!((!self.window.metered).then_some(REQUEST_TIMEOUT_SECONDS));
         report["budget"] = json!(self.window);
         report["attempts"] = json!(self.attempts);
         report["trial_required"] = json!(self.trial_required);
@@ -54,9 +56,10 @@ impl Audit {
                 || next.is_err()
                 || self.missing.is_some()
                 || self.unsealed_response
-                || next.is_ok_and(|reservation| {
-                    reservation.is_some_and(|tokens| self.window.available_tokens < tokens)
-                })
+                || (!self.window.metered
+                    && next.is_ok_and(|reservation| {
+                        reservation.is_some_and(|tokens| self.window.available_tokens < tokens)
+                    }))
         );
         if self.window.request_overrun && work.join(local::FILE).try_exists()? {
             match self.local_edition(work) {
@@ -256,11 +259,12 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
         if state.support.complete() && state.sections.is_none() && state.plan.is_none() {
             let mut grouped = state.clone();
             if grouped.begin_sections()
-                && wire::prepare(
+                && wire::prepare_for_job(
                     work,
                     &grouped,
                     index as u32 + 1,
                     &attempt.request.key.request_id,
+                    window.metered,
                 )?
                 .request
                 .request_sha256
@@ -269,12 +273,19 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
                 state = grouped;
             }
         }
-        let mut prepared = wire::prepare(
+        let mut prepared = wire::prepare_for_job(
             work,
             &state,
             index as u32 + 1,
             &attempt.request.key.request_id,
+            window.metered,
         )?;
+        if window.metered {
+            check(
+                prepared.request == attempt.request,
+                "计量作业的历史请求不匹配",
+            )?;
+        }
         if prepared.request.request_sha256 != attempt.request.request_sha256 {
             prepared = wire::prior(
                 work,
@@ -357,9 +368,10 @@ pub(super) fn load(work: &Path, initial: &State, budget: &mut DraftBudget) -> Re
     }
     Ok(Audit {
         state,
+        trial_required: !window.metered
+            && history.iter().all(|attempt| attempt.settlement.is_none()),
         window,
         attempts,
-        trial_required: history.iter().all(|attempt| attempt.settlement.is_none()),
         retry,
         unsealed_response,
         missing,

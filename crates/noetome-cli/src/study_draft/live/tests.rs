@@ -182,6 +182,56 @@ fn success(input: Value) -> TransportResult {
 }
 
 #[test]
+fn metered_new_draft_ignores_legacy_limits_and_replays_the_actual_body() {
+    let fixture = Fixture::new();
+    let mut budget = fixture.budget().metered_fixture();
+    let before = audit::load(&fixture.work, &fixture.initial, &mut budget)
+        .unwrap()
+        .report(&fixture.work)
+        .unwrap();
+    assert!(before["request_timeout_seconds"].is_null());
+    assert_eq!(before["budget"]["metered"], true);
+    let mut sent = 0;
+    let report = drive(
+        &fixture.work,
+        &fixture.initial,
+        &mut budget,
+        49,
+        None,
+        SYNTHETIC,
+        |bytes, start| {
+            start(&|| Ok(()))?;
+            sent += 1;
+            let body: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(body["reasoning_effort"], "max");
+            assert!(body.get("max_tokens").is_none());
+            let input: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let content = match sent {
+                1 => review(&input),
+                2 => json!({"ticket":input["ticket"],"groups":[]}),
+                3 => json!({"ticket":input["ticket"],"topics":[[1,[1,2,3],[]]]}),
+                _ => panic!("unexpected extra send"),
+            };
+            let mut reply = chat(&content.to_string());
+            reply["usage"] =
+                json!({"prompt_tokens":100,"completion_tokens":9454,"total_tokens":9554});
+            Ok(transport(reply))
+        },
+    )
+    .unwrap();
+    assert_eq!(sent, 3);
+    assert_eq!(report["stage"], "ready");
+    assert_eq!(report["budget"]["known_tokens"], 3 * 9554);
+    assert_eq!(report["budget"]["request_overrun"], false);
+    let mut reopened = fixture.budget().metered_fixture();
+    let audit = audit::load(&fixture.work, &fixture.initial, &mut reopened).unwrap();
+    assert_eq!(audit.attempts.len(), 3);
+    assert!(!audit.retry);
+    assert_eq!(audit.window.known_tokens, 3 * 9554);
+}
+
+#[test]
 fn fake_live_trial_pause_resume_compact_indexes_and_verify() {
     let fixture = Fixture::new();
     let before = fixture.audit().unwrap().report(&fixture.work).unwrap();

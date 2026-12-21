@@ -33,10 +33,11 @@ export interface DraftAudit extends Progress {
   session: string;
   mode: "live_audit";
   reasoning_effort?: "max";
-  request_timeout_seconds?: number;
+  request_timeout_seconds?: number | null;
   runs: { stored: number; not_stored: number; failed: number; missing_receipts: number }[];
   attempts: { stage: Stage; sent: boolean; result: string; state: string; isolated_invalid: number | null }[];
   budget: {
+    metered?: boolean;
     calls: number; remaining_calls: number | null; known_calls: number; unknown_calls: number; pending_calls: number;
     reserved_tokens: number; known_tokens: number;
     pending_tokens: number; unknown_tokens: number; remaining_tokens: number;
@@ -159,7 +160,7 @@ export function draftBlockReason(audit: DraftAudit) {
   if (typeof audit.budget.remaining_calls === "number" && audit.budget.remaining_calls <= 0) return "本轮预留次数已用尽。";
   if (audit.budget.remaining_calls === null && audit.reasoning_effort !== "max") return "未确认最高思考配置，请重新查看状态。";
   if (!audit.next_reservation) return "没有可用的下一批，需检查隔离风险或请求大小。";
-  if (audit.next_reservation > audit.budget.available_tokens) return "本轮或累计余额不足以预留下一次请求。";
+  if (!audit.budget.metered && audit.next_reservation > audit.budget.available_tokens) return "本轮或累计余额不足以预留下一次请求。";
   return audit.blocked ? "当前作业受限，请重新查看状态。" : "";
 }
 
@@ -200,7 +201,7 @@ export function useStudyDraft(active = true) {
     && audit.stage === "coordinate" && !!audit.support_review && audit.support_review.total > 0
     && audit.support_review.completed === audit.support_review.total && !!outline && !audit.local_outline_invalid
     && /^[0-9a-f]{64}$/.test(outline.digest) && outline.topics > 0 && outline.concepts > 0;
-  const maxLimit = audit && !audit.trial_required
+  const maxLimit = audit?.budget.metered ? 0xffffffff : audit && !audit.trial_required
     ? typeof audit.budget.remaining_calls === "number" ? Math.min(48, audit.budget.remaining_calls) : 48
     : 1;
 

@@ -898,6 +898,59 @@ fn add_later_ordinary_jobs(ledger: &Path) {
 }
 
 #[test]
+fn metered_drafts_share_accounting_but_not_the_legacy_stop_or_other_job_history() {
+    let fixture = Fixture::new(900_000, &[100], 0);
+    let old = seed_overrun_draft_without_pending(&fixture);
+    let mut meter =
+        DraftBudget::artificial(BudgetAuthority::open(&fixture.ledger).unwrap()).metered_fixture();
+    let (prior, history) = meter.inspect("old-draft").unwrap();
+    assert!(prior.request_overrun && !prior.metered);
+    assert_eq!(history.len(), 3);
+    let mut first = request(METERED_DRAFT_RUN, "new-one", 1_200_000);
+    let second = request(METERED_DRAFT_RUN, "new-two", 50_000);
+    assert!(meter.authority.reserve_metered(&first).is_err());
+    assert!(meter.authority.reserve(&first).is_err());
+    meter.reserve(&first).unwrap();
+    meter.sent(&first.key, || Ok(())).unwrap();
+    assert!(meter.inspect("new-two").unwrap().0.unsealed_send);
+    assert!(meter.reserve(&second).is_err());
+    meter.settle(&first.key, &known(1_300_000)).unwrap();
+    assert!(meter.reserve(&first).is_err());
+    first.key.unit_id = old.unit_id.clone();
+    first.key.request_id = uuid::Uuid::new_v4().to_string();
+    assert!(meter.reserve(&first).is_err());
+    meter.reserve(&second).unwrap();
+    meter.sent(&second.key, || Ok(())).unwrap();
+    meter.settle(&second.key, &unknown()).unwrap();
+    drop(meter);
+    let mut meter =
+        DraftBudget::artificial(BudgetAuthority::open_mode(&fixture.ledger, false).unwrap())
+            .metered_fixture();
+    let (current, entries) = meter.inspect("new-one").unwrap();
+    assert!(current.metered && !current.request_overrun && !current.unsealed_send);
+    assert_eq!(
+        (
+            current.known_tokens,
+            current.calls,
+            current.remaining_tokens,
+            entries.len()
+        ),
+        (1_300_000, 1, 0, 1)
+    );
+    let (other, entries) = meter.inspect("new-two").unwrap();
+    assert_eq!(
+        (other.unknown_tokens, other.known_tokens, entries.len()),
+        (50_000, 0, 1)
+    );
+    let (legacy, entries) = meter.inspect("old-draft").unwrap();
+    assert_eq!(
+        (legacy.request_overrun, legacy.unknown_tokens, entries.len()),
+        (true, 7000, 3)
+    );
+    fixture.assert_original();
+}
+
+#[test]
 fn readonly_draft_inspect_keeps_overrun_evidence_with_new_balance_and_denies_writes() {
     let fixture = Fixture::new(900_000, &[100], 0);
     let overrun_key = seed_overrun_draft_without_pending(&fixture);

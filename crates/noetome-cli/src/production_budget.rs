@@ -147,6 +147,10 @@ pub struct BudgetAuthority {
 }
 
 pub(crate) const DRAFT_RUN: &str = "B20-R02";
+pub(crate) const METERED_DRAFT_RUN: &str = "study-draft-v2";
+fn draft_key(run_id: &str) -> bool {
+    matches!(run_id, DRAFT_RUN | METERED_DRAFT_RUN)
+}
 // Bounds one explicit worker invocation, not the campaign or any future resume.
 pub(crate) const DRAFT_BATCH_LIMIT: u32 = 48;
 pub(crate) const DRAFT_OUTPUT: u64 = 8192;
@@ -155,14 +159,16 @@ const DRAFT_OWNER: &str = "dc72ed67536b2061b3aa7563f7b1ec8c83cdf82e7a226426eb909
 
 impl BudgetRequest {
     pub(crate) fn draft_overrun(&self, usage: &BudgetUsage) -> bool {
-        usage.total_tokens > self.reserved_tokens
-            || usage.output_tokens > DRAFT_OUTPUT
-            || usage.input_tokens > self.reserved_tokens.saturating_sub(DRAFT_OUTPUT)
+        self.key.run_id != METERED_DRAFT_RUN
+            && (usage.total_tokens > self.reserved_tokens
+                || usage.output_tokens > DRAFT_OUTPUT
+                || usage.input_tokens > self.reserved_tokens.saturating_sub(DRAFT_OUTPUT))
     }
 }
 
 #[derive(Default, Serialize)]
 pub(crate) struct DraftWindow {
+    pub metered: bool,
     pub calls: u32,
     /// None means no additional task-level limit. Per-request and ledger checks still apply.
     pub remaining_calls: Option<u32>,
@@ -197,21 +203,39 @@ impl DraftWindow {
 
 impl Projection {
     fn draft_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
-        self.draft_window_inner(opening, false)
+        self.draft_window_inner(opening, false, None)
     }
 
     fn readonly_draft_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
-        self.draft_window_inner(opening, true)
+        self.draft_window_inner(opening, true, None)
     }
 
     fn draft_window_inner(
         &self,
         opening: u64,
         readonly: bool,
+        metered_job: Option<&str>,
     ) -> Result<DraftWindow, ProjectError> {
-        let mut window = DraftWindow::default();
+        let mut window = DraftWindow {
+            metered: metered_job.is_some(),
+            ..Default::default()
+        };
         for attempt in self.attempts.values() {
-            if attempt.request.key.run_id != DRAFT_RUN {
+            let key = &attempt.request.key;
+            if let Some(job) = metered_job {
+                if !draft_key(&key.run_id) {
+                    continue;
+                }
+                // A receipt may not have been written yet. Preserve the single
+                // outstanding send invariant across independent projections.
+                window.unsealed_send |= attempt.state == BudgetAttemptState::Sent;
+                if key.unit_id != job {
+                    continue;
+                }
+                if key.run_id != METERED_DRAFT_RUN {
+                    return Err(invalid("旧作业仅按原始请求规则复验，不能混入新批次。"));
+                }
+            } else if key.run_id != DRAFT_RUN {
                 continue;
             }
             window.calls = window
@@ -248,7 +272,7 @@ impl Projection {
             && self.status.attempt_count > expected
             && window.request_overrun
             && window.pending_calls == 0;
-        if self.status.attempt_count != expected && !extra_readonly {
+        if !window.metered && self.status.attempt_count != expected && !extra_readonly {
             return Err(invalid(
                 "累计账本不在 B20-R02 核准窗口，禁止恢复或新增发送。",
             ));
@@ -267,8 +291,16 @@ impl Projection {
 
     // Both callers hold an immediate transaction. A permit for an existing
     // reservation needs no new tokens, but must honor the same run-wide stop.
-    fn draft_send_window(&self, opening: u64) -> Result<DraftWindow, ProjectError> {
-        let window = self.draft_window(opening)?;
+    fn draft_send_window(
+        &self,
+        opening: u64,
+        key: &BudgetAttemptKey,
+    ) -> Result<DraftWindow, ProjectError> {
+        let window = self.draft_window_inner(
+            opening,
+            false,
+            (key.run_id == METERED_DRAFT_RUN).then_some(key.unit_id.as_str()),
+        )?;
         if let Some(reason) = window.stop_reason() {
             return Err(ProjectError::new("DRAFT_BUDGET_STOP", 3, reason));
         }
@@ -277,6 +309,7 @@ impl Projection {
 }
 
 pub(crate) struct DraftBudget {
+    new_jobs_metered: bool,
     authority: BudgetAuthority,
     opening: u64,
 }
@@ -317,6 +350,7 @@ impl DraftBudget {
         Ok(Self {
             authority,
             opening: DRAFT_OPENING,
+            new_jobs_metered: true,
         })
     }
 
@@ -325,7 +359,14 @@ impl DraftBudget {
         Self {
             authority,
             opening: 0,
+            new_jobs_metered: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn metered_fixture(mut self) -> Self {
+        self.new_jobs_metered = true;
+        self
     }
 
     pub(crate) fn inspect(
@@ -333,7 +374,13 @@ impl DraftBudget {
         job: &str,
     ) -> Result<(DraftWindow, Vec<BudgetAttempt>), ProjectError> {
         let view = self.authority.read_projection()?;
-        let window = if self.authority.writable {
+        let historical = view.attempts.values().any(|entry| {
+            let k = &entry.request.key;
+            k.run_id == DRAFT_RUN && k.unit_id == job
+        });
+        let window = if self.new_jobs_metered && !historical {
+            view.draft_window_inner(0, !self.authority.writable, Some(job))?
+        } else if self.authority.writable {
             view.draft_window(self.opening)?
         } else {
             view.readonly_draft_window(self.opening)?
@@ -343,16 +390,26 @@ impl DraftBudget {
             .into_values()
             .filter(|entry| {
                 let key = &entry.request.key;
-                key.run_id == DRAFT_RUN && key.unit_id == job
+                draft_key(&key.run_id) && key.unit_id == job
             })
             .collect();
+        if history
+            .iter()
+            .any(|entry| (entry.request.key.run_id == METERED_DRAFT_RUN) != window.metered)
+        {
+            return Err(invalid("作业混用了不同版本的用量记录。"));
+        }
         history.sort_by_key(|entry| entry.request.key.attempt_no);
         Ok((window, history))
     }
 
     pub(crate) fn reserve(&mut self, request: &BudgetRequest) -> Result<(), ProjectError> {
         self.authority
-            .reserve_in(request, Some(self.opening), false)
+            .reserve_in(
+                request,
+                Some(self.opening),
+                request.key.run_id == METERED_DRAFT_RUN,
+            )
             .map(|_| ())
     }
 
@@ -361,8 +418,12 @@ impl DraftBudget {
         key: &BudgetAttemptKey,
         check: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<(), ProjectError> {
-        self.authority
-            .sent_in(key, Some(self.opening), false, check)
+        self.authority.sent_in(
+            key,
+            Some(self.opening),
+            key.run_id == METERED_DRAFT_RUN,
+            check,
+        )
     }
 
     pub(crate) fn settle(
@@ -928,7 +989,7 @@ impl BudgetAuthority {
         opening: Option<u64>,
         metered: bool,
     ) -> Result<BudgetAttempt, ProjectError> {
-        if (request.key.run_id == DRAFT_RUN) != opening.is_some() {
+        if draft_key(&request.key.run_id) != opening.is_some() {
             return Err(invalid("预算用途不符。"));
         }
         let encoded_key = key(&request.key)?;
@@ -945,8 +1006,8 @@ impl BudgetAuthority {
             .map_err(database)?;
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
         if let Some(opening) = opening {
-            let window = view.draft_send_window(opening)?;
-            if request.reserved_tokens > window.available_tokens {
+            let window = view.draft_send_window(opening, &request.key)?;
+            if !metered && request.reserved_tokens > window.available_tokens {
                 return Err(ProjectError::new(
                     "DRAFT_BUDGET_STOP",
                     3,
@@ -958,7 +1019,7 @@ impl BudgetAuthority {
                 .values()
                 .filter(|entry| {
                     let key = &entry.request.key;
-                    key.run_id == DRAFT_RUN && key.unit_id == request.key.unit_id
+                    key.run_id == request.key.run_id && key.unit_id == request.key.unit_id
                 })
                 .count();
             if request.key.attempt_no as usize != prior + 1 {
@@ -1052,7 +1113,7 @@ impl BudgetAuthority {
         metered: bool,
         before_commit: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<(), ProjectError> {
-        if (attempt.run_id == DRAFT_RUN) != opening.is_some() {
+        if draft_key(&attempt.run_id) != opening.is_some() {
             return Err(invalid("预算用途不符。"));
         }
         let encoded_key = key(attempt)?;
@@ -1063,7 +1124,7 @@ impl BudgetAuthority {
             .map_err(database)?;
         let view = projected(&transaction, &self.owner, &self.owner_json)?;
         if let Some(opening) = opening {
-            view.draft_send_window(opening)?;
+            view.draft_send_window(opening, attempt)?;
         }
         let previous = view
             .attempts
@@ -1111,7 +1172,7 @@ impl BudgetAuthority {
         receipt: &BudgetSettlement,
         draft: bool,
     ) -> Result<BudgetAttempt, ProjectError> {
-        if (attempt.run_id == DRAFT_RUN) != draft || (draft && receipt.network_attempts != 1) {
+        if draft_key(&attempt.run_id) != draft || (draft && receipt.network_attempts != 1) {
             return Err(invalid("预算用途或发送次数不符。"));
         }
         let encoded_key = key(attempt)?;

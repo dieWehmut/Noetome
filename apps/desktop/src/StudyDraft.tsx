@@ -35,10 +35,10 @@ function DraftBudget({ audit }: { audit: DraftAudit }) {
       {limited ? <>
         <div><span>本轮预留次数</span><strong>{budget.calls} / 48</strong>剩余 {budget.remaining_calls} 次</div>
         <div><span>本轮剩余 Token</span><strong>{count(budget.remaining_tokens)}</strong>上限 500,000</div>
-      </> : <div><span>本轮已预留</span><strong>{budget.calls} 次</strong>沿用原账本余额，无额外总量上限</div>}
+      </> : <div><span>本轮已预留</span><strong>{budget.calls} 次</strong>{budget.metered ? "按实际用量记账，不设上限" : "沿用原账本余额，无额外总量上限"}</div>}
     </div>
     <p>本轮有回执的实发 {budget.known_calls + budget.unknown_calls} 次 · 未知用量占额 {count(budget.unknown_tokens)} · 未结算 {budget.pending_calls} 次，占额 {count(budget.pending_tokens)} Token</p>
-    <p>原累计余额 {count(budget.cumulative_remaining_tokens)} · 实际可用 {count(budget.available_tokens)} Token</p>
+    {!budget.metered && <p>原累计余额 {count(budget.cumulative_remaining_tokens)} · 实际可用 {count(budget.available_tokens)} Token</p>}
     {last && <p className={last.result === "accepted" ? "" : "draft-warning"}>
       最近一次{stages[last.stage]} · {outcomes[last.result] ?? "结果未确认"}{last.isolated_invalid ? `，隔离 ${last.isolated_invalid} 条` : ""}
     </p>}
@@ -104,7 +104,7 @@ function Review({ draft }: Props) {
     </> : <progress aria-label="已核对批次" value={progress.reviewed_batches} max={progress.forecast.review_batches} />}
     <p>主张 {progress.claims} · 风险隔离 {progress.isolated} · 规范概念 {progress.concepts} · 主题 {progress.topics}</p>
     {supplement && <p className="draft-warning">部分正式记录中的证据需要再次核对。不会自动外发，点击“{button}”才会补核，
-      {typeof audit.budget.remaining_calls === "number" ? "仍共用本轮 48 次预留窗口。" : "每次最多 48 批，不设额外总次数或 Token 上限。"}</p>}
+      {audit.budget.metered ? "按实际用量记账，可随时暂停。" : typeof audit.budget.remaining_calls === "number" ? "仍共用本轮 48 次预留窗口。" : "每次最多 48 批，不设额外总次数或 Token 上限。"}</p>}
     <div className="draft-row">
       <strong>DeepSeek-Flash · 云端 · {audit.reasoning_effort === "max" ? "已请求最高思考强度" : "关闭思考"}</strong>
       <span>{running ? "额度为执行前快照" : `暂停版本 ${audit.pause_revision}`}</span>
@@ -112,17 +112,20 @@ function Review({ draft }: Props) {
     <DraftBudget audit={audit} />
     {running ? <p>暂停会阻止后续请求，已在途的一次将继续结算。</p> :
       reason ? <p className={draft.ready ? "" : "draft-warning"}>{reason}</p> : <>
-        <p>点击“{button}”会将本批候选和证据发送到 ai-ext.diesw.tech，可能计费。每次限时 {audit.request_timeout_seconds ?? 60} 秒，失败即停。</p>
+        <p>点击“{button}”会将本批候选和证据发送到 ai-ext.diesw.tech，可能计费。{audit.budget.metered ? "输出长度由服务决定，失败后停止。" : `每次限时 ${audit.request_timeout_seconds ?? 60} 秒，失败即停。`}</p>
         <p>{audit.trial_required ? "首发仅限 1 次。" : "批数为本次最多尝试次数。"}下一次预留 {count(audit.next_reservation ?? 0)} Token。
           {audit.resume_required && "恢复会发起新尝试，可能再次计费。"}</p>
       </>}
     <div className="draft-actions">
       {running ? <DraftPause draft={draft} /> : !draft.ready && <>
-        <label>本次批数 <select value={limit} onChange={event => draft.setLimit(Number(event.currentTarget.value))}
+        <label>本次批数 {audit.budget.metered ?
+          <input type="number" min={1} step={1} value={limit || ""} disabled={!!busy || !!reason}
+            onChange={event => draft.setLimit(Number(event.currentTarget.value))} /> :
+          <select value={limit} onChange={event => draft.setLimit(Number(event.currentTarget.value))}
           disabled={!!busy || !!reason || maxLimit <= 1}>
           {Array.from({ length: Math.max(1, maxLimit) }, (_, index) => <option key={index} value={index + 1}>{index + 1}</option>)}
-        </select></label>
-        <button className="button button-primary" disabled={!!busy || !!reason} onClick={() => void draft.start()}>{button}</button>
+        </select>}</label>
+        <button className="button button-primary" disabled={!!busy || !!reason || !Number.isInteger(limit) || limit < 1 || limit > maxLimit} onClick={() => void draft.start()}>{button}</button>
       </>}
       <button className="button button-secondary" disabled={!!busy} onClick={() => void draft.inspect("status")}>查看状态</button>
       <button className="button button-secondary" disabled={!!busy || stale} onClick={() => void draft.inspect("recheck")}>复核检查点</button>

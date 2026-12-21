@@ -242,10 +242,7 @@ fn drive(
     credential: &str,
     mut send: impl FnMut(&[u8], &mut Start<'_>) -> std::result::Result<TransportResult, ProjectError>,
 ) -> Result<Value> {
-    check(
-        (1..=DRAFT_BATCH_LIMIT).contains(&limit),
-        "单次执行的批数必须在 1 至 48 之间",
-    )?;
+    check(limit > 0, "批数须为正整数")?;
     check(
         !credential.is_empty()
             && credential.len() <= 8192
@@ -259,6 +256,10 @@ fn drive(
         "本轮有已获发送许可但未结算的请求，预留仍占额度。已停止发送，请核查原始记录",
     )?;
     check(audit.missing.is_none(), "正式响应待恢复，请先 recheck")?;
+    check(
+        audit.window.metered || limit <= DRAFT_BATCH_LIMIT,
+        "旧作业每次至多 48 批",
+    )?;
     check(!audit.window.request_overrun, "本轮已有请求用量超限，停止")?;
     check(!audit.trial_required || limit == 1, "首次只允许一次试发")?;
     if let Some(revision) = resume {
@@ -272,14 +273,16 @@ fn drive(
             break;
         }
         let state = &audit.state;
-        let prepared = wire::prepare(
+        let prepared = wire::prepare_for_job(
             work,
             state,
             audit.attempts.len() as u32 + 1,
             &uuid::Uuid::new_v4().to_string(),
+            audit.window.metered,
         )?;
         check(
-            prepared.request.reserved_tokens <= audit.window.available_tokens,
+            audit.window.metered
+                || prepared.request.reserved_tokens <= audit.window.available_tokens,
             "原累计余额不足或单次用量超限，停止",
         )?;
         let directory = audit::start(work, &prepared, credential)?;
@@ -350,6 +353,7 @@ fn run_live(work: &Path, main: &Path, overlap: &Path, limit: u32, intent: Intent
     let (root, initial, resume) = approve(work, main, overlap, intent)?;
     let mut budget = DraftBudget::open()?;
     let credential = std::env::var("NOETOME_DIESW_API_KEY").map_err(|_| "受控子进程凭据缺失")?;
+    let metered = budget.inspect(&initial.job)?.0.metered;
     let result = drive(
         &root,
         &initial,
@@ -362,7 +366,7 @@ fn run_live(work: &Path, main: &Path, overlap: &Path, limit: u32, intent: Intent
                 wire::ENDPOINT,
                 &credential,
                 body,
-                Duration::from_secs(REQUEST_TIMEOUT_SECONDS),
+                (!metered).then(|| Duration::from_secs(REQUEST_TIMEOUT_SECONDS)),
                 wire::RESPONSE_LIMIT,
                 &|_| Ok(()),
                 start,

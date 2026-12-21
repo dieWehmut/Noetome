@@ -279,7 +279,9 @@ fn check_send(report: &Value, limit: u32, revision: Option<&str>) -> Result<(), 
     {
         return Err("该作业不可发送，请查看最新额度和检查点。".into());
     }
-    if !(1..=48).contains(&limit)
+    let metered = report["budget"]["metered"] == true;
+    if limit == 0
+        || (!metered && limit > 48)
         || (report["trial_required"] != false && limit != 1)
         || match report["budget"].get("remaining_calls") {
             Some(Value::Null) => report["reasoning_effort"] != "max",
@@ -367,7 +369,7 @@ fn bridge_args(
         argument(&paths.main)?,
         "-OverlapProject".into(),
         argument(&paths.overlap)?,
-        "-Limit".into(),
+        if limit > 48 { "-BatchCount" } else { "-Limit" }.into(),
         limit.to_string().into(),
     ];
     if let Some(value) = revision {
@@ -464,7 +466,8 @@ impl Session {
 
     fn send(&self, limit: u32, revision: Option<&str>) -> Result<Value, String> {
         let mut held = self.paths.guards()?;
-        check_send(&self.current()?, limit, revision)?;
+        let report = self.current()?;
+        check_send(&report, limit, revision)?;
         let root = installed(&mut held).map_err(|_| PACKAGE)?;
         let (credential, _) = profile_paths_in(&production_root()?, LIVE_LEDGER_NAME);
         ensure_plain_ancestors(&credential)?;
@@ -473,7 +476,11 @@ impl Session {
             return Err("Windows PowerShell 路径无效。".into());
         }
         let args = bridge_args(&root, &credential, &self.paths, limit, revision)?;
-        let timeout_ms = worker_timeout_ms(limit);
+        let timeout_ms = if report["budget"]["metered"] == true {
+            0
+        } else {
+            worker_timeout_ms(limit)
+        };
         let output = run_bounded(
             &program,
             &args,
@@ -768,6 +775,11 @@ mod tests {
         view["reasoning_effort"] = json!("max");
         assert!(check_send(&view, 48, Some("1")).is_ok());
         assert!(check_send(&view, 49, Some("1")).is_err());
+        let mut metered = view.clone();
+        metered["budget"]["metered"] = json!(true);
+        assert!(check_send(&metered, 49, Some("1")).is_ok());
+        assert!(check_send(&metered, 0, Some("1")).is_err());
+        assert!(check_send(&metered, 49, Some("0")).is_err());
         view["budget"]
             .as_object_mut()
             .unwrap()

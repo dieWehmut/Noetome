@@ -10,7 +10,8 @@ param(
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$Work,
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$MainProject,
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$OverlapProject,
-    [Parameter(Mandatory=$true,ParameterSetName='Draft')][ValidateRange(1,48)][int]$Limit,
+    [Parameter(ParameterSetName='Draft')][ValidateRange(1,48)][int]$Limit,
+    [Parameter(ParameterSetName='Draft')][ValidateRange(1,4294967295)][long]$BatchCount,
     [Parameter(ParameterSetName='Draft')][string]$PauseRevision
 )
 Set-StrictMode -Version Latest
@@ -133,7 +134,12 @@ try {
         $overlap=Selected-Path $OverlapProject
         $guards.Add([Noetome.TextInvokeNative]::DirectoryGuard($main))
         $guards.Add([Noetome.TextInvokeNative]::DirectoryGuard($overlap))
-        $commandArgs=@($Binary,'draft','live',$DraftLive.ToLowerInvariant(),$selectedProject,[string]$Limit,$main,$overlap)
+        if ($PSBoundParameters.ContainsKey('Limit') -eq $PSBoundParameters.ContainsKey('BatchCount')) { throw 'stop' }
+        if ($PSBoundParameters.ContainsKey('BatchCount')) {
+            $commandArgs=@($Binary,'draft','live',$DraftLive.ToLowerInvariant(),$selectedProject,[string]$BatchCount,$main,$overlap)
+        } else {
+            $commandArgs=@($Binary,'draft','live',$DraftLive.ToLowerInvariant(),$selectedProject,[string]$Limit,$main,$overlap)
+        }
         if ($PSBoundParameters.ContainsKey('PauseRevision')) {
             if ($DraftLive -ne 'resume' -or $PauseRevision -cnotmatch '\A[0-9]{1,19}\z') { throw 'stop' }
             $commandArgs+=@('--pause-revision',[string][long]$PauseRevision)

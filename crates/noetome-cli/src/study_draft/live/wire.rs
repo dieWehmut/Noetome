@@ -48,6 +48,32 @@ pub(super) fn prepare(work: &Path, state: &State, number: u32, id: &str) -> Resu
     build(work, state, number, id, current_format(state), true)
 }
 
+/// Rebuild a v1 request with the original encoder. For newly initialized
+/// projections only, bind the exact provider-managed body to a separate
+/// ledger namespace. The nonce and evidence indices do not change.
+pub(super) fn prepare_for_job(
+    work: &Path,
+    state: &State,
+    number: u32,
+    id: &str,
+    metered: bool,
+) -> Result<Prepared> {
+    let mut item = prepare(work, state, number, id)?;
+    if metered {
+        let mut value: Value = serde_json::from_slice(&item.body)?;
+        let body = value.as_object_mut().ok_or("缺少请求正文")?;
+        check(
+            body.remove("max_tokens") == Some(json!(DRAFT_OUTPUT)),
+            "请求版本不一致",
+        )?;
+        item.body = serde_json::to_vec(&value)?;
+        item.request.request_sha256 = hash(&item.body);
+        item.request.reserved_tokens = item.body.len() as u64 + 1024 + 32_768;
+        item.request.key.run_id = crate::production_budget::METERED_DRAFT_RUN.into();
+    }
+    Ok(item)
+}
+
 pub(super) fn prior(work: &Path, state: &State, number: u32, id: &str) -> Result<Prepared> {
     build(work, state, number, id, current_format(state), false)
 }
