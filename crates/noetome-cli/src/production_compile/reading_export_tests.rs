@@ -25,6 +25,23 @@ fn reading_original_is_opt_in_and_binds_every_page_and_raw_byte() {
     .unwrap();
     assert_eq!(saved["raw_pdf_included"], true);
     let summary: RunSummary = serde_json::from_value(saved["summary"].clone()).unwrap();
+    let source_details = fs::read(with_pdf.join("source-index.json")).unwrap();
+    let mut source_index: Value = serde_json::from_slice(&source_details).unwrap();
+    assert_eq!(source_index["originals_included"], true);
+    assert_eq!(source_index["original_path"], "课件原文.pdf");
+    source_index["originals_included"] = json!(false);
+    let resealed = rewrite_artifact_and_report(
+        &with_pdf,
+        "source-index.json",
+        &serde_json::to_vec(&source_index).unwrap(),
+    );
+    assert!(
+        crate::production_compile::export::validate_export_bundle(
+            &with_pdf, &run, &summary, &resealed
+        )
+        .is_err()
+    );
+    rewrite_artifact_and_report(&with_pdf, "source-index.json", &source_details);
     let path = with_pdf.join("课件原文.pdf");
     drop(
         crate::production_compile::hold_reading_original(

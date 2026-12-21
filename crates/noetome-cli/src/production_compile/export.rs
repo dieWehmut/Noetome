@@ -1154,13 +1154,14 @@ fn export_inner(
             );
         }
         let source_index = output.join("source-index.json");
+        let mut index_record = json!({"schema_version":1,"run_id":run_id,"sources":summary.sources,
+            "mapping_directory":".noetome-index","originals_included":include_original});
+        if include_original {
+            index_record["original_path"] = json!(BOOK_PDF);
+        }
         save_artifact(
             &source_index,
-            &serde_json::to_vec_pretty(
-                &json!({"schema_version":1,"run_id":run_id,"sources":summary.sources,
-        "mapping_directory":".noetome-index","originals_included":false}),
-            )
-            .unwrap(),
+            &serde_json::to_vec_pretty(&index_record).unwrap(),
         )?;
         manifest
             .push(json!({"path":"source-index.json","fingerprint":fingerprint(&source_index)?}));
@@ -3382,7 +3383,7 @@ fn validate_export_indexes(
         }
         validate_note_body_markers(output, &note_paths, &blocks_by_note)?;
     }
-    validate_source_index(output, run_id, summary)?;
+    validate_source_index(output, run_id, summary, overview_style == BOOK_STYLE)?;
     validate_overview_links(
         &body,
         declared,
@@ -3748,6 +3749,7 @@ fn validate_source_index(
     output: &Path,
     run_id: &str,
     summary: &RunSummary,
+    include_original: bool,
 ) -> Result<(), ProjectError> {
     let path = output.join("source-index.json");
     let raw = read_bounded(&path, MAX_CONTROL_BYTES, "来源索引")?;
@@ -3755,7 +3757,8 @@ fn validate_source_index(
     if value.get("schema_version").and_then(Value::as_u64) != Some(1)
         || value.get("run_id").and_then(Value::as_str) != Some(run_id)
         || value.get("mapping_directory").and_then(Value::as_str) != Some(".noetome-index")
-        || value.get("originals_included").and_then(Value::as_bool) != Some(false)
+        || value.get("originals_included").and_then(Value::as_bool) != Some(include_original)
+        || value.get("original_path") != include_original.then(|| json!(BOOK_PDF)).as_ref()
     {
         return Err(integrity("来源索引控制字段无效。"));
     }
