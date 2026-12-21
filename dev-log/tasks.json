@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "current_batch": "B20D",
+  "current_batch": "B20F",
   "history": [
     {
       "at": "2026-10-31T15:29:47Z",
@@ -211,6 +211,13 @@
       "from_batch": "B20Q",
       "to_batch": "B20D",
       "note": "B20Q 已验收。处理多来源回归实测的内存问题，再补桌面阅读和原文对读。原 T02、T03 的前提、签署和停机不变。"
+    },
+    {
+      "at": "2026-12-21T04:48:19Z",
+      "action": "batch",
+      "from_batch": "B20D",
+      "to_batch": "B20F",
+      "note": "Windows 试用反馈，按 R08 的发布边界修复 OCR 图片落盘和停机提示。"
     }
   ],
   "tasks": [
@@ -6759,6 +6766,41 @@
               "sha256": "7b1235c96b55994bb07c3ec4a9faced8b09817f4f5fd7374ee05917667ad2027"
             }
           ]
+        }
+      ]
+    },
+    {
+      "id": "B20-R09",
+      "title": "修复 Windows OCR 图片写入、整理停机及用量策略",
+      "batch": "B20F",
+      "status": "in_progress",
+      "depends_on": [
+        "B20-R08"
+      ],
+      "requirements": [
+        "FR-01",
+        "FR-02",
+        "FR-19",
+        "FR-25",
+        "FR-26",
+        "FR-27",
+        "NFR-07",
+        "NFR-08"
+      ],
+      "acceptance": [
+        "用自编输入在 Windows 复现含图片的 OCR 输出路径故障，修复后经实际识别器落盘并保留来源与失败保护。不得改写原件、旧结果或运行时。",
+        "按 2026-12-21 的追加指示，所有常规整理任务改为按实计量，取消应用端的模型输出和用量配额停机。保留用量和未知承诺，提示旧任务停机原因和页状态快照，历史作业不自动发送。",
+        "先离线验证，再用指定《绪论》全 157 页在独立项目真实整理，核对生成、遗漏、原文和 Obsidian 阅读后才判断可用性。不覆盖原作业或重置账本。"
+      ],
+      "history": [
+        {
+          "at": "2026-12-21T04:48:19Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "复现 Windows 原生图片输出故障，按已结算用量说明停机。仅读取故障元数据，以自编材料离线验证。",
+          "validation": [],
+          "artifacts": []
         }
       ]
     }
