@@ -20,6 +20,14 @@ export function bindingProblem(run: CompileRun, policy: GuideBinding | null): st
   if (policy.blocked !== null) {
     return typeof policy.blocked === "string" && policy.blocked.trim() ? policy.blocked : "当前运行方式暂不可用，请重新选择。";
   }
+  if (policy.metered === true || bound.metered === true) {
+    if (policy.metered !== true || bound.metered !== true ||
+        policy.output_tokens !== 0 || policy.timeout_ms !== 0 ||
+        (policy.mode === "live" && policy.reasoning_effort !== "max")) {
+      return "用量记录方式与此任务不一致，请重新核对。";
+    }
+    return "";
+  }
   if (policy.mode === "live") {
     const valid = policy.reasoning_effort === "max" && policy.timeout_ms === LIVE_TIMEOUT_MS && policy.output_tokens === LIVE_OUTPUT_TOKENS;
     return valid ? "" : "在线运行的推理强度、超时或输出上限不符合要求，请重新选择。";

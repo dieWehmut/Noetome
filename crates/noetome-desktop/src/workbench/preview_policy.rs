@@ -7,6 +7,11 @@ pub(super) fn ensure_current(
         return Ok(());
     }
     let expected = super::compile_config(config.usage_ledger.clone(), None);
+    let expected = if config.metered() {
+        expected.with_metering()
+    } else {
+        expected
+    };
     let exact = config.schema_version == expected.schema_version
         && config.endpoint == expected.endpoint
         && config.model == expected.model
@@ -51,6 +56,7 @@ impl super::WorkbenchState {
                 "run_id":run_id,"mode":config.transport_mode,"service":service,
                 "model":config.model,"reasoning_effort":config.reasoning_effort,
                 "output_tokens":config.max_output_tokens,"timeout_ms":config.request_timeout_ms,
+                "metered":config.metered(),
                 "blocked":blocked,
             }))
         })
@@ -93,6 +99,21 @@ mod tests {
         let mut config = live();
         config.transport_mode = "unknown".into();
         assert_retired(&config);
+    }
+
+    #[test]
+    fn provider_managed_jobs_preserve_the_binding() {
+        let current = live().with_metering();
+        assert!(ensure_current(&current).is_ok());
+        let mut changed = current.clone();
+        changed.max_output_tokens = 8192;
+        assert_retired(&changed);
+        let mut changed = current.clone();
+        changed.endpoint = "https://example.invalid/v1/chat/completions".into();
+        assert_retired(&changed);
+        let mut changed = current;
+        changed.reasoning_effort = Some("none".into());
+        assert_retired(&changed);
     }
 
     #[test]

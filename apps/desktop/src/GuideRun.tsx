@@ -45,8 +45,12 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
       </div>}
       {active && <p className="g-muted">请保持应用开启。暂停会保留已完成的内容，未结算请求仍占用预留额度。</p>}
     </section>}
-    {stopped && <p role="alert" className="g-error">{block}</p>}
-    {run.error && <p className="g-warn">{run.error.message}</p>}
+    {stopped ? <section role="alert" className="g-warn">
+      <strong>{block}</strong>
+      {run.error && <p>{run.error.message}</p>}
+      {run.budget && run.budget.remaining_tokens > 0 && <p>停机时使用的是旧任务规则。账本仍有余额，已保存的草稿可以阅读和导出。</p>}
+    </section> : run.error && <p role="alert" className="g-warn">{run.error.message}</p>}
+    {run.pending_ocr_pages > 0 && <p className="g-muted">本任务按建立时的资料版本统计待识别页。最新 OCR 进度请到「资料」查看。</p>}
     {showPolicy && <>
       {block && run.budget && (!finished || retry) && <p className="g-warn">{block}</p>}
       <div className="g-actions">

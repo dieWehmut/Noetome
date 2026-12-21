@@ -335,7 +335,7 @@ impl WorkbenchState {
         noetome_cli::production_compile::create_scoped(
             project,
             source_ids,
-            compile_config(ledger, provider.as_ref()),
+            compile_config(ledger, provider.as_ref()).with_metering(),
             scope,
         )
         .map_err(|error| error.to_string())
@@ -359,7 +359,7 @@ impl WorkbenchState {
                     preview_policy::ensure_current(config)?;
                     compile_launcher(&root, config)
                 })?;
-            // One book can take hours. Individual requests have Rust deadlines;
+            // One book can take hours. Pause and cancellation still apply;
             // output remains bounded and the launcher/worker remain in native Jobs.
             let output = if launcher == CompileLauncher::Direct {
                 // Local loopback has no DPAPI credential, so the credential bridge
@@ -413,6 +413,17 @@ impl WorkbenchState {
                 return Err(format!("{}：{}", failure.code, failure.message));
             }
             if output.code != Some(0) {
+                // Exit 3 can be a durable job failure. Return the specific error
+                // of this run, without masking launcher or credential failures.
+                if output.code == Some(3)
+                    && !String::from_utf8_lossy(&output.stderr)
+                        .contains("compile-credential-invoke:")
+                    && let Ok(saved) = noetome_cli::production_compile::status(project, run_id)
+                    && saved.run_id == run_id
+                    && saved.error.is_some()
+                {
+                    return Ok(saved);
+                }
                 return Err(compile_worker_failure(output.code, &output.stderr));
             }
             let summary: noetome_cli::production_compile::RunSummary =

@@ -56,6 +56,14 @@ def make_policy(**overrides):
 
 
 class GuideBindingTest(unittest.TestCase):
+    def test_metered_requires_both_bindings_and_retains_live_reasoning(self):
+        run = make_run(metered=True)
+        policy = make_policy(metered=True, timeout_ms=0, output_tokens=0)
+        self.assertEqual(call("bindingProblem", run, policy), "")
+        self.assertTrue(call("bindingProblem", make_run(), policy))
+        for change in ({"metered": False}, {"reasoning_effort": "none"}, {"output_tokens": 8192}, {"timeout_ms": 300000}):
+            self.assertTrue(call("bindingProblem", run, {**policy, **change}))
+
     def test_policy_and_run_id_mismatch(self):
         self.assertEqual(call("bindingProblem", make_run(), None), SELECT_POLICY)
         for policy_run_id in ("", "run-2", None):

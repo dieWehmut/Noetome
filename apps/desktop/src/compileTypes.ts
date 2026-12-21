@@ -19,7 +19,7 @@ export interface CompileSource { source_id: string; source_sha256: string; displ
 export interface CompileBudget { accounted_tokens: number; pending_reserved_tokens: number; remaining_tokens: number; model_attempts: number; stopped?: boolean }
 export interface CompileRun {
   schema_version: number; run_id: string; status: string; stage: string; sources: CompileSource[];
-  bound_provider?: { mode: string; service: string; model: string } | null;
+  bound_provider?: { mode: string; service: string; model: string; metered?: boolean } | null;
   pause_revision?: number; has_recoverable_attempt?: boolean;
   blank_pages?: number; retryable_units?: number; dispositions?: number; rejected_candidates?: number;
   physical_pages: number; selected_pages: number; out_of_scope_pages: number; request_strategy_version: number;
@@ -46,7 +46,7 @@ export function isCompileBudgetStopped(run: CompileRun) {
 }
 export function compileBudgetAllowsWork(run: CompileRun) {
   if (isCompileBudgetStopped(run)) return false;
-  return !!run.budget && (run.has_recoverable_attempt === true || (!run.budget.stopped && run.budget.remaining_tokens > 0));
+  return !!run.budget && (run.bound_provider?.metered === true || run.has_recoverable_attempt === true || (!run.budget.stopped && run.budget.remaining_tokens > 0));
 }
 export function compileBlockReason(run: CompileRun) {
   if (isCompileBudgetStopped(run)) return "用量超限，任务已停机。已保存的内容仍可查看，不能恢复或重试。";

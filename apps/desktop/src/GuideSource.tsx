@@ -28,6 +28,8 @@ export default function GuideSource({ c, source, busy, onCreate, onInspect }: { 
           <span className="g-tag">{corpusStatusLabel[source.status]}</span>
         </div>
         <GuideMeter progress={parseProgress(source)} active={running} />
+        {running && source.needs_ocr_pages > 0 && <p className="g-muted" role="status">正在识别图片和扫描页，识别完成后可选择整理范围。</p>}
+        {!running && source.failed_pages > 0 && <p className="g-warn">有 {source.failed_pages} 页未能解析，请在「资料」查看失败页。这些内容暂时无法整理。</p>}
         {source.error && <p role="alert" className="g-error">{source.error.code}：{source.error.message}</p>}
         <div className="g-actions">
           <button type="button" className="g-button" onClick={onInspect}>查看原文页</button>

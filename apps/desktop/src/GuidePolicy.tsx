@@ -3,7 +3,7 @@ import type { CompileRun } from "./compileTypes";
 import { runRange } from "./guideRange";
 export interface GuideBinding {
   run_id: string; mode: string; service: string; model: string; reasoning_effort: string | null;
-  output_tokens: number; timeout_ms: number; blocked: string | null;
+  metered?: boolean; output_tokens: number; timeout_ms: number; blocked: string | null;
 }
 const textOr = (value: string | null | undefined, fallback: string) => value?.trim() || fallback;
 const tokenText = (value: number | null | undefined) => value != null && Number.isFinite(value) ? `${value.toLocaleString("zh-CN")} Token` : "待确认";
@@ -29,11 +29,12 @@ export default function GuidePolicy({ run, policy }: { run: CompileRun; policy: 
         <div className="g-row"><span className="g-label">选取物理页</span><span>{runRange(run) || "待确认"}</span></div>
         <dl className="g-facts">
           <div><dt>模型与服务</dt><dd>{textOr(policy.model, "待确认")}</dd><dd className="g-path">{textOr(policy.service, "待确认")}</dd></div>
-          <div><dt>思考强度与限制</dt><dd>{policy.reasoning_effort === "max" ? "最高（max）" : policy.reasoning_effort === "none" ? "不启用推理" : textOr(policy.reasoning_effort, "未指定")}</dd><dd>输出上限：{limitText(policy.output_tokens, "tokens")} · 超时：{limitText(policy.timeout_ms, "秒", 1000)}</dd></div>
-          <div><dt>剩余额度</dt><dd>{tokenText(run.budget?.remaining_tokens)}</dd></div>
+          <div><dt>思考与输出</dt><dd>{policy.reasoning_effort === "max" ? "最高（max）" : policy.reasoning_effort === "none" ? "不启用推理" : textOr(policy.reasoning_effort, "未指定")}</dd>{policy.metered ? <dd>输出长度由模型服务决定</dd> : <dd>输出上限 {limitText(policy.output_tokens, "tokens")} · 超时 {limitText(policy.timeout_ms, "秒", 1000)}</dd>}</div>
+          {policy.metered ? <div><dt>累计已用</dt><dd>{tokenText(run.budget?.accounted_tokens)}</dd></div> :
+            <div><dt>剩余额度</dt><dd>{tokenText(run.budget?.remaining_tokens)}</dd></div>}
           <div><dt>未结算预留</dt><dd>{tokenText(run.budget?.pending_reserved_tokens)}</dd></div>
         </dl>
-        <p className="g-muted">{dataScope(mode, run.request_strategy_version === 6)} 超限即停止。未结算的用量继续占用额度。</p>
+        <p className="g-muted">{dataScope(mode, run.request_strategy_version === 6)} {policy.metered ? "按实际用量记账，不设 Token 上限。处理整份资料可能产生较高费用，可随时暂停。" : "超限即停止。未结算的用量继续占用额度。"}</p>
       </div>
     </section>
   );

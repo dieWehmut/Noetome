@@ -56,6 +56,14 @@ class GuideBudgetTest(unittest.TestCase):
         run = make_run(has_recoverable_attempt=True, error={"code": "COMPILE_BUDGET_STOP", "message": "预算超限"})
         self.assert_budget_blocked(run)
 
+    def test_metered_uses_the_same_ledger_without_enforcing_legacy_balance(self):
+        run = make_run(budget={"remaining_tokens": 0, "stopped": True})
+        run["bound_provider"]["metered"] = True
+        self.assertEqual(call("compileBudgetAllowsWork", run), {"ok": True, "value": True})
+        self.assertEqual(call("compileBlockReason", run), {"ok": True, "value": ""})
+        run["budget"] = None
+        self.assertEqual(call("compileBudgetAllowsWork", run), {"ok": True, "value": False})
+
     def test_empty_balance_blocks(self):
         self.assert_budget_blocked(make_run(budget={"remaining_tokens": 0}), BUDGET_REASON)
 
