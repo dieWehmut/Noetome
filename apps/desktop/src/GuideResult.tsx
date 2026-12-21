@@ -24,7 +24,7 @@ export default function GuideResult({ run, onRead, onExport, onDetails, busy }: 
         {hasDrafts ? (
           <>
             <p className="g-muted">AI 草稿仅核对了引文位置，请对照原文确认含义与完整性。</p>
-            {stoppedWithDraft(run) && <p role="status">全部 {run.units_total} 个片段均已尝试，{run.units_confirmed} 个生成了草稿。最后连续 5 个片段没有可用要点，系统已停止发送。无需重跑即可阅读和导出。</p>}
+            {stoppedWithDraft(run) && <p role="status">全部 {run.units_total} 个片段均已尝试，{run.units_confirmed} 个生成了草稿。最后连续 5 个片段没有可用要点，系统已停止发送。{exportReason ? "仍可查看已保存的草稿。" : "无需重跑即可阅读和导出。"}</p>}
             <div className="g-row" aria-label="结果统计">
               <span className="g-tag">{run.atoms} 条草稿</span>
               <span className="g-tag">{run.evidence} 条可定位证据</span>

@@ -232,6 +232,16 @@ async (page) => {
   await guide.getByText(/COMPILE_UNIT_FAILURES/).waitFor();
   check(!(await calls("compile_run")).length && !(await calls("compile_control")).length,
     "last stop stays inspectable without resubmitting the completed queue");
+  await page.evaluate(() => {
+    const m=window.guideTest, run=m.load();
+    m.save({...run,bound_provider:{...run.bound_provider,metered:false},request_strategy_version:1,
+      budget:{...run.budget,stopped:true,remaining_tokens:0},has_recoverable_attempt:false});
+  });
+  await page.reload();await guide.locator(".g-item").click();
+  await guide.getByText(/原服务额度已用尽/).first().waitFor();
+  check(await btn("重新排队失败片段").isDisabled() && await btn("导出到 Obsidian").isDisabled() &&
+    !(await guide.getByText(/无需重跑即可阅读和导出/).count()),
+    "old quota explains a disabled retry and an unavailable export is not promised");
   check(errors.length === 0, "no browser exceptions");
   return {passed:checks.length,failed:0,checks};
 }

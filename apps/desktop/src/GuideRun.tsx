@@ -69,8 +69,9 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
     {!active && run.status === "queued" && run.stage === "finished" && <p className="g-muted" role="status">已排队 {run.units_total-run.units_confirmed-run.units_failed} 个片段，尚未发送。确认后只处理已排队的部分。</p>}
     {showPolicy && <>
       {resultFirst && (problem ? <p className="g-muted">重新排队前需要核对服务。{problem}</p> :
-        policy && <p className="g-muted">{policy.model} · {policy.metered ? "输出长度由模型服务决定。" : "沿用已保存的服务设置。"}重新排队不发送，确认后才会调用服务，可能再次计费。</p>)}
-      {!resultFirst && block && run.budget && (!finished || retry) && <p className="g-warn">{block}</p>}
+        busy ? <p role="status" className="g-muted">正在核对重试条件…</p> : policy && <p className="g-muted">{policy.model} · {policy.metered ? "输出长度由模型服务决定。" : "沿用已保存的服务设置。"}重新排队不发送，确认后才会调用服务，可能再次计费。</p>)}
+      {block && (!resultFirst || !compileBudgetAllowsWork(run)) && (run.budget || resultFirst) && (!finished || retry) &&
+        <p className="g-warn">{block}</p>}
       <div className="g-actions">
         {!finished && !compileNeedsRetry(run) &&
           <button className="g-button g-primary" disabled={!allowed || !!block}
