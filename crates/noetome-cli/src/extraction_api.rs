@@ -584,31 +584,25 @@ fn run_selected(
             request_id: request_id.clone(),
         };
         let transport_start = Instant::now();
-        let sent = if let Some(authority) = ledger.as_mut() {
+        if let Some(authority) = ledger.as_mut() {
             authority.reserve_metered(&BudgetRequest {
                 key: key.clone(),
                 request_sha256: sha256(&body),
                 reserved_tokens: reserved,
             })?;
-            extraction_api_transport::send_with_start(
-                &cfg.endpoint,
-                bearer,
-                &body,
-                None,
-                cfg.limits.max_response_bytes as usize,
-                &|_| check(),
-                |check| authority.mark_metered_sent_if(&key, check),
-            )
-        } else {
-            extraction_api_transport::send(
-                &cfg.endpoint,
-                bearer,
-                &body,
-                Duration::from_millis(http_timeout_ms),
-                cfg.limits.max_response_bytes as usize,
-                &check,
-            )
-        };
+        }
+        let sent = extraction_api_transport::send_with_start(
+            &cfg.endpoint,
+            bearer,
+            &body,
+            (!metered).then(|| Duration::from_millis(http_timeout_ms)),
+            cfg.limits.max_response_bytes as usize,
+            &|_| check(),
+            |check| match ledger.as_mut() {
+                Some(authority) => authority.mark_metered_sent_if(&key, check),
+                None => Ok(()),
+            },
+        );
         let elapsed_ms = u64::try_from(transport_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         if hooks.enabled() {
             control.replace(Control::new(hooks.timeout_ms(u64::MAX), cancelled.clone()));

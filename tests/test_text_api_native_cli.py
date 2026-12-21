@@ -138,6 +138,10 @@ class TextApiNativeCliTests(unittest.TestCase):
                     },
                     ensure_ascii=False,
                 ).encode()
+                if getattr(outer, "omit_usage", False):
+                    payload = json.loads(data)
+                    del payload["usage"]
+                    data = json.dumps(payload, ensure_ascii=False).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -366,6 +370,32 @@ class TextApiNativeCliTests(unittest.TestCase):
         exported = self.cli("preview", "export", self.project, self.imported["import_id"],
                             self.output, self.work / "metered preview")
         self.assertEqual(exported["producer"], "extraction_preview")
+        self.unchanged()
+
+    def test_missing_metered_usage_keeps_the_reservation_and_original_ledger(self):
+        self.omit_usage = True
+        self.configuration.update(schema_version=2, usage_ledger=winpath(self.ledger))
+        self.configuration["limits"].update(max_output_tokens=0, timeout_ms=0)
+        self.configuration["budget"]["max_total_tokens"] = 0
+        before = self.cli("compile", "budget", "migrate", self.ledger)
+        self.invoke()
+        self.assertEqual(len(self.calls), 1)
+        saved = json.loads((self.output / "request.json").read_bytes())
+        self.assertGreater(saved["reserved_tokens"], 0)
+        current = self.cli("compile", "budget", "status", self.ledger)
+        self.assertEqual(current["model_attempts"] - before["model_attempts"], 1)
+        self.assertEqual(current["accounted_tokens"], before["accounted_tokens"])
+        self.assertEqual(current["pending_reserved_tokens"] - before["pending_reserved_tokens"],
+                         saved["reserved_tokens"])
+        self.unchanged()
+
+    def test_changed_ledger_binding_never_transmits_metered_text(self):
+        self.configuration.update(schema_version=2, usage_ledger=winpath(self.work / "other.json"))
+        self.configuration["limits"].update(max_output_tokens=0, timeout_ms=0)
+        self.configuration["budget"]["max_total_tokens"] = 0
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.output.exists())
         self.unchanged()
 
     def test_real_native_no_request_budget_stops_before_loopback_http(self):
