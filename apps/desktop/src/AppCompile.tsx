@@ -81,11 +81,11 @@ export default function AppCompile({ compile: c, corpus, hasProject, model, onPr
           <p className="workflow-note">已尝试准备包含准备失败页，可与失败页重叠；准备、失败、待 OCR 和未解决页均只统计所选范围。空白页和待识别页不发送空内容；暂停会停止当前请求与后续调度，已实际收到的回执继续保存。</p>
           <ul className="workflow-note">{run.sources.map((source) => <li key={source.source_id}>{source.display_name}：{source.page_ranges?.map((range) => range.start_page === range.end_page ? `${range.start_page}` : `${range.start_page}–${range.end_page}`).join("、") ?? `1–${source.physical_pages}`}（物理页，含端点）</li>)}</ul>
           {budget ? <dl className="runtime-details model-details"><div><dt>累计已核算 Token</dt><dd>{budget.accounted_tokens.toLocaleString()}</dd></div><div><dt>待核算预留 Token</dt><dd>{budget.pending_reserved_tokens.toLocaleString()}</dd></div>{binding?.metered ? <div><dt>任务用量</dt><dd>按实记录，不设上限</dd></div> : <div><dt>当前可用 Token</dt><dd>{budget.remaining_tokens.toLocaleString()}</dd></div>}<div><dt>累计模型尝试</dt><dd>{budget.model_attempts.toLocaleString()}</dd></div></dl> : <p className="workflow-note">累计预算尚不可读取。开始时由生产服务核对权威账本，缺失或未知用量不会当作零用量。</p>}
-          {!!budget?.pending_reserved_tokens && <p className="workflow-note">存在尚未核算的请求预留，余额已扣除该部分。请求中断不自动释放未知用量。</p>}
+          {!!budget?.pending_reserved_tokens && <p className="workflow-note">尚有请求的实际用量未确认，预留记录会保留。</p>}
           {!terminal && !binding?.metered && budget && (budget.stopped || budget.remaining_tokens <= 0) && run.has_recoverable_attempt && <p className="workflow-note">可用额度已用尽。本任务仍有已预留的请求可恢复，先核对并结算已有回执。新请求须另获足额预留。</p>}
           {run.error && <p className="error-message" role="alert">{run.error.code}：{run.error.message}</p>}
           {needsRetry && <p className="workflow-note">任务仍保留错误，尚不能继续整理。请先检查上方失败原因，再选择“重试失败片段”，然后开始整理。</p>}
-          {(needsRetry || run.units_failed > 0) && !terminal && <p className="workflow-note">每个失败片段最多发送第二次尝试；达到上限的片段继续保留失败记录。已确认知识不重发，旧请求的未知用量预留不释放。</p>}
+          {(needsRetry || run.units_failed > 0) && !terminal && <p className="workflow-note">{binding?.metered ? "只有手动确认后才会重试失败片段，每次请求都记录用量。" : "旧任务每个失败片段最多发送第二次尝试，达到上限后保留失败记录。"}已确认知识不重发，旧请求的未知用量预留不释放。</p>}
           {!active && <p className="workflow-note">{blocked || `仅使用任务绑定的服务与模型。继续前核对原账本与单次预留${binding?.mode === "live" ? "，云端需原凭据可用" : "，本地服务需可用"}。`}</p>}
           {!terminal && <div className="runtime-actions">
             <button className="button button-primary" disabled={active || !!blocked || c.busy !== null} onClick={() => void c.start(run.run_id)}>{active ? "正在自动分批整理…" : run.attempts > 0 || run.status === "paused" ? "恢复整理" : "开始整理"}</button>

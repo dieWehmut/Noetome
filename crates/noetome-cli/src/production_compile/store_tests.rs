@@ -1418,6 +1418,46 @@ fn malformed_late_atom_and_edited_originals_do_not_leave_partial_ir() {
 }
 
 #[test]
+fn failed_units_follow_the_latest_attempt_and_never_expose_response_text() {
+    let mut fixture = Fixture::new(&[("Diffusion text.", "text_ready")]);
+    fixture.config = fixture.config.clone().with_metering();
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let _authority = fixture.authority();
+    for (i, code) in ["COMPILE_NO_ATOMS", "COMPILE_RESPONSE", "COMPILE_NO_ATOMS"]
+        .iter()
+        .enumerate()
+    {
+        let request = Uuid::new_v4().to_string();
+        let attempt = store
+            .begin_attempt(&run, &unit, &request, &"a".repeat(64))
+            .unwrap();
+        assert_eq!(attempt.attempt_no, (i + 1) as u32);
+        store
+            .mark_unit_failed(&run, &unit.unit_id, code, "private-response-text")
+            .unwrap();
+        let result = store.query(&run, "failed_units", 0, 1, "").unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["page_number"], 1);
+        assert_eq!(result["items"][0]["source_id"], unit.source_id);
+        assert_eq!(result["items"][0]["codes"], json!([code]));
+        assert!(!result.to_string().contains("private-response-text"));
+        assert!(
+            store.query(&run, "failed_units", 1, 1, "").unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.query(&run, "failed_units", 0, 1, "text").is_err());
+        store.retry_failed(&run).unwrap();
+        assert_eq!(
+            store.query(&run, "failed_units", 0, 1, "").unwrap()["total"],
+            0
+        );
+    }
+}
+
+#[test]
 fn controls_and_attempt_limit_keep_unknown_history_and_cancel_is_terminal() {
     let fixture = Fixture::new(&[("Diffusion text.", "text_ready")]);
     let (store, run) = fixture.run();
@@ -2523,12 +2563,24 @@ fn native_directory_junction_and_database_hardlink_reject_without_target_writes(
 
 #[test]
 fn local_openai_fake_http_smoke() {
+    local_http_smoke(false);
+}
+
+#[test]
+fn metered_execute_round_trips_http_without_output_cap() {
+    local_http_smoke(true);
+}
+
+fn local_http_smoke(metered: bool) {
     use std::io::{Read, Write};
     let mut fixture = Fixture::new(&[("Authored local smoke text.", "text_ready")]);
     fixture.config.transport_mode = "local_openai".into();
     fixture.config.credential_mode = Some("none".into());
     fixture.config.credential_env.clear();
     fixture.config.model = "authored-local-model".into();
+    if metered {
+        fixture.config = fixture.config.with_metering();
+    }
     fixture.config.usage_ledger = fixture._temp.path().join("local-openai.usage.json");
     let budget = fixture.authority();
     drop(budget);
@@ -2564,6 +2616,13 @@ fn local_openai_fake_http_smoke() {
             }
         };
         let body: Value = serde_json::from_slice(&raw[offset..offset + length]).unwrap();
+        if metered {
+            assert!(
+                body.get("max_tokens").is_none() && body.get("max_completion_tokens").is_none()
+            );
+        } else {
+            assert_eq!(body["max_tokens"], 512);
+        }
         let input: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
         let candidates = json!({"schema_version":1,"request_id":input["request"]["request_id"],"binding":input["request"]["binding"],"concepts":[],"evidence":[],"atoms":[]});

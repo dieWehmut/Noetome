@@ -916,13 +916,11 @@ fn production_model_status(mut status: ModelStatus, ledger: &Path) -> Result<Mod
             status.pending_reserved_tokens = Some(budget.pending_reserved_tokens);
             status.remaining_tokens = Some(budget.remaining_tokens);
             status.model_attempts = Some(budget.model_attempts);
-            status.ready = status.credential_state == "ready"
-                && !budget.stopped
-                && budget.remaining_tokens > 0;
+            status.ready = status.credential_state == "ready";
             status.message = if status.ready {
-                "生产整理使用当前累计预算；待核算预留已经计入余额。"
+                "用量记录正常。新任务不会因为历史额度用尽而停机。"
             } else {
-                "生产凭据或预算不可用；待核算预留保留，请查看状态。"
+                "凭据尚不可用，请核对当前服务。用量记录已保留。"
             }
             .into();
         }

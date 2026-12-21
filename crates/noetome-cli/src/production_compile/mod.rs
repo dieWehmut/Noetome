@@ -864,11 +864,7 @@ fn execute(
             &config.endpoint,
             credential,
             &prepared.body,
-            if config.metered() {
-                Duration::MAX
-            } else {
-                Duration::from_millis(config.request_timeout_ms)
-            },
+            (!config.metered()).then(|| Duration::from_millis(config.request_timeout_ms)),
             1024 * 1024,
             &|started| check_transfer(store, run_id, cancel, started, &pause_at),
             |before_commit| {

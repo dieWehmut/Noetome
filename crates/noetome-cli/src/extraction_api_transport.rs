@@ -1,4 +1,4 @@
-//! One bounded native HTTP request; receipts survive cancellation and errors.
+//! One cancellable native HTTP request with a bounded response and durable receipt.
 use crate::project::ProjectError;
 use std::future::Future;
 use std::time::Duration;
@@ -41,15 +41,16 @@ pub(crate) fn send_with_start(
     endpoint: &str,
     bearer: &str,
     body: &[u8],
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
     max_response_bytes: usize,
     check: &dyn Fn(bool) -> Result<(), ProjectError>,
     on_start: impl FnOnce(&dyn Fn() -> Result<(), ProjectError>) -> Result<(), ProjectError>,
 ) -> Result<TransportResult, ProjectError> {
     check(false)?;
     let start = Instant::now();
+    let timeout = timeout.into();
     let check_deadline = || {
-        if start.elapsed() >= timeout {
+        if timeout.is_some_and(|limit| start.elapsed() >= limit) {
             return Err(failure("EXTRACT_TIMEOUT"));
         }
         Ok(())
