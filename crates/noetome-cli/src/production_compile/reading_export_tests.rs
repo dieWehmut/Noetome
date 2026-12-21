@@ -1,6 +1,121 @@
 use super::*;
 
 #[test]
+fn reading_original_is_opt_in_and_binds_every_page_and_raw_byte() {
+    let mut fixture = Fixture::new(&[("Diffusion and transport.", "text_ready"), ("", "blank")]);
+    fixture.config.request_strategy_version = Some(PRECISE_REQUEST_STRATEGY);
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    let unit = fixture.prepare_all(&store, &run).remove(0);
+    let (attempt, batch) = fixture.sealed(&store, &run, &unit, &[], |_| {});
+    store.commit_batch(&run, &unit, &attempt, batch).unwrap();
+    crate::production_compile::finish_run(&store, &run).unwrap();
+    let regular = fixture._temp.path().join("regular");
+    let with_pdf = fixture._temp.path().join("book");
+    let ordinary =
+        crate::production_compile::export_reading(&fixture.project, &run, &regular).unwrap();
+    assert_eq!(ordinary["raw_pdf_included"], false);
+    assert!(!regular.join("课件原文.pdf").exists());
+    let saved = crate::production_compile::export_reading_with_original(
+        &fixture.project,
+        &run,
+        &with_pdf,
+        Some(1),
+    )
+    .unwrap();
+    assert_eq!(saved["raw_pdf_included"], true);
+    let summary: RunSummary = serde_json::from_value(saved["summary"].clone()).unwrap();
+    let path = with_pdf.join("课件原文.pdf");
+    drop(
+        crate::production_compile::hold_reading_original(
+            &with_pdf,
+            fixture.scope.byte_length,
+            &fixture.scope.source_sha256,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        sha256(&fs::read(&path).unwrap()),
+        fixture.scope.source_sha256
+    );
+    let overview = fs::read_to_string(with_pdf.join("学习笔记.md")).unwrap();
+    assert_eq!(overview.matches("课件原文.pdf#page=").count(), 2);
+    assert!(overview.contains("课件原文.pdf#page=2|第 2 页"));
+    assert!(overview.contains("课件原文.pdf#page=1|查看原页"));
+    let altered = overview.replace("#page=2|", "#page=1|");
+    let forged = rewrite_artifact_and_report(&with_pdf, "学习笔记.md", altered.as_bytes());
+    assert!(
+        crate::production_compile::export::validate_export_bundle(
+            &with_pdf, &run, &summary, &forged
+        )
+        .is_err()
+    );
+    rewrite_artifact_and_report(&with_pdf, "学习笔记.md", overview.as_bytes());
+    let forged = rewrite_artifact_and_report(&with_pdf, "课件原文.pdf", b"other document");
+    assert!(
+        crate::production_compile::hold_reading_original(
+            &with_pdf,
+            fixture.scope.byte_length,
+            &fixture.scope.source_sha256
+        )
+        .is_err()
+    );
+    assert!(
+        crate::production_compile::export::validate_export_bundle(
+            &with_pdf, &run, &summary, &forged
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn reading_original_rejects_partial_scope_before_writing_any_files() {
+    let mut fixture = Fixture::new(&[
+        ("Diffusion and transport.", "text_ready"),
+        ("outside", "text_ready"),
+    ]);
+    fixture.config.request_strategy_version = Some(PRECISE_REQUEST_STRATEGY);
+    fixture.scope.page_ranges = Some(vec![PageRange {
+        start_page: 1,
+        end_page: 1,
+    }]);
+    fixture.scope.scope_schema_version = Some(1);
+    drop(fixture.authority());
+    let (store, run) = fixture.run();
+    let unit = fixture.unit(1);
+    store
+        .save_page(
+            &run,
+            &fixture.scope,
+            1,
+            &fixture.pages[0].2,
+            "text_ready",
+            vec![unit.clone()],
+            vec![],
+        )
+        .unwrap();
+    let (attempt, batch) = fixture.sealed(&store, &run, &unit, &[], |_| {});
+    store.commit_batch(&run, &unit, &attempt, batch).unwrap();
+    crate::production_compile::finish_run(&store, &run).unwrap();
+    let out = fixture._temp.path().join("partial");
+    let err = crate::production_compile::export_reading_with_original(
+        &fixture.project,
+        &run,
+        &out,
+        Some(1),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "COMPILE_EXPORT_SCOPE");
+    assert!(!out.exists());
+    assert!(!fs::read_dir(fixture._temp.path()).unwrap().any(|f| {
+        f.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".noetome-export-staging")
+    }));
+}
+
+#[test]
 fn reading_export_recomputes_saved_candidates_and_rejects_resealed_fake_notes() {
     let text = "Diffusion and transport.";
     let mut fixture = Fixture::new(&[(text, "text_ready")]);

@@ -14,6 +14,7 @@ pub(super) struct Receipt {
     run_id: String,
     root: PathBuf,
     directory: Handle,
+    original: Option<(u64, String)>,
     fingerprint: String,
 }
 
@@ -43,6 +44,12 @@ impl Receipt {
             return Err("导出记录与当前任务不一致。".into());
         }
         let (directory, fingerprint) = inspect(&self.root, held)?;
+        if let Some((length, digest)) = &self.original {
+            held.push(
+                noetome_cli::production_compile::hold_reading_original(&self.root, *length, digest)
+                    .map_err(|_| CHANGED.to_owned())?,
+            );
+        }
         if directory != self.directory || fingerprint != self.fingerprint {
             return Err(CHANGED.into());
         }
@@ -58,6 +65,7 @@ impl WorkbenchState {
         revision: u64,
         parent: &str,
         name: &str,
+        include_original: bool,
     ) -> Result<Value, String> {
         project_entry::validate_name(name)?;
         let parent = PathBuf::from(crate::external_path::normalize(parent)?);
@@ -67,9 +75,20 @@ impl WorkbenchState {
         }
         let root = parent.join(name);
         let mut slot = self.inner.reading.try_lock().map_err(|_| BUSY.to_owned())?;
-        let report =
+        let report = if include_original {
+            noetome_cli::production_compile::export_reading_with_original(
+                project,
+                run_id,
+                &root,
+                Some(revision),
+            )
+        } else {
             noetome_cli::production_compile::export_reading_at(project, run_id, &root, revision)
-                .map_err(|error| error.to_string())?;
+        }
+        .map_err(|error| error.to_string())?;
+        if report["raw_pdf_included"] != include_original {
+            return Err(CHANGED.into());
+        }
         if report["run_id"] != run_id || report["summary"]["ir_revision"] != revision {
             return Err(CHANGED.into());
         }
@@ -79,13 +98,22 @@ impl WorkbenchState {
                 root.display()
             )
         })?;
-        let result =
-            json!({"run_id":run_id, "revision":revision, "path":root, "receipt":fingerprint});
+        let original = if include_original {
+            let source = &report["summary"]["sources"][0];
+            Some((
+                source["byte_length"].as_u64().ok_or(CHANGED)?,
+                source["source_sha256"].as_str().ok_or(CHANGED)?.to_owned(),
+            ))
+        } else {
+            None
+        };
+        let result = json!({"run_id":run_id, "revision":revision, "path":root, "receipt":fingerprint,"raw_pdf_included":include_original});
         *slot = Some(Receipt {
             project: project.to_owned(),
             run_id: run_id.to_owned(),
             root,
             directory,
+            original,
             fingerprint,
         });
         Ok(result)
@@ -159,6 +187,7 @@ mod tests {
             project: root.clone(),
             run_id: "saved".into(),
             root: root.clone(),
+            original: None,
             directory,
             fingerprint,
         };

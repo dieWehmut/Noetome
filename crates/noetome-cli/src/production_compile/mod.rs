@@ -25,7 +25,9 @@ mod sentence_segments;
 #[cfg(test)]
 mod sentence_tests;
 mod store;
-pub use export::{export, export_reading, export_reading_at};
+pub use export::{
+    export, export_reading, export_reading_at, export_reading_with_original, hold_reading_original,
+};
 pub use model::{CompileConfig, CompileScope, PageRange, RunSummary, SourceSelection};
 
 use crate::{

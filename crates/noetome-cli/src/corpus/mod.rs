@@ -214,6 +214,19 @@ pub fn page_snapshot(project: &Path, id: &str, page_number: u32) -> Result<Value
     Repository::required(project)?.page_snapshot(id, page_number)
 }
 
+/// Only a repository-owned original can be copied. A caller never supplies a
+/// source filesystem path, and the copy is exclusive and verified on readback.
+pub(crate) fn copy_original(
+    project: &Path,
+    id: &str,
+    target: &Path,
+    sha: &str,
+) -> Result<Value, ProjectError> {
+    let repo = Repository::required(project)?;
+    let raw = repo.source_directory(id)?.join("raw.pdf");
+    copy_source(&raw, target, sha)
+}
+
 /// Verify the immutable saved original using bounded streaming reads. This is
 /// a read operation: failed verification does not change source or page state.
 pub fn verify_source(project: &Path, id: &str) -> Result<SourceSummary, ProjectError> {

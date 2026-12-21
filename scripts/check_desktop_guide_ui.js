@@ -85,7 +85,7 @@ async (page) => {
             quote, start_byte: mock.badEvidence === "utf8" ? 1 : 3, end_byte: new TextEncoder().encode(text).length } };
         }
         if (cmd === "compile_read_export" && mock.publishBusy) throw Error("文件仍被占用，未能发布笔记。请稍后重新导出，无需再次请求模型。");
-        if (cmd === "compile_read_export") return { revision: mock.wrongReceipt ? 9 : run.ir_revision,
+        if (cmd === "compile_read_export") return { revision: mock.wrongReceipt ? 9 : run.ir_revision, raw_pdf_included: args.includeOriginal === true,
           run_id: runId, receipt: "b".repeat(64), path: args.parent + "\\" + args.name };
         if (cmd === "open_study_export") return null;
         if (cmd === "get_close_behavior") return "hide_to_tray";
@@ -144,6 +144,8 @@ async (page) => {
   await btn("导出到 Obsidian").click(); await btn("选择文件夹").click(); await btn("生成新仓库").click();
   await guide.getByRole("alert").waitFor();
   check(!(await guide.locator("#guide-receipt-path").count()), "reject stale export receipt");
+  check(await guide.getByRole("checkbox", {name:/附带原课件/}).count() === 0 &&
+    (await calls("compile_read_export")).every(s => s.includeOriginal===false),"partial selection never offers or requests the whole PDF");
   const sends = (await calls("compile_run")).length;
   const outputName = await guide.locator("#guide-export-name").inputValue();
   await update({wrongReceipt:false, publishBusy:true}); await btn("生成新仓库").click();
@@ -203,6 +205,18 @@ async (page) => {
   check(retry.length===1 && retry[0].action==="retry:empty:latest" && !(await calls("compile_run")).length,
     "selective queue binds exact failure and never sends");
   check(await btn("确认继续整理").isEnabled(), "new task can continue when old allowance is exhausted");
+  await page.evaluate(() => {
+    const m=window.guideTest, prev=m.load();
+    m.save({...prev, sources:[{...prev.sources[0],page_ranges:[{start_page:1,end_page:9}]}],selected_pages:9,prepared_pages:9,
+      out_of_scope_pages:0, units_total:1,units_failed:0,units_confirmed:1,status:"needs_review",stage:"finished"});
+  });
+  await page.reload();await guide.locator(".g-item").click();await btn("导出到 Obsidian").click();
+  const withOriginal=guide.getByRole("checkbox",{name:/附带原课件/});
+  check(!(await withOriginal.isChecked()),"original PDF requires explicit selection");
+  await withOriginal.check();await update({wrongReceipt:false});await btn("选择文件夹").click();await btn("生成新仓库").click();
+  await page.locator("#guide-receipt-path").waitFor();
+  check((await calls("compile_read_export")).at(-1).includeOriginal===true && !(await calls("compile_run")).length,
+    "attaching a complete source uses the local export only");
   check(errors.length === 0, "no browser exceptions");
   return {passed:checks.length,failed:0,checks};
 }

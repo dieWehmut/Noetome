@@ -312,6 +312,7 @@ pub(super) fn render(
     atoms: &[Value],
     evidence: &BTreeMap<String, Value>,
     layout: Option<&ReadingLayout>,
+    include_original: bool,
 ) -> Result<String, ProjectError> {
     if atoms.is_empty() {
         return Err(integrity("没有可生成的候选正文。"));
@@ -329,6 +330,29 @@ pub(super) fn render(
             entries.len()
         );
         let _ = writeln!(out, "> [查看处理范围和待核对项](处理范围.md)\n");
+        if include_original {
+            let source = full_original(summary)?;
+            let represented: BTreeSet<_> = entries.iter().map(|item| item.place.1).collect();
+            let _ = writeln!(
+                out,
+                "> 本仓库包含完整 PDF。点击各段的「查看原页」可对照图表和版式。\n"
+            );
+            let mut first = true;
+            for n in 1..=source.physical_pages {
+                if represented.contains(&u64::from(n)) {
+                    continue;
+                }
+                if first {
+                    out.push_str("## 未形成正文的页面\n\n下列页没有独立要点，请对照原页。\n\n");
+                    first = false;
+                }
+                let _ = write!(out, "[[{BOOK_PDF}#page={n}|第 {n} 页]]　");
+                check_note_size(&out)?;
+            }
+            if !first {
+                out.push_str("\n\n");
+            }
+        }
     } else {
         let _ = writeln!(out, "# 学习笔记\n");
         let _ = writeln!(
@@ -363,6 +387,9 @@ pub(super) fn render(
             );
         } else {
             let _ = writeln!(out, "## {} · 物理页 {page}\n", label(sources[rank]));
+        }
+        if include_original {
+            let _ = writeln!(out, "[[{BOOK_PDF}#page={page}|查看原页 · 第 {page} 页]]\n");
         }
         if group.iter().any(|entry| !entry.pending) {
             if layout.is_none() {

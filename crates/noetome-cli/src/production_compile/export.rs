@@ -8,6 +8,42 @@ const LEGACY_OVERVIEW: &str = "# 学习笔记\n\n以下笔记来自所选资料�
 const LEGACY_STYLE: &str = "detailed_supported_candidates";
 const READING_STYLE_V1: &str = "reading_candidates_v1";
 const READING_STYLE: &str = "reading_candidates_v2";
+const BOOK_STYLE: &str = "reading_with_original_v1";
+const BOOK_PDF: &str = "课件原文.pdf";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportMode {
+    Standard,
+    Reading,
+    WithOriginal,
+}
+
+/// Partial and multi-document selections never confer permission to publish a
+/// whole source. Validate the signed page ranges independently of UI counters.
+fn full_original(summary: &RunSummary) -> Result<&SourceScope, ProjectError> {
+    let denied = || {
+        error(
+            "COMPILE_EXPORT_SCOPE",
+            "仅完整选取一份 PDF 时可附带原课件。",
+        )
+    };
+    let [source] = summary.sources.as_slice() else {
+        return Err(denied());
+    };
+    source.validate_ranges()?;
+    let count = u64::from(source.physical_pages);
+    if count == 0
+        || source.selected_pages() != count
+        || summary.physical_pages != count
+        || summary.selected_pages != count
+        || summary.out_of_scope_pages != 0
+        || source.byte_length == 0
+        || !is_sha256(&source.source_sha256)
+    {
+        return Err(denied());
+    }
+    Ok(source)
+}
 #[cfg(test)]
 mod t02_tests;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -814,12 +850,12 @@ fn fingerprint_guard(path: &Path, mut input: File) -> Result<Value, ProjectError
 }
 
 pub fn export(project: &Path, run_id: &str, output: &Path) -> Result<Value, ProjectError> {
-    export_inner(project, run_id, output, false, None)
+    export_inner(project, run_id, output, ExportMode::Standard, None)
 }
 
 /// Publish a reading copy, retaining the exact same page and evidence indexes.
 pub fn export_reading(project: &Path, run_id: &str, output: &Path) -> Result<Value, ProjectError> {
-    export_inner(project, run_id, output, true, None)
+    export_inner(project, run_id, output, ExportMode::Reading, None)
 }
 
 pub fn export_reading_at(
@@ -828,16 +864,47 @@ pub fn export_reading_at(
     output: &Path,
     revision: u64,
 ) -> Result<Value, ProjectError> {
-    export_inner(project, run_id, output, true, Some(revision))
+    export_inner(project, run_id, output, ExportMode::Reading, Some(revision))
+}
+
+/// The desktop keeps the checked ordinary file open until dispatching the
+/// reading action. No source path is accepted from a launch request.
+pub fn hold_reading_original(
+    root: &Path,
+    expected_bytes: u64,
+    expected_sha: &str,
+) -> Result<File, ProjectError> {
+    let path = project::check_components(&root.join(BOOK_PDF))?;
+    let file = project::read_guard(&path)?;
+    let stamp = fingerprint_guard(
+        &path,
+        file.try_clone()
+            .map_err(|err| ProjectError::io(&path, err))?,
+    )?;
+    if stamp["bytes"] != expected_bytes || stamp["sha256"] != expected_sha {
+        return Err(integrity("课件原件与导出时的指纹不一致。"));
+    }
+    Ok(file)
+}
+
+pub fn export_reading_with_original(
+    project: &Path,
+    run_id: &str,
+    output: &Path,
+    revision: Option<u64>,
+) -> Result<Value, ProjectError> {
+    export_inner(project, run_id, output, ExportMode::WithOriginal, revision)
 }
 
 fn export_inner(
     project: &Path,
     run_id: &str,
     output: &Path,
-    reading: bool,
+    mode: ExportMode,
     expected_revision: Option<u64>,
 ) -> Result<Value, ProjectError> {
+    let reading = mode != ExportMode::Standard;
+    let include_original = mode == ExportMode::WithOriginal;
     let store = required(project)?;
     let _lease = store.lease(run_id)?;
     let config = store.config(run_id)?;
@@ -872,6 +939,9 @@ fn export_inner(
     store.pin_export_budget(run_id, &mut BudgetAuthority::open(&config.usage_ledger)?)?;
     let snapshot = store.read_snapshot()?;
     let mut summary = snapshot.summary_with_lease(run_id)?;
+    if include_original {
+        full_original(&summary)?;
+    }
     if expected_revision.is_some_and(|revision| revision != summary.ir_revision) {
         return Err(error(
             "COMPILE_READING_CHANGED",
@@ -974,6 +1044,19 @@ fn export_inner(
         let index_guard = store::guarded(&index, false, true)?;
         let index_handle = directory_handle(&index, index_guard)?;
         let mut manifest = Vec::<Value>::new();
+        if include_original {
+            let source = full_original(&summary)?;
+            let pin = corpus::copy_original(
+                project,
+                &source.source_id,
+                &output.join(BOOK_PDF),
+                &source.source_sha256,
+            )?;
+            if pin["byte_length"] != source.byte_length || pin["sha256"] != source.source_sha256 {
+                return Err(integrity("附带课件与选中资料版本不一致。"));
+            }
+            manifest.push(json!({"path":BOOK_PDF,"fingerprint":{"bytes":source.byte_length,"sha256":source.source_sha256}}));
+        }
         let mut blocks = new_file(&index.join("note-blocks.ndjson"))?;
         let mut notes_index = new_file(&index.join("notes.ndjson"))?;
         let mut overview = new_file(&output.join("学习笔记.md"))?;
@@ -987,6 +1070,7 @@ fn export_inner(
                 &truth.atoms,
                 &truth.evidence_by_id,
                 layout.as_ref(),
+                include_original,
             )?;
             overview.write_all(body.as_bytes())
         } else {
@@ -1107,8 +1191,8 @@ fn export_inner(
             "selected_physical_page_ranges"
         };
         let report = json!({"schema_version":1,"run_id":run_id,"scope":scope_kind,"scope_schema_version":1,"summary":&summary,
-        "knowledge_status":&summary.knowledge_status,"scientific_quality":&summary.scientific_quality,"raw_pdf_included":false,
-        "notes_style":if reading {READING_STYLE} else {LEGACY_STYLE},"manifest":"export-manifest.json","files":&manifest});
+        "knowledge_status":&summary.knowledge_status,"scientific_quality":&summary.scientific_quality,"raw_pdf_included":include_original,
+        "notes_style":if include_original {BOOK_STYLE} else if reading {READING_STYLE} else {LEGACY_STYLE},"manifest":"export-manifest.json","files":&manifest});
         let scope_json = output.join("处理范围.json");
         save_artifact(&scope_json, &serde_json::to_vec_pretty(&report).unwrap())?;
         manifest.push(json!({"path":"处理范围.json","fingerprint":fingerprint(&scope_json)?}));
@@ -3264,10 +3348,27 @@ fn validate_export_indexes(
                 return Err(integrity("学习笔记目录与概念索引不一致。"));
             }
         } else {
-            if overview::render(summary, &concepts, &atoms, evidence, layout.as_ref())? != body {
+            let original = declared.get(BOOK_PDF);
+            if let Some((len, digest)) = original {
+                let src = full_original(summary)?;
+                if layout.is_none() || src.byte_length != *len || src.source_sha256 != *digest {
+                    return Err(integrity("原课件清单与整份资料的指纹不符。"));
+                }
+            }
+            if overview::render(
+                summary,
+                &concepts,
+                &atoms,
+                evidence,
+                layout.as_ref(),
+                original.is_some(),
+            )? != body
+            {
                 return Err(integrity("学习草稿与已保存的主张、条件或来源不一致。"));
             }
-            overview_style = if layout.is_some() {
+            overview_style = if original.is_some() {
+                BOOK_STYLE
+            } else if layout.is_some() {
                 READING_STYLE
             } else {
                 READING_STYLE_V1
@@ -3289,6 +3390,9 @@ fn validate_export_indexes(
         layout.as_ref().map(|_| &blocks_by_note),
     )?;
     let mut expected_paths = canonical_expected_paths(&note_paths, precise_request(summary));
+    if overview_style == BOOK_STYLE {
+        expected_paths.insert(BOOK_PDF.to_owned());
+    }
     if summary.dispositions > 0
         || page_rows
             .values()
@@ -3732,7 +3836,8 @@ fn validate_scope_report(
         || value.get("run_id").and_then(Value::as_str) != Some(run_id)
         || value.get("scope").and_then(Value::as_str) != Some(expected_scope)
         || value.get("scope_schema_version").and_then(Value::as_u64) != Some(1)
-        || value.get("raw_pdf_included").and_then(Value::as_bool) != Some(false)
+        || value.get("raw_pdf_included").and_then(Value::as_bool)
+            != Some(overview_style == BOOK_STYLE)
         || value.get("notes_style").and_then(Value::as_str) != Some(overview_style)
         || value.get("manifest").and_then(Value::as_str) != Some("export-manifest.json")
     {

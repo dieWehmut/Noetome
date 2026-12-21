@@ -255,11 +255,19 @@ async fn compile_read_export(
     revision: u64,
     parent: String,
     name: String,
+    include_original: Option<bool>,
     state: tauri::State<'_, workbench::WorkbenchState>,
 ) -> Result<serde_json::Value, String> {
     let state = state.inner().clone();
     workbench_blocking(move || {
-        state.compile_read_export(Path::new(&project), &run_id, revision, &parent, &name)
+        state.compile_read_export(
+            Path::new(&project),
+            &run_id,
+            revision,
+            &parent,
+            &name,
+            include_original.unwrap_or(false),
+        )
     })
     .await
 }
