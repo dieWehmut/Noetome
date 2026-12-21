@@ -130,7 +130,7 @@ impl Runtime {
         mut cancelled: impl FnMut() -> Result<bool, ProjectError>,
     ) -> Result<Option<Value>, ProjectError> {
         let job = parent.join(format!("page-{page_number:06}-{}", Uuid::new_v4()));
-        project::check_components(&job)?;
+        let job = project::check_components(&job)?;
         fs::create_dir(&job).map_err(|e| io(&job, e))?;
         let output = job.join("output");
         let request = job.join("request.json");
@@ -140,13 +140,35 @@ impl Runtime {
         let errpath = job.join("stderr.log");
         let stdout = fs::File::create(&outpath).map_err(|e| io(&outpath, e))?;
         let stderr = fs::File::create(&errpath).map_err(|e| io(&errpath, e))?;
+        // MinerU's writer appends "images/..." with os.path.join. Win32
+        // verbatim paths reject that slash. Give the child a relative output
+        // under the fresh job only. The host retains the full checked path.
+        #[cfg(windows)]
+        let worker_output = {
+            if !raw.is_absolute()
+                || !self.profile.worker.is_absolute()
+                || !self.profile.python.is_absolute()
+                || !self.profile.runtime_root.is_absolute()
+            {
+                return Err(error(
+                    "OCR_PROFILE_INVALID",
+                    "OCR 原件及运行时路径必须是绝对路径。",
+                ));
+            }
+            project::check_components(&job)?;
+            Path::new("output")
+        };
+        #[cfg(not(windows))]
+        let worker_output = output.as_path();
         let mut command = CommandWrap::with_new(&self.profile.python, |c| {
+            #[cfg(windows)]
+            c.current_dir(&job);
             c.args(["-I", "-B", "-X", "utf8"])
                 .arg(&self.profile.worker)
                 .arg("--request")
                 .arg(&request)
                 .arg("--output")
-                .arg(&output)
+                .arg(worker_output)
                 .arg("--runtime")
                 .arg(&self.profile.runtime_root)
                 .stdin(Stdio::null())
@@ -250,6 +272,70 @@ fn validate_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn native_worker_writes_nested_image_under_verbatim_job() {
+        // Match the third-party writer: os.path.join keeps the slash in
+        // its relative image name. The host must not pass a verbatim prefix
+        // to that join. Exercise an actual subprocess, not a mocked path.
+        let dir = std::env::temp_dir().join(format!("noetome 图文 {}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let raw = root.join("fixture.pdf");
+        let worker = root.join("worker.py");
+        fs::write(&raw, b"authored fixture").unwrap();
+        fs::write(
+            &worker,
+            r#"import json, os, pathlib, sys
+arg=lambda name: pathlib.Path(sys.argv[sys.argv.index(name)+1])
+request=json.loads(arg('--request').read_bytes())
+assert pathlib.Path(request['pdf_path']).read_bytes()==b'authored fixture'
+assert arg('--runtime').is_absolute()
+out=arg('--output')
+root=out/'raw'
+(root/'images').mkdir(parents=True)
+with open(os.path.join(str(root),'images/example.jpg'),'xb') as f:
+    f.write(b'image')
+request.update(status='needs_review',issues=[],text='synthetic')
+(out/'result.json').write_text(json.dumps(request),encoding='utf-8')
+"#,
+        )
+        .unwrap();
+        let runtime = Runtime {
+            profile: Profile {
+                schema_version: 1,
+                engine: "mineru".into(),
+                engine_version: "4.2.1".into(),
+                adapter_version: "noetome-corpus-ocr-v1".into(),
+                python: crate::pdf_parse::runtime_path().unwrap(),
+                worker,
+                runtime_root: root.clone(),
+                model_receipt: root.join("none"),
+                model_receipt_sha256: String::new(),
+                worker_sha256: String::new(),
+                render_sha256: String::new(),
+                render_dpi: 144,
+                tier: "standard".into(),
+                timeout_seconds: 30,
+                inference_verified: true,
+            },
+            profile_sha: "authored".into(),
+        };
+        let result = runtime
+            .page(&raw, "source", 2, &json!({}), &root, || Ok(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["status"], "needs_review");
+        let output = PathBuf::from(result["artifact_root"].as_str().unwrap());
+        assert!(output.is_absolute() && output.starts_with(&root));
+        assert_eq!(
+            fs::read(output.join("raw/images/example.jpg")).unwrap(),
+            b"image"
+        );
+        assert!(!root.join("output").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn recognized() -> Value {
         json!({"page_number":1,"source_sha256":"source","geometry":{"width_pt":200,"height_pt":300},"status":"ocr_ready","issues":[]})
     }
