@@ -1,4 +1,4 @@
-# One selected text API CLI invocation; CurrentUser DPAPI and the existing cumulative quota stay external.
+# One selected text invocation. The v2 CLI meters against the shared production ledger.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Binary,
@@ -30,7 +30,14 @@ try {
     if ($live) {
         if ($environmentName -cne 'NOETOME_DIESW_API_KEY' -or $configuration.endpoint -cne 'https://ai-ext.diesw.tech/v1/chat/completions' -or $configuration.model -cne 'DeepSeek-Flash') { throw 'stop' }
     } elseif ($configuration.transport_mode -cne 'local_http_test' -or $environmentName -cne 'NOETOME_TEST_TEXT_CREDENTIAL') { throw 'stop' }
-    if ($configuration.provider -cne 'openai_chat_completions' -or $configuration.required_input -cne 'text' -or -not (Integer $configuration.budget.max_requests 1) -or -not (Integer $configuration.budget.max_total_tokens 10000000) -or $null -ne $configuration.budget.max_cost_usd -or -not (Integer $configuration.limits.timeout_ms 60000) -or $configuration.limits.timeout_ms -eq 0) { throw 'stop' }
+    if ($configuration.provider -cne 'openai_chat_completions' -or $configuration.required_input -cne 'text' -or -not (Integer $configuration.budget.max_requests 1) -or $null -ne $configuration.budget.max_cost_usd -or -not (Integer $configuration.schema_version 2)) { throw 'stop' }
+    $metered=($configuration.schema_version -eq 2)
+    if ($metered) {
+        if ($configuration.budget.max_requests -ne 1 -or -not (Integer $configuration.budget.max_total_tokens 0) -or -not (Integer $configuration.limits.max_output_tokens 0) -or -not (Integer $configuration.limits.timeout_ms 0)) { throw 'stop' }
+        if ($configuration.usage_ledger -isnot [string] -or -not [IO.Path]::IsPathRooted($configuration.usage_ledger) -or $configuration.usage_ledger -cne $UsageLedgerFile) { throw 'stop' }
+        $null=Selected-Path $UsageLedgerFile -External
+        if (-not [IO.File]::Exists($UsageLedgerFile)) { throw 'stop' }
+    } elseif ($configuration.schema_version -ne 1 -or -not (Integer $configuration.budget.max_total_tokens 10000000) -or -not (Integer $configuration.limits.timeout_ms 60000) -or $configuration.limits.timeout_ms -eq 0) { throw 'stop' }
     $diagnostic='credential-missing'
     if ($CredentialFile) {
         $credentialStream=Open-Selected $CredentialFile -External
@@ -40,7 +47,7 @@ try {
     } else { $plaintext=[Environment]::GetEnvironmentVariable($environmentName,'Process') }
     if ([string]::IsNullOrEmpty($plaintext) -or $plaintext.Length -gt 8192 -or $plaintext -cnotmatch '^[\x21-\x7e]+$') { throw 'stop' }
     $diagnostic='binary-invalid'; $binaryGuard=Open-Selected $Binary
-    if ($live -and $configuration.budget.max_requests -eq 1) {
+    if ($live -and -not $metered -and $configuration.budget.max_requests -eq 1) {
         $diagnostic='ledger-missing'
         if (-not $UsageLedgerFile) { throw 'stop' }
         $ledgerStream=Open-Selected $UsageLedgerFile -Write -External
@@ -79,7 +86,7 @@ try {
         if ($stdoutTask.IsFaulted -or $stderrTask.IsFaulted) { $diagnostic='child-output-limit'; throw 'stop' }
         if ($process.WaitForExit(50) -and $stdoutTask.IsCompleted -and $stderrTask.IsCompleted) { break }
         if ($CancelFile -and [IO.File]::Exists($CancelFile) -and $childWatch.ElapsedMilliseconds -gt 5000) { $diagnostic='child-cancelled'; throw 'stop' }
-        if ($childWatch.ElapsedMilliseconds -gt ($configuration.limits.timeout_ms+10000)) { $diagnostic='child-timeout'; throw 'stop' }
+        if (-not $metered -and $childWatch.ElapsedMilliseconds -gt ($configuration.limits.timeout_ms+10000)) { $diagnostic='child-timeout'; throw 'stop' }
     }
     $stdout=$stdoutTask.GetAwaiter().GetResult(); $stderr=$stderrTask.GetAwaiter().GetResult(); $exitCode=$process.ExitCode
     if ($null -ne $record) {

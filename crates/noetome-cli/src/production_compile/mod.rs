@@ -147,15 +147,7 @@ pub fn create_scoped(
     // All selected-source ranges are validated before any budget or compile writes.
     // This is an explicit migration of the existing authority, never a new cap.
     // Missing history, partial migration or modified ownership fails closed.
-    let _budget = if project::exists(&crate::production_budget::authority_marker_path(
-        &config.usage_ledger,
-    ))? || project::exists(&crate::production_budget::default_database_path(
-        &config.usage_ledger,
-    ))? {
-        BudgetAuthority::open(&config.usage_ledger)?
-    } else {
-        BudgetAuthority::migrate(&config.usage_ledger)?
-    };
+    let _budget = BudgetAuthority::from_existing_ledger(&config.usage_ledger)?;
     let store = Store::create(project)?;
     let id = store.create_run(&config, &sources)?;
     status(project, &id)

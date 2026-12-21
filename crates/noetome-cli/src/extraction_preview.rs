@@ -533,7 +533,20 @@ impl SavedApi {
         }
         let saved_limits: ExtractionLimits =
             serde_json::from_value(request["limits"].clone()).map_err(|_| invalid())?;
-        if !(1..=64).contains(&saved_limits.max_units)
+        let metered = request["reservation_policy"] == "provider_usage_estimate_v2";
+        let valid_limits = if metered {
+            saved_limits.max_output_tokens == 0
+                && saved_limits.timeout_ms == 0
+                && request["provider"] == "openai_chat_completions"
+                && request["budget"]
+                    == json!({"max_requests":1,"max_total_tokens":0,"max_cost_usd":null})
+                && report["usage"]["reservation_policy"] == request["reservation_policy"]
+        } else {
+            (16..=8192).contains(&saved_limits.max_output_tokens)
+                && (1..=60000).contains(&saved_limits.timeout_ms)
+        };
+        if !valid_limits
+            || !(1..=64).contains(&saved_limits.max_units)
             || source.units.len() > saved_limits.max_units
             || !(1..=65536).contains(&saved_limits.max_input_bytes)
             || source
@@ -543,8 +556,6 @@ impl SavedApi {
                 .sum::<u64>()
                 > saved_limits.max_input_bytes
             || !(1..=1048576).contains(&saved_limits.max_response_bytes)
-            || !(16..=8192).contains(&saved_limits.max_output_tokens)
-            || !(1..=60000).contains(&saved_limits.timeout_ms)
         {
             return Err(invalid());
         }
@@ -591,6 +602,25 @@ impl SavedApi {
         .into_iter()
         .find(|s| request["request_strategy"] == s.version())
         .ok_or_else(invalid)?;
+        if metered {
+            let receipt = self.json("transport-receipt.json")?;
+            if !matches!(
+                strategy,
+                RequestStrategy::TangmaoChat | RequestStrategy::TangmaoChatMax
+            ) || receipt["producer"] != "text_api_transport_receipt"
+                || receipt["request_id"] != id
+                || receipt["http_status"] != 200
+                || receipt["network_attempts"] != 1
+                || receipt["response_complete"] != true
+                || receipt["response_file"] != "response.bin"
+                || receipt["response"]
+                    != json!({"sha256":sha256(response),"byte_length":response.len()})
+                || !receipt["error_code"].is_null()
+                || !receipt["omission_reason"].is_null()
+            {
+                return Err(invalid());
+            }
+        }
         let expected_body = crate::extraction_api_schema::request_body(
             strategy,
             request["configured_model"].as_str().ok_or_else(invalid)?,

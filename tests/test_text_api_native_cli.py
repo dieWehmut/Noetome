@@ -130,8 +130,8 @@ class TextApiNativeCliTests(unittest.TestCase):
                         ],
                         "usage": {
                             "prompt_tokens": 100,
-                            "completion_tokens": 600,
-                            "total_tokens": 700,
+                            "completion_tokens": getattr(outer, "output_usage", 600),
+                            "total_tokens": 100 + getattr(outer, "output_usage", 600),
                             "prompt_tokens_details": {"cached_tokens": 0},
                             "completion_tokens_details": {"reasoning_tokens": 0},
                         },
@@ -345,6 +345,28 @@ class TextApiNativeCliTests(unittest.TestCase):
             encoding="utf-8",
             newline="\n",
         )
+
+    def test_metered_text_uses_the_production_ledger_and_can_reopen_preview(self):
+        self.output_usage = 9454
+        self.configuration.update(schema_version=2, usage_ledger=winpath(self.ledger))
+        self.configuration["limits"].update(max_output_tokens=0, timeout_ms=0)
+        self.configuration["budget"]["max_total_tokens"] = 0
+        before = self.cli("compile", "budget", "migrate", self.ledger)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn("max_tokens", self.calls[0]["body"])
+        self.assertTrue(self.calls[0]["public_credential_matches"])
+        self.assertEqual(json.loads(result.stdout)["status"], "candidates_validated")
+        self.assertTrue((self.output / "transport-receipt.json").is_file())
+        current = self.cli("compile", "budget", "status", self.ledger)
+        self.assertEqual(current["accounted_tokens"] - before["accounted_tokens"], 9554)
+        self.assertEqual(current["model_attempts"] - before["model_attempts"], 1)
+        self.assertEqual(current["pending_reserved_tokens"], before["pending_reserved_tokens"])
+        exported = self.cli("preview", "export", self.project, self.imported["import_id"],
+                            self.output, self.work / "metered preview")
+        self.assertEqual(exported["producer"], "extraction_preview")
+        self.unchanged()
 
     def test_real_native_no_request_budget_stops_before_loopback_http(self):
         self.configuration["budget"]["max_requests"] = 0

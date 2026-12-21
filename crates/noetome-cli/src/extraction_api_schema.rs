@@ -65,6 +65,11 @@ pub(crate) fn request_body(
         RequestStrategy::TangmaoChat | RequestStrategy::TangmaoChatMax => {
             body = json!({"model":model,"messages":[{"role":"system","content":instructions},{"role":"user","content":input}],
                 "thinking":{"type":"disabled"},"response_format":{"type":"json_object"},"max_tokens":max_output_tokens,"stream":false});
+            if max_output_tokens == 0 {
+                body.as_object_mut()
+                    .expect("chat request is an object")
+                    .remove("max_tokens");
+            }
             if matches!(strategy, RequestStrategy::TangmaoChatMax) {
                 crate::extraction_api_wire::enable_flash_max(&mut body);
             }

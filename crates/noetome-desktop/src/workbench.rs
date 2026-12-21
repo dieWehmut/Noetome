@@ -224,7 +224,9 @@ impl WorkbenchState {
             credential.clone(),
             ledger.clone(),
         )?;
-        if !status.ready {
+        if status.credential_state != "ready"
+            || !matches!(status.ledger_state.as_str(), "ready" | "production_ready")
+        {
             return Err(format!("DESKTOP_MODEL_NOT_READY：{}", status.message));
         }
         if operation.cancel.load(Ordering::SeqCst) {
@@ -234,8 +236,7 @@ impl WorkbenchState {
         let output_root = job.join("api-output");
         let config = job.join("text-api-config.json");
         let signal = job.join("cancel.signal");
-        let cap = status.remaining_tokens.unwrap_or(0).min(524288);
-        let value = json!({"schema_version":1,"provider":"openai_chat_completions","transport_mode":"live","endpoint":ENDPOINT,"model":MODEL,"credential_env":"NOETOME_DIESW_API_KEY","required_input":"text","capabilities":{"text":true,"structured_output":true,"vision":false},"selection":selection,"limits":{"max_units":64,"max_input_bytes":65536,"max_response_bytes":1048576,"max_output_tokens":8192,"timeout_ms":60000},"budget":{"max_requests":1,"max_total_tokens":cap,"max_cost_usd":null}});
+        let value = json!({"schema_version":2,"usage_ledger":ledger,"provider":"openai_chat_completions","transport_mode":"live","endpoint":ENDPOINT,"model":MODEL,"credential_env":"NOETOME_DIESW_API_KEY","required_input":"text","capabilities":{"text":true,"structured_output":true,"vision":false},"selection":selection,"limits":{"max_units":64,"max_input_bytes":65536,"max_response_bytes":1048576,"max_output_tokens":0,"timeout_ms":0},"budget":{"max_requests":1,"max_total_tokens":0,"max_cost_usd":null}});
         write_new_json(&config, &value)?;
         let args = vec![
             "-NoProfile".into(),
@@ -265,13 +266,7 @@ impl WorkbenchState {
             "-CancelFile".into(),
             signal.as_os_str().into(),
         ];
-        let output = run_bounded(
-            &powershell()?,
-            &args,
-            &operation.cancel,
-            Some(&signal),
-            75000,
-        );
+        let output = run_bounded(&powershell()?, &args, &operation.cancel, Some(&signal), 0);
         let (record, mut failure) = match output {
             Ok(output) => command_record(output),
             Err(message) => (

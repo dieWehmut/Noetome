@@ -647,6 +647,16 @@ fn open_connection(path: &Path, writable: bool) -> Result<Connection, ProjectErr
 impl BudgetAuthority {
     /// Explicit one-time migration. A partial marker/database is preserved and
     /// blocks both retry initialization and legacy helpers; it is never reset.
+    pub(crate) fn from_existing_ledger(ledger: &Path) -> Result<Self, ProjectError> {
+        if crate::project::exists(&authority_marker_path(ledger))?
+            || crate::project::exists(&default_database_path(ledger))?
+        {
+            Self::open(ledger)
+        } else {
+            Self::migrate(ledger)
+        }
+    }
+
     pub fn migrate(ledger: &Path) -> Result<Self, ProjectError> {
         let ledger = project::check_components(ledger)?;
         let database_path = default_database_path(&ledger);

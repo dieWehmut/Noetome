@@ -134,6 +134,34 @@ mod tests {
             "budget":{"max_requests":1,"max_total_tokens":65536,"max_cost_usd":null}})
     }
     #[test]
+    fn text_metering_requires_exact_explicit_configuration() {
+        let mut value = config_value();
+        value["provider"] = serde_json::json!("openai_chat_completions");
+        value["schema_version"] = serde_json::json!(2);
+        value["endpoint"] = serde_json::json!("http://127.0.0.1:1234/v1/chat/completions");
+        value["usage_ledger"] = serde_json::json!(std::env::temp_dir().join("fixture.usage.json"));
+        value["limits"]["max_output_tokens"] = serde_json::json!(0);
+        value["limits"]["timeout_ms"] = serde_json::json!(0);
+        value["budget"]["max_total_tokens"] = serde_json::json!(0);
+        super::validate(&serde_json::from_value(value.clone()).unwrap()).unwrap();
+        for (field, replacement) in [
+            ("/usage_ledger", serde_json::json!("relative.json")),
+            ("/limits/max_output_tokens", serde_json::json!(8192)),
+            ("/limits/timeout_ms", serde_json::json!(60000)),
+            ("/budget/max_total_tokens", serde_json::json!(32768)),
+            ("/budget/max_requests", serde_json::json!(0)),
+            ("/schema_version", serde_json::json!(1)),
+            ("/transport_mode", serde_json::json!("live")),
+        ] {
+            let mut changed = value.clone();
+            *changed.pointer_mut(field).unwrap() = replacement;
+            assert!(
+                super::validate(&serde_json::from_value(changed).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+    }
+    #[test]
     fn strict_config_rejects_duplicates_extra_missing_and_nullable_omissions() {
         let value = config_value();
         let config: super::ApiConfig = serde_json::from_value(value.clone()).unwrap();
@@ -269,6 +297,8 @@ pub(crate) struct ApiConfig {
     pub(crate) selection: Vec<Selection>,
     pub(crate) limits: ExtractionLimits,
     pub(crate) budget: Budget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) usage_ledger: Option<PathBuf>,
 }
 const SELECTED_GATEWAY_ENDPOINT: &str = "https://ai.1343263.xyz/v1/responses";
 const SELECTED_CHAT_ENDPOINT: &str = "https://ai-ext.diesw.tech/v1/chat/completions";
@@ -361,7 +391,32 @@ fn validate(config: &ApiConfig) -> Result<(), ProjectError> {
             && s.bytes().filter(|&b| b == b'.').count() <= 1
             && s.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0)
     });
-    if config.schema_version != 1
+    let task_policy = match config.schema_version {
+        1 => {
+            config.usage_ledger.is_none()
+                && (16..=8192).contains(&l.max_output_tokens)
+                && (1..=60000).contains(&l.timeout_ms)
+                && config.budget.max_requests <= 1
+        }
+        2 => {
+            config.provider == "openai_chat_completions"
+                && config.required_input == "text"
+                && l.max_output_tokens == 0
+                && l.timeout_ms == 0
+                && config.budget.max_requests == 1
+                && config.budget.max_total_tokens == 0
+                && config.budget.max_cost_usd.is_none()
+                && config
+                    .usage_ledger
+                    .as_ref()
+                    .is_some_and(|path| path.is_absolute())
+                && ((config.transport_mode == "live" && name == "NOETOME_DIESW_API_KEY")
+                    || (config.transport_mode == "local_http_test"
+                        && name.starts_with("NOETOME_TEST_")))
+        }
+        _ => false,
+    };
+    if !task_policy
         || !matches!(
             config.provider.as_str(),
             "openai_responses" | "openai_chat_completions"
@@ -384,9 +439,6 @@ fn validate(config: &ApiConfig) -> Result<(), ProjectError> {
         || config.selection.len() > l.max_units
         || !(1..=65536).contains(&l.max_input_bytes)
         || !(1..=1048576).contains(&l.max_response_bytes)
-        || !(16..=8192).contains(&l.max_output_tokens)
-        || !(1..=60000).contains(&l.timeout_ms)
-        || config.budget.max_requests > 1
         || !cost_ok
     {
         return Err(config_error());

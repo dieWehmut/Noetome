@@ -82,6 +82,9 @@ use crate::{
     extraction_api_schema, extraction_api_transport, extraction_api_wire, extraction_fake,
     extraction_output::{self, OutputRoot},
     extraction_source::SourceSession,
+    production_budget::{
+        BudgetAttemptKey, BudgetAuthority, BudgetRequest, BudgetSettlement, BudgetUsage,
+    },
     project::{self, ProjectError},
     sidecar_process::Control,
     text::sha256,
@@ -383,6 +386,13 @@ fn run_selected(
     )>,
 ) -> Result<crate::source::CommandOutput, ProjectError> {
     let cfg = &selected.config;
+    let metered = cfg.usage_ledger.is_some();
+    if metered && (hooks.enabled() || resume.is_some()) {
+        return Err(error(
+            "EXTRACT_API_CONFIG",
+            "同一请求不可同时使用两种记账方式。",
+        ));
+    }
     let source = SourceSession::open(project_path, import_id, &cfg.selection, &cfg.limits)?;
     let destination = project::check_components(output_path)?;
     if extraction_output::inside(&selected.path, source.root())? {
@@ -451,14 +461,23 @@ fn run_selected(
         .checked_add(1024)
         .ok_or_else(|| error("EXTRACT_BUDGET_STOP", "输入预留溢出。"))?;
     let reserved = input_reserved
-        .checked_add(cfg.limits.max_output_tokens)
+        .checked_add(if metered {
+            32_768
+        } else {
+            cfg.limits.max_output_tokens
+        })
         .ok_or_else(|| error("EXTRACT_BUDGET_STOP", "总预留溢出。"))?;
+    let policy = if metered {
+        "provider_usage_estimate_v2"
+    } else {
+        "request_utf8_bytes_plus_1024_v1"
+    };
     // Neither the selected credential value nor authorization headers enter DTOs.
     let request = json!({"schema_version":1,"producer":"api","provider":cfg.provider,"transport_mode":cfg.transport_mode,
         "request_id":request_id,"binding":source.binding,"units":source.units,"configured_model":cfg.model,
         "endpoint":cfg.endpoint,"request_strategy":strategy.version(),"config":{"path":selected.path.display().to_string(),"fingerprint":selected.fingerprint()},
         "credential_env":cfg.credential_env,"limits":cfg.limits,"budget":cfg.budget,
-        "reservation_policy":"request_utf8_bytes_plus_1024_v1","input_reserved_tokens":input_reserved,"reserved_tokens":reserved,
+        "reservation_policy":policy,"input_reserved_tokens":input_reserved,"reserved_tokens":reserved,
         "model_tokenizer":null,"request_body":{"sha256":sha256(&body),"byte_length":body.len()}});
     let request_bytes = encoded(&request)?;
     if credential_echo(&body, &bearer) || credential_echo(&request_bytes, &bearer) {
@@ -496,7 +515,9 @@ fn run_selected(
     let cancelled = Arc::new(AtomicBool::new(false));
     // Durable admission and candidate validation consume the original Unit/Run
     // deadline. Only the HTTP operation consumes the adapter's request timeout.
-    let preflight_timeout_ms = if hooks.enabled() {
+    let preflight_timeout_ms = if metered {
+        u64::MAX
+    } else if hooks.enabled() {
         hooks.timeout_ms(u64::MAX)
     } else {
         cfg.limits.timeout_ms
@@ -512,7 +533,7 @@ fn run_selected(
         "usage":{"network_attempts":0,"real_model_calls":0,
             "paid_calls":0,"price_usd":null,"model_tokenizer":null,
             "model_usage":null,"model_usage_status":"not_validated","input_reserved_tokens":input_reserved,"reserved_tokens":reserved,
-            "reservation_policy":"request_utf8_bytes_plus_1024_v1","request_utf8_bytes":body.len()},"response_receipt":null,
+            "reservation_policy":policy,"request_utf8_bytes":body.len()},"response_receipt":null,
         "errors":[],"artifacts":{}});
     let execution = (|| {
         hooks.prepared(&destination, &request)?;
@@ -526,7 +547,7 @@ fn run_selected(
                 "文本或结构化输出能力不足，或请求需要视觉输入；未调用。",
             ));
         }
-        if cfg.budget.max_requests == 0 || reserved > cfg.budget.max_total_tokens {
+        if !metered && (cfg.budget.max_requests == 0 || reserved > cfg.budget.max_total_tokens) {
             return Err(error(
                 "EXTRACT_BUDGET_STOP",
                 "单次请求次数或预留总量超过明确预算；未调用。",
@@ -551,15 +572,43 @@ fn run_selected(
         } else {
             cfg.limits.timeout_ms
         };
+        let mut ledger = cfg
+            .usage_ledger
+            .as_deref()
+            .map(BudgetAuthority::from_existing_ledger)
+            .transpose()?;
+        let key = BudgetAttemptKey {
+            run_id: "text-api".into(),
+            unit_id: request_id.clone(),
+            attempt_no: 1,
+            request_id: request_id.clone(),
+        };
         let transport_start = Instant::now();
-        let sent = extraction_api_transport::send(
-            &cfg.endpoint,
-            &bearer,
-            &body,
-            Duration::from_millis(http_timeout_ms),
-            cfg.limits.max_response_bytes as usize,
-            &check,
-        );
+        let sent = if let Some(authority) = ledger.as_mut() {
+            authority.reserve_metered(&BudgetRequest {
+                key: key.clone(),
+                request_sha256: sha256(&body),
+                reserved_tokens: reserved,
+            })?;
+            extraction_api_transport::send_with_start(
+                &cfg.endpoint,
+                bearer,
+                &body,
+                None,
+                cfg.limits.max_response_bytes as usize,
+                &|_| check(),
+                |check| authority.mark_metered_sent_if(&key, check),
+            )
+        } else {
+            extraction_api_transport::send(
+                &cfg.endpoint,
+                bearer,
+                &body,
+                Duration::from_millis(http_timeout_ms),
+                cfg.limits.max_response_bytes as usize,
+                &check,
+            )
+        };
         let elapsed_ms = u64::try_from(transport_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         if hooks.enabled() {
             control.replace(Control::new(hooks.timeout_ms(u64::MAX), cancelled.clone()));
@@ -570,12 +619,17 @@ fn run_selected(
                 // An outer transport error happens before its network counter
                 // can become one. Persist that evidence before exposing a
                 // final zero-attempt report to the scheduler.
-                if hooks.enabled() {
+                if hooks.enabled() || metered {
                     report["response_receipt"] =
                         json!({"sha256":sha256(&[]),"byte_length":0,"omission_reason":null});
                     let receipt = crate::request_budget_model::TransportReceipt {
                         schema_version: 1,
-                        producer: "synthetic_api_transport_receipt".into(),
+                        producer: if metered {
+                            "text_api_transport_receipt"
+                        } else {
+                            "synthetic_api_transport_receipt"
+                        }
+                        .into(),
                         request_id: request_id.clone(),
                         http_status: None,
                         http_request_id: None,
@@ -591,6 +645,16 @@ fn run_selected(
                         elapsed_ms,
                     };
                     save_transport(&mut output, &receipt)?;
+                    if let Some(authority) = ledger.as_mut() {
+                        authority.settle(
+                            &key,
+                            &BudgetSettlement {
+                                network_attempts: 0,
+                                usage: None,
+                                receipt_sha256: sha256(&output.read("transport-receipt.json")?),
+                            },
+                        )?;
+                    }
                     output.verify()?;
                     hooks.transport_saved(&destination, &receipt)?;
                 }
@@ -617,10 +681,15 @@ fn run_selected(
         if !unsafe_header && !unsafe_body && receipt.attempts > 0 {
             output.add("response.bin", &receipt.body)?;
         }
-        if hooks.enabled() {
+        if hooks.enabled() || metered {
             let transport = crate::request_budget_model::TransportReceipt {
                 schema_version: 1,
-                producer: "synthetic_api_transport_receipt".into(),
+                producer: if metered {
+                    "text_api_transport_receipt"
+                } else {
+                    "synthetic_api_transport_receipt"
+                }
+                .into(),
                 request_id: request_id.clone(),
                 http_status: receipt.status,
                 http_request_id: if unsafe_header || unsafe_body {
@@ -652,6 +721,32 @@ fn run_selected(
                 elapsed_ms,
             };
             save_transport(&mut output, &transport)?;
+            if let Some(authority) = ledger.as_mut() {
+                let usage = (receipt.complete && !unsafe_header && !unsafe_body)
+                    .then(|| {
+                        extraction_api_wire::response_metadata_with_strategy(
+                            &receipt.body,
+                            strategy,
+                        )
+                        .ok()
+                    })
+                    .flatten()
+                    .and_then(|meta| {
+                        Some(BudgetUsage {
+                            input_tokens: meta.usage["input_tokens"].as_u64()?,
+                            output_tokens: meta.usage["output_tokens"].as_u64()?,
+                            total_tokens: meta.usage["total_tokens"].as_u64()?,
+                        })
+                    });
+                authority.settle(
+                    &key,
+                    &BudgetSettlement {
+                        network_attempts: receipt.attempts,
+                        usage,
+                        receipt_sha256: sha256(&output.read("transport-receipt.json")?),
+                    },
+                )?;
+            }
             output.verify()?;
             hooks.transport_saved(&destination, &transport)?;
         }
@@ -673,12 +768,14 @@ fn run_selected(
                     report["usage"]["raw_model_usage"] = raw_usage;
                 }
                 report["usage"]["model_usage_status"] = json!("validated");
-                if !usage_within_budget(
-                    &metadata.usage,
-                    input_reserved,
-                    cfg.limits.max_output_tokens,
-                    cfg.budget.max_total_tokens,
-                ) {
+                if !metered
+                    && !usage_within_budget(
+                        &metadata.usage,
+                        input_reserved,
+                        cfg.limits.max_output_tokens,
+                        cfg.budget.max_total_tokens,
+                    )
+                {
                     return Err(error(
                         "EXTRACT_BUDGET_STOP",
                         "已验证的实际模型用量超过输入预留、输出限制或总预算；不再调用。",
