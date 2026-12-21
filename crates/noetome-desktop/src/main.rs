@@ -199,7 +199,7 @@ async fn compile_control(
     let state = state.inner().clone();
     workbench_blocking(move || match action {
         CompileControl::Legacy(action) => {
-            if action == "retry" {
+            if action == "retry" || action.starts_with("retry:") {
                 let policy = state.compile_policy(Path::new(&project), &run_id)?;
                 if let Some(reason) = policy["blocked"].as_str() {
                     return Err(reason.to_owned());

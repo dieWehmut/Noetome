@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { CompileRun } from "./compileTypes";
 
 const size = 12;
-type Row = { unit_id: string; source_id: string; page_number: number; codes: string[] };
+type Row = { unit_id: string; request_id?: string; source_id: string; page_number: number; codes: string[] };
 type Batch = { schema_version: number; run_id: string; kind: string; limit: number; offset: number; total: number; items: Row[] };
 
 function explain(code: string) {
@@ -28,12 +28,13 @@ function checked(data: Batch, run: CompileRun, offset: number) {
     if (!src || !row.unit_id || !Array.isArray(row.codes) || !row.codes.every(code => typeof code === "string") ||
         !Number.isSafeInteger(n) || n < 1 || n > src.physical_pages ||
         (src.page_ranges && !src.page_ranges.some(r => n >= r.start_page && n <= r.end_page))) throw Error();
-    return { id: row.unit_id, page: n, title: run.sources.length > 1 ? src.display_name : "",
+    return { id: row.unit_id, request: row.request_id, page: n, title: run.sources.length > 1 ? src.display_name : "",
       text: row.codes.length ? row.codes.map(explain).join("，") : explain("") };
   });
 }
 
-export default function GuideFailures({project, run, visible}: {project: string; run: CompileRun; visible: boolean}) {
+type Props = { project: string; run: CompileRun; visible: boolean; retry?: (unit:string,request:string) => void };
+export default function GuideFailures({project, run, visible, retry}: Props) {
   const [open, setOpen] = useState(false);
   const [start, setStart] = useState(0);
   const [reload, setReload] = useState(0);
@@ -53,13 +54,15 @@ export default function GuideFailures({project, run, visible}: {project: string;
     {open && <div className="g-stack">
       {page?.key !== key ? <p role="status">正在核对原页…</p> : page.rows === null ?
         <p role="alert">暂时无法核对任务记录。<button className="g-link" onClick={() => setReload(n => n+1)}>重新读取</button></p> :
-        <ul>{page.rows.map(row => <li key={row.id}>{row.title} 第 {row.page} 页 · {row.text}</li>)}</ul>}
+        <ul>{page.rows.map(row => <li key={row.id}>{row.title} 第 {row.page} 页 · {row.text}
+          {retry && row.request && <button className="g-link" type="button" onClick={() => retry(row.id,row.request!)}>单独排队</button>}
+        </li>)}</ul>}
       {run.units_failed > size && <div className="g-actions">
         <button className="g-button" disabled={!offset} onClick={() => setStart(offset-size)}>上一组</button>
         <span>{offset+1}–{Math.min(offset+size,run.units_failed)} / {run.units_failed}</span>
         <button className="g-button" disabled={offset+size >= run.units_failed} onClick={() => setStart(offset+size)}>下一组</button>
       </div>}
-      <p className="g-muted">此处只读取当前失败记录，不会再次调用模型。请按 PDF 物理页码核对。</p>
+      <p className="g-muted">请按 PDF 物理页码核对。{retry ? "可以逐个排队，确认继续整理后才会调用模型。" : "查看记录不会调用模型。"}</p>
     </div>}
   </details>;
 }

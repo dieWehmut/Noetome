@@ -46,13 +46,16 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
       </div>}
       {active && <p className="g-muted">请保持应用开启。暂停会保留已完成的内容，尚未结算的请求单独记账。</p>}
     </section>}
-    {run.units_failed > 0 && <GuideFailures project={project} run={run} visible={visible} />}
+    {run.units_failed > 0 && <GuideFailures project={project} run={run} visible={visible}
+      retry={!active && allowed && !run.error && run.bound_provider?.metered && run.stage === "finished" &&
+        (run.status === "needs_review" || run.status === "queued") ? (unit,request) => void c.control("retry",{unit,request}) : undefined} />}
     {stopped ? <section role="alert" className="g-warn">
       <strong>{block}</strong>
       {run.error && <p>{run.error.message}</p>}
       {run.budget && run.budget.remaining_tokens > 0 && <p>停机时使用的是旧任务规则。账本仍有余额，已保存的草稿可以阅读和导出。</p>}
     </section> : run.error && <p role="alert" className="g-warn">{run.error.message}</p>}
     {run.pending_ocr_pages > 0 && <p className="g-muted">本任务按建立时的资料版本统计待识别页。最新 OCR 进度请到「资料」查看。</p>}
+    {!active && run.status === "queued" && run.stage === "finished" && <p className="g-muted" role="status">已排队 {run.units_total-run.units_confirmed-run.units_failed} 个片段，尚未发送。确认后只处理已排队的部分。</p>}
     {showPolicy && <>
       {block && run.budget && (!finished || retry) && <p className="g-warn">{block}</p>}
       <div className="g-actions">

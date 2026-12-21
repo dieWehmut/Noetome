@@ -1719,6 +1719,47 @@ impl Store {
         }
         Ok(())
     }
+    /// Queue the exact displayed failure. Never clear a service error, resume
+    /// an active/paused run, or turn a stale selection into a second request.
+    pub(super) fn retry_unit(
+        &self,
+        run_id: &str,
+        unit: &str,
+        request: &str,
+    ) -> Result<(), ProjectError> {
+        uuid(unit)?;
+        uuid(request)?;
+        let tx = self.transaction()?;
+        ensure_resumable(&tx, run_id, "已取消运行不能重试。")?;
+        if !self.config_in(&tx, run_id)?.metered() {
+            return Err(error(
+                "COMPILE_CONTROL",
+                "旧任务请保留原记录，按需新建任务。",
+            ));
+        }
+        self.verify_no_requests(&tx, run_id, None)?;
+        let changed=tx.execute(
+            "UPDATE units SET status='pending' WHERE run_id=?1 AND unit_id=?2 AND status='failed'
+             AND EXISTS (SELECT 1 FROM runs WHERE run_id=?1 AND stage='finished'
+               AND status IN ('needs_review','queued') AND error_code IS NULL
+               AND cancel_requested=0 AND pause_requested=0)
+             AND EXISTS (SELECT 1 FROM attempts a WHERE a.run_id=?1 AND a.unit_id=?2
+               AND a.request_id=?3 AND a.state='failed' AND a.attempt_no=(
+                  SELECT max(attempt_no) FROM attempts WHERE run_id=?1 AND unit_id=?2))",
+            params![run_id,unit,request]).map_err(db)?;
+        if changed != 1 {
+            return Err(error(
+                "COMPILE_CONTROL",
+                "该片段状态已变化，请刷新后重新选择。",
+            ));
+        }
+        initialize_failure_run(&tx, run_id)?;
+        clear_failures(&tx, run_id)?;
+        tx.execute("UPDATE runs SET status='queued' WHERE run_id=?1", [run_id])
+            .map_err(db)?;
+        tx.commit().map_err(db)
+    }
+
     pub(super) fn retry_failed(&self, run_id: &str) -> Result<(), ProjectError> {
         self.run_directory(run_id)?;
         let tx = self.transaction()?;
@@ -3102,7 +3143,8 @@ fn failed_units(
             return Err(invalid("失败片段与固定页不一致。"));
         }
         let mut codes = BTreeSet::new();
-        if let Some(request) = row.get::<_, Option<String>>(5).map_err(db)? {
+        let latest = row.get::<_, Option<String>>(5).map_err(db)?;
+        if let Some(request) = &latest {
             let mut matching = issues
                 .query(params![
                     run,
@@ -3120,7 +3162,7 @@ fn failed_units(
                 }
             }
         }
-        items.push(json!({"source_id":unit.source_id,"page_number":unit.page_number,"unit_id":unit.unit_id,"codes":codes}));
+        items.push(json!({"source_id":unit.source_id,"page_number":unit.page_number,"unit_id":unit.unit_id,"request_id":latest,"codes":codes}));
     }
     Ok(
         json!({"schema_version":1,"run_id":run,"kind":"failed_units","offset":offset,"limit":limit,"total":total,"items":items}),

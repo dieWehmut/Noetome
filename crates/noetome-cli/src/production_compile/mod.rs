@@ -212,6 +212,13 @@ pub fn control(project: &Path, run_id: &str, action: &str) -> Result<RunSummary,
             let _lease = store.lease(run_id)?;
             store.retry_failed(run_id)?;
         }
+        item if item.starts_with("retry:") => {
+            let (unit, request) = item["retry:".len()..]
+                .split_once(':')
+                .ok_or_else(|| error("COMPILE_CONTROL", "请选择一个仍未成功的请求。"))?;
+            let _lease = store.lease(run_id)?;
+            store.retry_unit(run_id, unit, request)?;
+        }
         _ => {
             return Err(error(
                 "COMPILE_CONTROL",

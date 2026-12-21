@@ -1418,6 +1418,61 @@ fn malformed_late_atom_and_edited_originals_do_not_leave_partial_ir() {
 }
 
 #[test]
+fn selective_retry_requires_a_current_pair_and_only_queues_that_unit() {
+    let mut fixture = Fixture::new(&[
+        ("First authored unit.", "text_ready"),
+        ("Second authored unit.", "text_ready"),
+    ]);
+    fixture.config = fixture.config.with_metering();
+    let (store, run) = fixture.run();
+    let units = fixture.prepare_all(&store, &run);
+    let _budget = fixture.authority();
+    let fail = |unit: &Unit| {
+        let request = Uuid::new_v4().to_string();
+        store
+            .begin_attempt(&run, unit, &request, &"a".repeat(64))
+            .unwrap();
+        store
+            .mark_unit_failed(&run, &unit.unit_id, "COMPILE_NO_ATOMS", "empty response")
+            .unwrap();
+        request
+    };
+    let first = fail(&units[0]);
+    let other = fail(&units[1]);
+    let action = |u: &Unit, r: &str| {
+        super::super::control(&fixture.project, &run, &format!("retry:{}:{r}", u.unit_id))
+    };
+    assert!(action(&units[0], &first).is_err());
+    super::super::finish_run(&store, &run).unwrap();
+    let list = store.query(&run, "failed_units", 0, 10, "").unwrap();
+    assert_eq!(list["items"][0]["request_id"], first);
+    assert!(action(&units[0], &other).is_err());
+    let queued = action(&units[0], &first).unwrap();
+    assert_eq!(
+        (queued.units_failed, queued.attempts, queued.units_confirmed),
+        (1, 2, 0)
+    );
+    assert_eq!(queued.status, "queued");
+    assert!(action(&units[0], &first).is_err());
+    assert_eq!(
+        store.next_unit(&run).unwrap().unwrap().unit_id,
+        units[0].unit_id
+    );
+    let latest = fail(&units[0]);
+    super::super::finish_run(&store, &run).unwrap();
+    assert!(action(&units[0], &first).is_err());
+    let guard = store.lease(&run).unwrap();
+    assert!(action(&units[0], &latest).is_err());
+    drop(guard);
+    store
+        .set_error(&run, "COMPILE_SERVICE_STOP", "stop")
+        .unwrap();
+    assert!(action(&units[0], &latest).is_err());
+    store.cancel(&run).unwrap();
+    assert!(action(&units[0], &latest).is_err());
+}
+
+#[test]
 fn failed_units_follow_the_latest_attempt_and_never_expose_response_text() {
     let mut fixture = Fixture::new(&[("Diffusion text.", "text_ready")]);
     fixture.config = fixture.config.clone().with_metering();

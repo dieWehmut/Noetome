@@ -12,8 +12,11 @@ function isGuideBinding(value: unknown): value is GuideBinding {
   return text(item.run_id) && text(item.service) && text(item.mode) && text(item.model)
     && (item.blocked === null || text(item.blocked))
     && (item.reasoning_effort === null || typeof item.reasoning_effort === "string")
-    && typeof item.timeout_ms === "number" && Number.isFinite(item.timeout_ms) && item.timeout_ms > 0
-    && typeof item.output_tokens === "number" && Number.isFinite(item.output_tokens) && item.output_tokens > 0;
+    && (item.metered === undefined || typeof item.metered === "boolean")
+    && (item.metered === true
+      ? item.timeout_ms === 0 && item.output_tokens === 0
+      : typeof item.timeout_ms === "number" && Number.isSafeInteger(item.timeout_ms) && item.timeout_ms > 0
+        && typeof item.output_tokens === "number" && Number.isSafeInteger(item.output_tokens) && item.output_tokens > 0);
 }
 export default function useGuidePolicy(project: string, runId: string, enabled: boolean) {
   const [attempt, setAttempt] = useState(0);

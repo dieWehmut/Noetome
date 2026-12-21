@@ -54,9 +54,10 @@ async (page) => {
           unresolved_pages: 2, pending_ocr_pages: 0, units_total: 0, units_failed: 0, units_confirmed: 0, concepts: 0,
           evidence: 0, atoms: 0, attempts: 0, has_recoverable_attempt: false, bound_provider: bound, budget, error: null,
         });
-        if (cmd === "compile_policy") return { ...bound, ...limits, run_id: runId, blocked: null,
+        if (cmd === "compile_policy") return { ...bound, ...limits, ...(run.bound_provider.metered ? {metered:true,timeout_ms:0,output_tokens:0} : {}), run_id: runId, blocked: null,
           model: mock.wrongPolicy ? "a-different-model" : bound.model };
         if (cmd === "compile_control") {
+          if (args.action === "retry:empty:latest" && run.bound_provider.metered) return save({...run,status:"queued",units_failed:0,failed_pages:0,retryable_units:0});
           if (args.action !== "pause") throw Error("unexpected control");
           const paused = save({ ...run, status: "paused", pause_revision: run.pause_revision + 1 });
           if (mock.release) { mock.release(paused); mock.release = null; }
@@ -70,7 +71,7 @@ async (page) => {
         }
         if (cmd === "compile_query" && args.kind === "failed_units") {
           return {schema_version:1,run_id:runId,kind:args.kind,limit:args.limit,offset:0,total:1,
-            items:[{unit_id:"empty",source_id:id,page_number:5,codes:["COMPILE_NO_ATOMS"]}]};
+            items:[{unit_id:"empty",request_id:"latest",source_id:id,page_number:5,codes:["COMPILE_NO_ATOMS"]}]};
         }
         if (cmd === "compile_query") {
           const items = args.kind === "atoms" && run?.atoms ? [claim] : [];
@@ -187,6 +188,21 @@ async (page) => {
   check(sameProject.length === 1 && sameProject[0].project === "C:\\synthetic\\demo" &&
     !(await calls("project_create_in_parent")).length && !(await calls("compile_run")).length,
     "existing project rapid double click imports once without creating or sending");
+  await page.evaluate(() => {
+    const m=window.guideTest, prev=m.load();
+    m.save({...prev,status:"needs_review",stage:"finished", error:null, failed_pages:1, retryable_units:1, units_failed:1,units_confirmed:1,units_total:2,
+      attempts:2,unprepared_pages:0,bound_provider:{...prev.bound_provider,metered:true},
+      budget:{...prev.budget,stopped:true,remaining_tokens:0}});
+  });
+  await page.reload(); await guide.locator(".g-item").click();
+  await guide.getByText(/输出长度由模型服务决定/).waitFor();
+  await guide.getByText(/查看未生成内容的片段/).click();
+  await btn("单独排队").click();
+  await guide.getByText(/已排队 1 个片段/).waitFor();
+  const retry = await calls("compile_control");
+  check(retry.length===1 && retry[0].action==="retry:empty:latest" && !(await calls("compile_run")).length,
+    "selective queue binds exact failure and never sends");
+  check(await btn("确认继续整理").isEnabled(), "new task can continue when old allowance is exhausted");
   check(errors.length === 0, "no browser exceptions");
   return {passed:checks.length,failed:0,checks};
 }

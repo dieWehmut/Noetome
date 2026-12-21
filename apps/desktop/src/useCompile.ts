@@ -167,12 +167,13 @@ export default function useCompile(project: ProjectSummary | null) {
       if (current()) void refresh();
     }
   }
-  function control(action: CompileControl) {
+  function control(action: CompileControl, single?: {unit: string; request: string}) {
     const id = selected?.run_id;
     return operation(action, async () => {
       if (!id) return;
       if (selected && isCompileBudgetStopped(selected)) { setError(compileBlockReason(selected)); return; }
-      const result = await invoke<CompileRun>("compile_control", { project: projectPath, runId: id, action });
+      const command = action === "retry" && single ? `retry:${single.unit}:${single.request}` : action;
+      const result = await invoke<CompileRun>("compile_control", { project: projectPath, runId: id, action: command });
       if (current()) {
         if (result.run_id !== id) throw new Error("DESKTOP_COMPILE_BINDING：控制返回了其他任务。");
         acceptRun(result);
