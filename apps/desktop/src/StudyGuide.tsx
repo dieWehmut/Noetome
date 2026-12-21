@@ -7,7 +7,7 @@ import type { CompileWorkbench } from "./useCompile";
 import type { CorpusPreflight } from "./corpusTypes";
 import type { CompileScope } from "./compileTypes";
 import { localError, type ProjectSummary } from "./workbenchTypes";
-import { isCompileActive } from "./compileTypes";
+import { isCompileActive, stoppedWithDraft } from "./compileTypes";
 import { projectSuggestion } from "./guideFilename";
 import GuidePick from "./GuidePick";
 import GuideFile from "./GuideFile";
@@ -152,7 +152,7 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
     <div ref={header} tabIndex={-1} className="g-head">
       {activeView.step !== "home" && <>
         <button className="g-link" aria-label="返回工作台" disabled={busy} onClick={goHome}>返回工作台</button>
-        <GuideSteps step={activeView.step}/>
+        <GuideSteps step={activeView.step === "run" && run && !runBusy && run.atoms > 0 && (stoppedWithDraft(run) || run.status === "needs_review" || run.status === "completed") ? "read" : activeView.step}/>
       </>}
     </div>
     {action && <p className="g-muted" role="status">{action}</p>}

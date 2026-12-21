@@ -1,5 +1,5 @@
 import AppIcon from "./AppIcon";
-import { compileStatusLabel, type CompileRun } from "./compileTypes";
+import { draftStatusLabel, stoppedWithDraft, type CompileRun } from "./compileTypes";
 
 export default function GuideResult({ run, onRead, onExport, onDetails, busy }: { run: CompileRun; onRead: () => void; onExport: () => void; onDetails: () => void; busy: boolean }) {
   const hasDrafts = run.atoms > 0;
@@ -18,12 +18,13 @@ export default function GuideResult({ run, onRead, onExport, onDetails, busy }: 
     <section className="g-panel" aria-labelledby="guide-result-title" aria-busy={busy || undefined}>
       <div className="g-between">
         <h2 id="guide-result-title">整理结果</h2>
-        <span className="g-tag">{compileStatusLabel[run.status] ?? "状态未知"}</span>
+        <span className="g-tag">{draftStatusLabel(run)}</span>
       </div>
       <div className="g-stack">
         {hasDrafts ? (
           <>
             <p className="g-muted">AI 草稿仅核对了引文位置，请对照原文确认含义与完整性。</p>
+            {stoppedWithDraft(run) && <p role="status">全部 {run.units_total} 个片段均已尝试，{run.units_confirmed} 个生成了草稿。最后连续 5 个片段没有可用要点，系统已停止发送。无需重跑即可阅读和导出。</p>}
             <div className="g-row" aria-label="结果统计">
               <span className="g-tag">{run.atoms} 条草稿</span>
               <span className="g-tag">{run.evidence} 条可定位证据</span>
@@ -36,7 +37,7 @@ export default function GuideResult({ run, onRead, onExport, onDetails, busy }: 
         {partial && <div className="g-warn">
           {flagged > 0 && <p>有 {flagged} 页仍需核对，请留意版式、图表或未处理的内容。</p>}
           {rejected > 0 && <p>{rejected} 条候选被驳回，未纳入结果。</p>}
-          {failedUnits > 0 && <p>{failedUnits} 个片段处理失败，相关内容可能缺失。</p>}
+          {failedUnits > 0 && <p>{failedUnits} 个片段未生成可用要点，相关内容可能缺失。</p>}
         </div>}
         {hasDrafts && exportReason && <p className="g-muted" id="guide-result-export-hint">{exportReason}</p>}
         <div className="g-actions">

@@ -94,6 +94,12 @@
 .g-panel { padding: 22px 26px; border: 1px solid var(--line); background: var(--surface); border-radius: 14px; display: flex; flex-direction: column; gap: 16px; }
 .g-panel .g-panel { border: 0; border-radius: 0; padding: 22px 0 2px; border-top: 1px solid var(--line); }
 .g-stack > .g-stack { gap: 7px; }
+.g-failures > summary, .g-failure-detail > summary { cursor: pointer; color: var(--primary); font-size: 14px; }
+.g-failures[open] > summary, .g-failure-detail[open] > summary { margin-bottom: 12px; }
+.g-failures ul { list-style: none; padding: 0; margin: 0; font-size: 14px; }
+.g-failures li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; border-bottom: 1px solid var(--line); padding: 5px 0; }
+.g-failures li .g-link { flex-shrink: 0; padding: 5px 10px; background: var(--wash); }
+.g-failure-detail { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
 .g-label { display: block; font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
 .g-muted { color: var(--muted); font-size: 13px; }
 .g-path { font-size: 13px; color: var(--muted); user-select: text; overflow-wrap: anywhere; }

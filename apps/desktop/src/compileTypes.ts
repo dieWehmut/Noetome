@@ -39,6 +39,18 @@ export const compileStatusLabel: Record<string, string> = {
   budget_stop: "用量超限，已停止", budget_stopped: "用量超限，已停止", ready: "处理结束，知识待核验",
   interrupted: "运行已中断，可检查并继续", succeeded: "处理结束，知识待核验",
 };
+/** The last request can stop after all fragments were attempted. Keep its
+ * error and failure counters; they are independent of the readable draft. */
+export function stoppedWithDraft(run: CompileRun) {
+  return run.status === "failed" && run.error?.code === "COMPILE_UNIT_FAILURES" &&
+    run.atoms > 0 && run.evidence > 0 && run.units_confirmed > 0 && run.units_failed > 0 &&
+    run.unprepared_pages === 0 && run.units_total === run.units_confirmed + run.units_failed &&
+    !run.has_recoverable_attempt;
+}
+export function draftStatusLabel(run: CompileRun) {
+  if (stoppedWithDraft(run)) return "请求已停止 · 草稿可读";
+  return compileStatusLabel[run.status] || "状态待确认";
+}
 export function isCompileActive(run: CompileRun | null) { return !!run && ["running", "preparing"].includes(run.status); }
 export function compileNeedsRetry(run: CompileRun | null) { return run?.error != null; }
 export function isCompileBudgetStopped(run: CompileRun) {

@@ -39,7 +39,7 @@ export default function GuideFailures({project, run, visible, retry}: Props) {
   const [start, setStart] = useState(0);
   const [reload, setReload] = useState(0);
   const offset = start < run.units_failed ? start : 0;
-  const key = JSON.stringify([project,run.run_id,run.units_failed,run.attempts,offset,reload]);
+  const key = JSON.stringify([project,run.run_id,run.units_failed,offset,reload]);
   const [page, setPage] = useState<{key:string; rows:ReturnType<typeof checked> | null} | null>(null);
   useEffect(() => {
     if (!open || !visible) return;
@@ -49,12 +49,12 @@ export default function GuideFailures({project, run, visible, retry}: Props) {
       .catch(() => { if (keep) setPage({key,rows:null}); });
     return () => { keep = false; };
   }, [key, open, visible]);
-  return <details className="g-panel" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="g-link">查看未生成内容的片段（{run.units_failed}）</summary>
+  return <details className="g-panel g-failures" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>查看未生成内容的片段（{run.units_failed}）</summary>
     {open && <div className="g-stack">
-      {page?.key !== key ? <p role="status">正在核对原页…</p> : page.rows === null ?
+      {page?.key !== key ? <p role="status" style={{minHeight: Math.min(size,run.units_failed-offset) * 40}}>正在核对原页…</p> : page.rows === null ?
         <p role="alert">暂时无法核对任务记录。<button className="g-link" onClick={() => setReload(n => n+1)}>重新读取</button></p> :
-        <ul>{page.rows.map(row => <li key={row.id}>{row.title} 第 {row.page} 页 · {row.text}
+        <ul>{page.rows.map(row => <li key={row.id}><span>{row.title} 第 {row.page} 页 · {row.text}</span>
           {retry && row.request && <button className="g-link" type="button" onClick={() => retry(row.id,row.request!)}>单独排队</button>}
         </li>)}</ul>}
       {run.units_failed > size && <div className="g-actions">

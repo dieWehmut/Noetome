@@ -56,6 +56,18 @@ class GuideBudgetTest(unittest.TestCase):
         run = make_run(has_recoverable_attempt=True, error={"code": "COMPILE_BUDGET_STOP", "message": "预算超限"})
         self.assert_budget_blocked(run)
 
+    def test_stopped_batch_is_not_a_whole_job_failure_when_the_draft_is_readable(self):
+        run = make_run(status="failed", stage="extracting", units_total=157, units_failed=23,
+                       units_confirmed=134, unprepared_pages=0, atoms=589, evidence=965,
+                       error={"code":"COMPILE_UNIT_FAILURES","message":"five attempts"})
+        self.assertTrue(call("stoppedWithDraft", run)["value"])
+        self.assertEqual(call("draftStatusLabel", run)["value"], "请求已停止 · 草稿可读")
+        self.assertTrue(call("compileNeedsRetry", run)["value"])
+        for changed in ({"status":"cancelled"},{"status":"running"},{"units_confirmed":133},
+                        {"unprepared_pages":1},{"atoms":0},{"evidence":0},
+                        {"has_recoverable_attempt":True},{"error":{"code":"COMPILE_SERVICE_STOP"}}):
+            self.assertFalse(call("stoppedWithDraft", {**run,**changed})["value"])
+
     def test_metered_uses_the_same_ledger_without_enforcing_legacy_balance(self):
         run = make_run(budget={"remaining_tokens": 0, "stopped": True})
         run["bound_provider"]["metered"] = True

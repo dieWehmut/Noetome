@@ -217,6 +217,21 @@ async (page) => {
   await page.locator("#guide-receipt-path").waitFor();
   check((await calls("compile_read_export")).at(-1).includeOriginal===true && !(await calls("compile_run")).length,
     "attaching a complete source uses the local export only");
+  await page.evaluate(() => {
+    const m=window.guideTest, prev=m.load();
+    m.save({...prev,status:"failed",stage:"extracting",units_total:6,units_confirmed:1,units_failed:5,
+      retryable_units:5,unprepared_pages:0,error:{code:"COMPILE_UNIT_FAILURES",message:"连续五个没有候选"}});
+  });
+  await page.reload();await guide.locator(".g-item").click();
+  await guide.getByText("请求已停止 · 草稿可读").waitFor();
+  const actionRect=await btn("阅读草稿").boundingBox();
+  check(!!actionRect && actionRect.y > 0 && actionRect.y+actionRect.height<800 &&
+    !(await guide.getByText("发送前确认",{exact:true}).count()) && !(await btn("确认继续整理").count()),
+    "drained batch failure keeps the readable result in the first viewport");
+  await guide.getByText("查看停止原因").click();
+  await guide.getByText(/COMPILE_UNIT_FAILURES/).waitFor();
+  check(!(await calls("compile_run")).length && !(await calls("compile_control")).length,
+    "last stop stays inspectable without resubmitting the completed queue");
   check(errors.length === 0, "no browser exceptions");
   return {passed:checks.length,failed:0,checks};
 }

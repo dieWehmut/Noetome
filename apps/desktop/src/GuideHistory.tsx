@@ -1,5 +1,5 @@
 import AppIcon from "./AppIcon";
-import { compileStatusLabel, type CompileRun } from "./compileTypes";
+import { draftStatusLabel, type CompileRun } from "./compileTypes";
 import type { CorpusSource } from "./corpusTypes";
 import { runRange } from "./guideRange";
 import { parseProgress } from "./guideProgress";
@@ -30,7 +30,7 @@ export default function GuideHistory({ runs, sources, onRun, onSource, onAll, di
   const entries: Entry[] = [
     ...runs.map((run): Entry => ({
       key: `run-${run.run_id}`, at: timeOf(run.created_at), icon: "compose", title: runTitle(run), detail: runDetail(run),
-      extra: runCounts(run), status: compileStatusLabel[run.status] || "状态待确认", progress: null, select: () => onRun(run.run_id),
+      extra: runCounts(run), status: draftStatusLabel(run), progress: null, select: () => onRun(run.run_id),
     })),
     ...sources.filter((source) => !used.has(source.source_id)).map((source): Entry => {
       const { done, total, message } = parseProgress(source);

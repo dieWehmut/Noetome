@@ -1,5 +1,5 @@
 import type { CompileWorkbench } from "./useCompile";
-import { compileBlockReason, compileBudgetAllowsWork, compileNeedsRetry, isCompileActive, isCompileBudgetStopped, type CompileRun } from "./compileTypes";
+import { compileBlockReason, compileBudgetAllowsWork, compileNeedsRetry, isCompileActive, isCompileBudgetStopped, stoppedWithDraft, type CompileRun } from "./compileTypes";
 import { bindingProblem } from "./guideBinding";
 import GuideMeter from "./GuideMeter";
 import GuidePolicy from "./GuidePolicy";
@@ -30,14 +30,23 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
   const title = run.sources[0]?.display_name ?? "整理任务";
   const hasResult = finished || cancelled || stopped || run.units_failed > 0 || run.atoms > 0;
 
+  const stoppedAfterLast = stoppedWithDraft(run);
+  const resultFirst = !active && run.atoms > 0 && (finished || stoppedAfterLast || stopped || cancelled);
+  const result = !active && hasResult && <GuideResult run={run} onRead={onRead} onExport={onExport}
+    onDetails={onDetails} busy={!!c.busy} />;
+
   return <>
-    {!active && showPolicy && <>
+    {resultFirst && <>
+      <div className="g-between"><h2>{title}</h2><span className="g-muted">物理页 {runRange(run)}</span></div>
+      {result}
+    </>}
+    {showPolicy && !resultFirst && <>
       {policy ? <GuidePolicy run={run} policy={policy} /> :
         busy && <p role="status" className="g-muted">正在核对服务与用量记录…</p>}
       {problem && <p role="alert" className="g-error">{problem}</p>}
       {!problem && !busy && !run.budget && <p className="g-muted" role="status">正在读取原账本…</p>}
     </>}
-    {(active || resume || !showPolicy) && <section className="g-panel g-stack">
+    {!resultFirst && (active || resume || !showPolicy) && <section className="g-panel g-stack">
       <div className="g-between"><h2>{title}</h2><span className="g-muted">物理页 {runRange(run)}</span></div>
       <GuideMeter progress={runProgress(run)} active={active} />
       {active && <div className="g-between">
@@ -53,11 +62,15 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
       <strong>{block}</strong>
       {run.error && <p>{run.error.message}</p>}
       {run.budget && run.budget.remaining_tokens > 0 && <p>停机时使用的是旧任务规则。账本仍有余额，已保存的草稿可以阅读和导出。</p>}
-    </section> : run.error && <p role="alert" className="g-warn">{run.error.message}</p>}
+    </section> : stoppedAfterLast ? <details className="g-failure-detail"><summary>查看停止原因</summary>
+      <p>{run.error?.code} · {run.error?.message}</p></details>
+      : run.error && <p role="alert" className="g-warn">{run.error.message}</p>}
     {run.pending_ocr_pages > 0 && <p className="g-muted">本任务按建立时的资料版本统计待识别页。最新 OCR 进度请到「资料」查看。</p>}
     {!active && run.status === "queued" && run.stage === "finished" && <p className="g-muted" role="status">已排队 {run.units_total-run.units_confirmed-run.units_failed} 个片段，尚未发送。确认后只处理已排队的部分。</p>}
     {showPolicy && <>
-      {block && run.budget && (!finished || retry) && <p className="g-warn">{block}</p>}
+      {resultFirst && (problem ? <p className="g-muted">重新排队前需要核对服务。{problem}</p> :
+        policy && <p className="g-muted">{policy.model} · {policy.metered ? "输出长度由模型服务决定。" : "沿用已保存的服务设置。"}重新排队不发送，确认后才会调用服务，可能再次计费。</p>)}
+      {!resultFirst && block && run.budget && (!finished || retry) && <p className="g-warn">{block}</p>}
       <div className="g-actions">
         {!finished && !compileNeedsRetry(run) &&
           <button className="g-button g-primary" disabled={!allowed || !!block}
@@ -71,7 +84,6 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
       </div>
     </>}
     {c.error && <p className="g-error" role="alert">{c.error}</p>}
-    {!active && hasResult && <GuideResult run={run} onRead={onRead} onExport={onExport}
-      onDetails={onDetails} busy={!!c.busy} />}
+    {!resultFirst && result}
   </>;
 }
