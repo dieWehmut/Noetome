@@ -68,6 +68,10 @@ async (page) => {
           return save({ ...run, status: "needs_review", stage: "finished", units_total: 2, units_confirmed: 2, ir_revision: 3,
             prepared_pages: 2, unprepared_pages: 0, unresolved_pages: 1, attempts: 2, atoms: 1, concepts: 1, evidence: 1 });
         }
+        if (cmd === "compile_query" && args.kind === "failed_units") {
+          return {schema_version:1,run_id:runId,kind:args.kind,limit:args.limit,offset:0,total:1,
+            items:[{unit_id:"empty",source_id:id,page_number:5,codes:["COMPILE_NO_ATOMS"]}]};
+        }
         if (cmd === "compile_query") {
           const items = args.kind === "atoms" && run?.atoms ? [claim] : [];
           return { schema_version: 1, run_id: args.runId, kind: args.kind, limit: args.limit, offset: args.offset, total: items.length, items };
@@ -158,9 +162,12 @@ async (page) => {
     opened.every(s => s.receipt === "b".repeat(64) && s.runId === "test-saved-run"), "only the active receipt may launch a reading target");
   check((await calls("compile_run")).length === sends, "publishing again and opening notes never send a model request");
   await btn("返回草稿").click(); await btn("返回任务").click(); await btn("返回工作台").click();
-  await page.evaluate(() => {const m=window.guideTest; m.save({...m.load(),status:"budget_stop",error:{code:"COMPILE_BUDGET_STOP",message:"测试停机"}});});
+  await page.evaluate(() => {const m=window.guideTest; m.save({...m.load(),status:"budget_stop",units_confirmed:1,units_failed:1,error:{code:"COMPILE_BUDGET_STOP",message:"测试停机"}});});
   await page.reload(); await guide.locator(".g-item").click(); await btn("阅读草稿").waitFor();
   check(!(await btn("确认继续整理").count()) && !(await btn("重新排队失败片段").count()) && !(await calls("compile_run")).length,"overrun permits reading only");
+  await guide.getByText(/查看未生成内容的片段/).click();
+  await guide.getByText(/第 5 页.*模型未给出知识点/).waitFor();
+  check(!(await calls("compile_run")).length, "missing claim points at exact page without a new request");
   await btn("查看处理明细").click();
   const main = page.locator("#main-content");
   const stoppedActions = ["恢复整理", "开始整理", "重试失败片段", "暂停整理", "取消任务"];

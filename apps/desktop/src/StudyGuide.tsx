@@ -17,6 +17,7 @@ import GuidePrimer from "./GuidePrimer";
 import GuideSteps from "./GuideSteps";
 import GuideSource from "./GuideSource";
 import GuideRun from "./GuideRun";
+import { copyRunScope } from "./guideRange";
 import GuideReader from "./GuideReader";
 import GuideExport from "./GuideExport";
 
@@ -118,6 +119,18 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
       if (saved) setView({step:"run", owner, runId:saved.run_id});
     });
   }
+  function recreate() {
+    if (!run || run.bound_provider?.metered || busy || !corpus.projectReady) return;
+    const scope = copyRunScope(run, corpus.sources);
+    if (!scope) {
+      setError("原资料或页码范围已变化，未建立任务。请到「资料」重新选择。");
+      return;
+    }
+    void operate("正在核对原件和页码…", async () => {
+      const saved = await c.create(scope.sources.map(s => s.source_id), scope);
+      if (saved) selectRun(saved.run_id);
+    });
+  }
   function selectRun(runId: string) {
     c.select(runId); setView({step:"run", owner, runId}); setError("");
   }
@@ -175,6 +188,12 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
     {run && (activeView.step === "run" || runBusy) && <GuideRun key={owner + run.run_id} run={run} c={c}
       visible={visible} project={w.project!.path} onRead={onRead} onExport={onExport}
       onDetails={() => navigate("tasks")} onModel={() => navigate("model")} />}
+    {run && !runBusy && activeView.step === "run" && !run.bound_provider?.metered && run.status !== "cancelled" &&
+      <details className="g-panel" key={run.run_id}>
+        <summary className="g-link">用原页码新建任务</summary>
+        <p className="g-muted">保留这份旧记录。新任务按当前服务和最新资料版本建立，不设用量上限。确认发送后会重新整理所选的 {run.selected_pages} 页，已处理过的页面也会重新计费。</p>
+        <button className="g-button" disabled={busy || !corpus.projectReady} onClick={recreate}>仅建立任务，暂不发送</button>
+      </details>}
     {run && !runBusy && activeView.step === "read" && <GuideReader key={owner + run.run_id + run.ir_revision}
       c={c} run={run} onExport={onExport} onBack={() => selectRun(run.run_id)} />}
     {run && !runBusy && activeView.step === "export" && <GuideExport key={owner + run.run_id + run.ir_revision}

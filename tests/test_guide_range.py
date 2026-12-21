@@ -20,6 +20,24 @@ def call(fn, *args):
     return json.loads(proc.stdout)
 
 class GuideRangeTest(unittest.TestCase):
+    def test_recreate_is_bound_to_unchanged_source_and_explicit_pages(self):
+        current = {"source_id": "book", "content_sha256": "a"*64, "page_count":9, "status":"needs_review"}
+        pages = [{"start_page":2, "end_page":2}, {"start_page":6, "end_page":7}]
+        original = {"source_id":"book", "source_sha256":"a"*64, "physical_pages":9,
+                    "scope_schema_version":1, "page_ranges":pages}
+        run = {"sources":[original], "physical_pages":9, "selected_pages":3, "out_of_scope_pages":6}
+        def copy(record, sources):
+            result = call("copyRunScope", record, sources)
+            self.assertTrue(result["ok"])
+            return result["value"]
+        self.assertEqual(copy(run,[current])["sources"], [{"source_id":"book", "page_ranges":pages}])
+        for override in ({"content_sha256":"b"*64},{"status":"running"},{"page_count":10}):
+            self.assertIsNone(copy(run,[{**current,**override}]))
+        self.assertIsNone(copy(run,[current,current]))
+        self.assertIsNone(copy({**run,"selected_pages":4},[current]))
+        for value in ([], None, [{"start_page":8,"end_page":10}], [pages[0]]*3):
+            self.assertIsNone(copy({**run,"sources":[{**original,"page_ranges":value}]},[current]))
+
     def test_normalizes_sorts_and_counts(self):
         ranges = [{"start_page": 1, "end_page": 3}, {"start_page": 7, "end_page": 7}]
         scope = {"schema_version": 1, "sources": [{"source_id": "src-1", "page_ranges": ranges}]}

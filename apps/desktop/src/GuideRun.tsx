@@ -4,6 +4,7 @@ import { bindingProblem } from "./guideBinding";
 import GuideMeter from "./GuideMeter";
 import GuidePolicy from "./GuidePolicy";
 import GuideResult from "./GuideResult";
+import GuideFailures from "./GuideFailures";
 import useGuidePolicy from "./useGuidePolicy";
 import { runProgress } from "./guideProgress";
 import { runRange } from "./guideRange";
@@ -32,9 +33,9 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
   return <>
     {!active && showPolicy && <>
       {policy ? <GuidePolicy run={run} policy={policy} /> :
-        busy && <p role="status" className="g-muted">正在核对服务与余额…</p>}
+        busy && <p role="status" className="g-muted">正在核对服务与用量记录…</p>}
       {problem && <p role="alert" className="g-error">{problem}</p>}
-      {!problem && !busy && !run.budget && <p className="g-muted" role="status">等待原账本返回余额…</p>}
+      {!problem && !busy && !run.budget && <p className="g-muted" role="status">正在读取原账本…</p>}
     </>}
     {(active || resume || !showPolicy) && <section className="g-panel g-stack">
       <div className="g-between"><h2>{title}</h2><span className="g-muted">物理页 {runRange(run)}</span></div>
@@ -43,8 +44,9 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
         <span className="g-muted">已保存 {run.atoms} 条草稿 · 已记录 {run.attempts} 次尝试</span>
         <button className="g-button" disabled={!!c.busy} onClick={() => void c.control("pause")}>暂停整理</button>
       </div>}
-      {active && <p className="g-muted">请保持应用开启。暂停会保留已完成的内容，未结算请求仍占用预留额度。</p>}
+      {active && <p className="g-muted">请保持应用开启。暂停会保留已完成的内容，尚未结算的请求单独记账。</p>}
     </section>}
+    {run.units_failed > 0 && <GuideFailures project={project} run={run} visible={visible} />}
     {stopped ? <section role="alert" className="g-warn">
       <strong>{block}</strong>
       {run.error && <p>{run.error.message}</p>}

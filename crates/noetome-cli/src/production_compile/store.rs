@@ -2520,11 +2520,14 @@ impl Store {
             ));
         }
         snapshot.verify_dispositions(run_id)?;
-        if matches!(kind, "pages" | "units") {
+        if matches!(kind, "pages" | "units" | "failed_units") {
             if !search.is_empty() {
                 return Err(error("COMPILE_QUERY", "物理范围分页不提供全文搜索。"));
             }
             snapshot.verify_page_states(run_id)?;
+            if kind == "failed_units" {
+                return failed_units(connection, run_id, offset, limit);
+            }
             return self.scope_query_in(connection, run_id, kind, offset, limit);
         }
         let table = match kind {
@@ -3051,6 +3054,77 @@ fn save_dispositions(
         )?;
     }
     Ok(())
+}
+
+/// Show only failures still affecting the current task. A previous attempt's
+/// issue can remain after retry, so matching the unit alone is insufficient.
+fn failed_units(
+    dbh: &Connection,
+    run: &str,
+    offset: u64,
+    limit: u32,
+) -> Result<Value, ProjectError> {
+    let total: i64 = dbh
+        .query_row(
+            "SELECT count(*) FROM units WHERE run_id=?1 AND status='failed'",
+            [run],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let mut query = dbh
+        .prepare(
+            "SELECT u.unit_json,u.unit_sha256,u.unit_id,u.source_id,u.page_number,
+                (SELECT a.request_id FROM attempts a WHERE a.run_id=u.run_id AND a.unit_id=u.unit_id
+                 ORDER BY a.attempt_no DESC LIMIT 1)
+         FROM units u JOIN sources s USING(run_id,source_id)
+         WHERE u.run_id=?1 AND u.status='failed'
+         ORDER BY s.ordinal,u.page_number,u.ordinal LIMIT ?2 OFFSET ?3",
+        )
+        .map_err(db)?;
+    let mut issues = dbh
+        .prepare(
+            "SELECT json,sha256 FROM issues WHERE run_id=?1 AND scope IN (?2,?3) ORDER BY issue_id",
+        )
+        .map_err(db)?;
+    let mut rows = query
+        .query(params![run, limit, integer(offset)?])
+        .map_err(db)?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next().map_err(db)? {
+        let unit: Unit = pinned(
+            &row.get::<_, String>(0).map_err(db)?,
+            &row.get::<_, String>(1).map_err(db)?,
+        )?;
+        if unit.unit_id != row.get::<_, String>(2).map_err(db)?
+            || unit.source_id != row.get::<_, String>(3).map_err(db)?
+            || unit.page_number != row.get::<_, u32>(4).map_err(db)?
+        {
+            return Err(invalid("失败片段与固定页不一致。"));
+        }
+        let mut codes = BTreeSet::new();
+        if let Some(request) = row.get::<_, Option<String>>(5).map_err(db)? {
+            let mut matching = issues
+                .query(params![
+                    run,
+                    format!("unit:{}", unit.unit_id),
+                    format!("request:{request}")
+                ])
+                .map_err(db)?;
+            while let Some(issue) = matching.next().map_err(db)? {
+                let detail: Value = pinned(
+                    &issue.get::<_, String>(0).map_err(db)?,
+                    &issue.get::<_, String>(1).map_err(db)?,
+                )?;
+                if let Some(code) = rejected_issue_code(&detail, &request, &unit.unit_id) {
+                    codes.insert(code.to_owned());
+                }
+            }
+        }
+        items.push(json!({"source_id":unit.source_id,"page_number":unit.page_number,"unit_id":unit.unit_id,"codes":codes}));
+    }
+    Ok(
+        json!({"schema_version":1,"run_id":run,"kind":"failed_units","offset":offset,"limit":limit,"total":total,"items":items}),
+    )
 }
 
 fn add_issue(
