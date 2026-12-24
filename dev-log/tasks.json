@@ -6984,7 +6984,7 @@
       "id": "B20-R12",
       "title": "桌面与 Obsidian 共用主题阅读、查证和复验",
       "batch": "B20L",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "B20-R11"
       ],
@@ -6999,7 +6999,54 @@
         "同一计划在桌面与 CLI 输出一致，保留技术导出、版本校验和用户改动保护。",
         "Windows 实测重开、查证、选页和可选原件，隔离 Obsidian 检查编辑与阅读、目录、公式和链接。"
       ],
-      "history": []
+      "history": [
+        {
+          "at": "2026-12-24T15:33:56Z",
+          "action": "start",
+          "from_status": "todo",
+          "to_status": "in_progress",
+          "note": "所有者已认可 R11 阅读版。按同一计划接入桌面阅读、检索、查证和复验，离线验证新目录与可选原件，不新增产品请求，保持 B20V 停机。",
+          "validation": [],
+          "artifacts": []
+        },
+        {
+          "at": "2026-12-24T16:20:10Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "已交付 Windows 便携阅读版及本地入口。复用已确认的 R11 计划，支持目录、查找、段落与反证查阅、恢复、复验及可选整份原件。没有调用产品模型或更改原学习库。",
+          "validation": [
+            "Release 原生窗口与 CLI 对比 58 题、93 段、两类输出 6/7 文件逐字节一致。部分选页、手改及旧令牌拒绝通过。Obsidian 1.6.7 与 1.15.1 隔离实测，默认 63、附件 220 个链接逐个核对，自编公式与编辑阅读检查通过。",
+            "Windows Rust 全量 2056 通过，WSL 1896 通过及 118 个既有失败同名同断言，对应 Windows 全部通过。Python 全量复跑 1833 项含 37 跳过，固定历史材料另测通过。fmt、check、前端构建、42 项向导、126 项打包、4383 份载荷、单人只读复核 GO。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R12.md",
+              "sha256": "7feb96136ef20ac52eaa4eba99482bdf11a214944a9502553effe4e9bc89122b"
+            },
+            {
+              "path": "doc/technical/CHAPTER_READING.md",
+              "sha256": "94fd6653223976a98d23e4ae6f70d00f7720917aa7c40a455ff92eb3ffe14e70"
+            },
+            {
+              "path": "crates/noetome-cli/src/production_compile/export/study/chapter/reader.rs",
+              "sha256": "82b40e904c1c30861abd2ef828a80633dca8781a1dd032bfdbaffbd3fa1f326f"
+            },
+            {
+              "path": "apps/desktop/src/ChapterReader.tsx",
+              "sha256": "44f2d46cd8e82158dc881c82f234f8f74ab12f04a8b72db442cb68478d1fd3fe"
+            },
+            {
+              "path": "apps/desktop/qa/chapter-windows.cjs",
+              "sha256": "ea72e0c37a9ac3ed5649ed465863c5a3eef72b8f52ccd0323e52f56928dcb69c"
+            },
+            {
+              "path": "apps/desktop/qa/chapter-obsidian.cjs",
+              "sha256": "5d9dfd951fd977b8e88edc829566aaef8f3ad30c47e6f176b5cf81368419beb1"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

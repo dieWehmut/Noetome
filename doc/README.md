@@ -2,6 +2,8 @@
 
 本目录是 Noetome 的需求、技术、设计和执行标准入口。用户已经采纳原需求文档 D01 至 D15 的建议；按已定基线小步执行，不重复询问相同默认策略。
 
+[桌面主题阅读](technical/CHAPTER_READING.md)可从可信的本机阅读入口打开同一份笔记，在段落或待核项中切换来源并高亮原文。两版 Obsidian 和 Windows 应用的检查见 [R12 验证](validation/B20-R12.md)。
+
 [整章学习笔记](technical/STUDY_CHAPTER.md)复用普通 PDF 任务的保存结果，按主题编排正文，另列证据、待核项和逐项对账。见[真实运行及复验范围](validation/B20-R11.md)。
 
 [离线主题样章](technical/STUDY_SAMPLE.md)从普通编译项目的指定页面读取保存结果。手工计划生成连续正文，按段落在独立索引查证。参见[样章核对结果](validation/B20-R10.md)。

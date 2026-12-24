@@ -6,7 +6,7 @@
 
 1. **B20-R10** 按[离线主题样章契约](../technical/STUDY_SAMPLE.md)，从已保存候选编译可独立阅读的正文，分开保留来源索引和待核项。[样章验证](../validation/B20-R10.md)已核对手工计划的覆盖与反查。
 2. **B20-R11** 已接入普通 PDF 任务的[整章编排和回执恢复](../technical/STUDY_CHAPTER.md)。[真实课件与自编材料的验证](../validation/B20-R11.md)区分了自动原稿和本地阅读版。小标题用简短陈述句。
-3. **B20-R12** 在 R11 之后接入桌面阅读与查证，检验 Windows 和隔离 Obsidian 中的阅读、编辑、导出和复验。旧技术导出仍可用。
+3. **B20-R12** 所有者已认可 R11 阅读版。已接入[桌面主题阅读与查证](../technical/CHAPTER_READING.md)，[实测记录](../validation/B20-R12.md)涵盖 Windows 应用、选页、原件和两版隔离 Obsidian。旧技术导出仍可用。
 
 本批次不改变下方 B20V 的人工验收、依赖或停机决定。
 
