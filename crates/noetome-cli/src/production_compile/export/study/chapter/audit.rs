@@ -3,7 +3,14 @@ use super::*;
 
 pub(super) fn heading(s: &str) -> bool {
     let text = s.trim_end_matches(['。', '!', '！', '.']);
-    render::plain(s).is_ok()
+    let prefix = s.trim_start_matches(['P', 'p']);
+    let locator = prefix.len() < s.len()
+        && prefix.starts_with(|c: char| c.is_ascii_digit())
+        && prefix
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .starts_with([' ', '.', '：', ':', '、', '-']);
+    !locator
+        && render::plain(s).is_ok()
         && (3..=24).contains(&s.chars().count())
         && !text.ends_with([
             '吗', '呢', '么', '吧', '是', '为', '有', '的', '及', '或', '与', '指', '在', '和',
@@ -22,6 +29,9 @@ pub(super) fn heading(s: &str) -> bool {
             "说明了",
             "指出",
             "根据",
+            "将重点解决",
+            "主要有",
+            "可以分为",
         ]
         .iter()
         .any(|v| text.ends_with(v))
@@ -32,6 +42,19 @@ pub(super) fn heading(s: &str) -> bool {
             "为什么",
             "怎样",
             "是否",
+            "该不该",
+            "能不能",
+            "要不要",
+            "可不可以",
+            "是不是",
+            "何以",
+            "有几种",
+            "分几种",
+            "哪一年",
+            "哪一个",
+            "哪儿",
+            "哪里",
+            "哪一类",
             "如何",
             "怎么",
             "什么",
@@ -45,7 +68,6 @@ pub(super) fn heading(s: &str) -> bool {
             "谁",
             "有多大",
             "有多小",
-            "是不是",
             "可否",
         ]
         .iter()
@@ -153,11 +175,24 @@ fn quantities(text: &str) -> Vec<String> {
         while chars.get(next).is_some_and(|c| c.is_whitespace()) {
             next += 1;
         }
-        while let Some(c) = chars.get(next) {
-            if !c.is_ascii_alphabetic() && !"μ%％℃°‰万亿千倍".contains(*c) {
+        // Compound units retain denominator, case, products and exponents.
+        // Do not consume adjacent explanatory words as units.
+        let mut denominator = false;
+        let mut in_unit = false;
+        while let Some(&c) = chars.get(next) {
+            let unit = c.is_ascii_alphabetic() || "μ%％℃°‰万亿千倍²³⁻⁰¹⁴⁵⁶⁷⁸⁹".contains(c);
+            let joiner = in_unit && "/·⋅".contains(c);
+            if joiner {
+                denominator = true;
+            }
+            if !(unit
+                || joiner
+                || denominator && (c.is_ascii_digit() || "(年月日时分秒天)".contains(c)))
+            {
                 break;
             }
-            token.push(*c);
+            token.push(c);
+            in_unit = true;
             next += 1;
         }
         out.push(normalize(&token).replace('％', "%"));
@@ -165,6 +200,8 @@ fn quantities(text: &str) -> Vec<String> {
     out
 }
 
+// Keep every disputed occurrence. Only a matching measurement frame
+// with different values is a conflict. Titles are never identity keys.
 pub(super) fn contradictions(data: &Value) -> ResultOf<BTreeSet<String>> {
     let mut groups = BTreeMap::<String, (String, Vec<String>, bool)>::new();
     for key in field_array(data, "order")? {

@@ -25,5 +25,9 @@ class StudyMarkdownTests(unittest.TestCase):
         self.assertEqual(scan("图.JPEG和笔记.markdown及资料.html")["technical"], 3)
         self.assertFalse(any(scan("front-end 和 count-based").values()))
 
+    def test_html_tags_are_not_math_comparisons(self):
+        self.assertEqual(scan("若 a < b 且 b > c，不能确定 a 与 c 的顺序。")["technical"], 0)
+        self.assertEqual(scan('<span hidden>文字</span>')["technical"], 2)
+
     def test_legitimate_numbers_math_and_knowledge_links_pass(self):
         self.assertFalse(any(scan("## 第 2 章\n2026 年，$10^{-6}$ m。[[长度单位]]").values()))

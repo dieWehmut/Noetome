@@ -28,6 +28,8 @@ struct Profile {
     review_only: Vec<(String, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retained_plan_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    section_titles: BTreeMap<String, String>,
 }
 #[derive(Copy, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -108,6 +110,11 @@ fn make_group(data: &Value, ids: Vec<String>, config: &CompileConfig) -> ResultO
 
 fn plan(profile: Profile, input: Value, config: &CompileConfig) -> ResultOf<Chapter> {
     render::plain(&profile.title)?;
+    for (original, title) in &profile.section_titles {
+        if original.is_empty() || !audit::heading(title) || *title == profile.title {
+            return Err(integrity("本地小标题须为唯一、简短的陈述句。"));
+        }
+    }
     let data = &input["data"];
     let denied: BTreeSet<_> = profile.review_only.iter().cloned().collect();
     let selected: BTreeSet<_> = serde_json::from_value(data["selection"]["pages"].clone())

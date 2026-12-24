@@ -13,7 +13,7 @@ PATTERNS = {
     "blocks": r"(?<!\S)\^nt-",
     "technical": (
         r"\.(?:pdf|md|markdown|json|pptx?|docx?|png|jpe?g|txt|html?|svg|webp|epub|xlsx|csv)(?![a-z0-9])"
-        r"|#page=|\^nt-|\[\^|<!--|%%|<[^>]+>|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
+        r"|#page=|\^nt-|\[\^|<!--|%%|</?[a-z][a-z0-9:-]*(?:[ \t]+[^<>\n]*)?/?>|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
     ),
     "labels": r"^\s*(?:[-*] +)?(?:限定条件|测量条件|数值)\s*[:：]",
 }

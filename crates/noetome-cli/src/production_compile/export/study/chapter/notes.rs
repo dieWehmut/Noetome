@@ -19,8 +19,42 @@ fn withheld(ch: &Chapter, decision: &Value) -> ResultOf<bool> {
         .any(|(id, n)| id == source && *n == number))
 }
 
+// Rejections and unreferenced concept rows have no accepted body span.
+// Preserve counts and opaque bindings without exporting free-form details.
+pub(super) fn redact_extra(ch: &Chapter, index: &mut Value) -> ResultOf<()> {
+    if ch.profile.review_only.is_empty() {
+        return Ok(());
+    }
+    let data = &ch.input["data"];
+    let mut referenced = BTreeSet::new();
+    for id in field_array(data, "order")? {
+        let record = &data["records"][id.as_str().ok_or_else(|| integrity("缺少记录身份。"))?];
+        if !withheld(ch, &record["decision"])? {
+            for cid in field_array(&record["atom"], "concept_ids")? {
+                referenced.insert(cid.as_str().ok_or_else(|| integrity("概念身份缺失。"))?);
+            }
+        }
+    }
+    for (cid, row) in data["concepts"]
+        .as_object()
+        .ok_or_else(|| integrity("概念表缺失。"))?
+    {
+        if !referenced.contains(cid.as_str()) {
+            index["input"]["concepts"][cid] = json!({"concept_sha256":digest(row)?});
+        }
+    }
+    for (i, row) in field_array(data, "rejected")?.iter().enumerate() {
+        if withheld(ch, row)? {
+            index["input"]["rejected"][i] = json!({"source_id":row["source_id"],"page_number":row["page_number"],
+                "disposition":"rejected","record_sha256":digest(row)?});
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn pending(ch: &Chapter, index: &mut Value) -> ResultOf<Vec<u8>> {
     let data = &ch.input["data"];
+    redact_extra(ch, index)?;
     let mut reasons = BTreeMap::<String, Vec<String>>::new();
     let mut notes = String::from(
         "# 待核对\n\n按原因归类。引文是课件中的说法，保留在此供核对。涉及图片、时效或适用范围的内容请以同一版本的原件为准。\n",
@@ -42,12 +76,6 @@ pub(super) fn pending(ch: &Chapter, index: &mut Value) -> ResultOf<Vec<u8>> {
             record["atom"] = json!({"atom_id":id,"evidence_links":atom["evidence_links"],
                 "atom_sha256":digest(atom)?,"qualifier_count":field_array(atom,"qualifiers")?.len(),
                 "known":atom["measurement"]["value_status"]=="known"});
-            for cid in field_array(atom, "concept_ids")? {
-                if let Some(k) = cid.as_str() {
-                    index["input"]["concepts"][k] =
-                        json!({"concept_sha256":digest(&data["concepts"][k])?});
-                }
-            }
             for link in field_array(atom, "evidence_links")? {
                 let eid = field_str(link, "evidence_id")?;
                 index["input"]["evidence"][eid]["quote"] = Value::Null;

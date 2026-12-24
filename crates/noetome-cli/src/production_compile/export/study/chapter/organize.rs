@@ -126,6 +126,70 @@ fn offline(data: &Value, g: &Group) -> ResultOf<Response> {
     Ok(result)
 }
 
+fn dangling(text: &str) -> bool {
+    [
+        "他曾",
+        "他没",
+        "他在",
+        "他还",
+        "他们",
+        "她在",
+        "她还",
+        "上述",
+        "该文",
+        "原文",
+        "本页",
+        "此图",
+        "这一统计",
+        "这一数字",
+        "这一结果",
+        "这种说法",
+        "相关研究内容还",
+        "该图",
+        "如图",
+        "其中包括",
+    ]
+    .iter()
+    .any(|s| text.starts_with(s))
+}
+
+fn clause_key(s: &str) -> String {
+    // Chinese commas can move during rewriting. Do not normalize a sign,
+    // decimal point, case-sensitive unit or a word boundary in Latin prose.
+    s.trim().replace('，', "")
+}
+
+// This gate can defer a possible repetition but cannot conflate its sources.
+// Changed conditions and additional material remain independently traceable.
+pub(super) fn repeated(text: &str, written: &BTreeSet<String>) -> bool {
+    let clauses: Vec<_> = text
+        .split(['。', '；', '！'])
+        .map(clause_key)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if clauses.is_empty() {
+        return false;
+    }
+    if clauses.iter().all(|s| written.contains(s)) {
+        return true;
+    }
+    clauses.len() > 1
+        && clauses
+            .iter()
+            .any(|s| s.chars().count() >= 8 && written.contains(s))
+        && clauses.iter().all(|s| {
+            if written.contains(s) {
+                return true;
+            }
+            let a = terms(s);
+            a.len() >= 8
+                && written.iter().any(|p| {
+                    let b = terms(p);
+                    a.intersection(&b).count() * 5 >= 4 * a.len().max(b.len())
+                })
+        })
+}
+
 fn resolve(g: &Group, index: usize) -> ResultOf<&str> {
     index
         .checked_sub(1)
@@ -177,6 +241,7 @@ pub(super) fn compile(
         return Err(integrity("保留段落与待核量值冲突。"));
     }
     let mut written = BTreeSet::new();
+    let mut changed = BTreeSet::new();
     let mut topics = Vec::<Value>::new();
     let mut positions = BTreeMap::<String, usize>::new();
     let mut failures = 0;
@@ -203,7 +268,13 @@ pub(super) fn compile(
             held.insert(id.into(), "未形成有充分上下文的正文，保留候选核对。".into());
         }
         for section in proposal.sections {
-            let title = section.title;
+            let title = match ch.profile.section_titles.get(&section.title) {
+                Some(local) => {
+                    changed.insert(section.title);
+                    local.clone()
+                }
+                None => section.title,
+            };
             let heading = audit::heading(&title) && title != ch.profile.title;
             let mut paragraphs = Vec::new();
             for para in section.paragraphs {
@@ -256,14 +327,34 @@ pub(super) fn compile(
                     };
                     match valid {
                         Ok(items) => {
-                            if !written.insert(sentence.text.clone()) {
+                            if (text.is_empty() && dangling(&sentence.text))
+                                || sentence.text.starts_with("原文")
+                            {
+                                failures += 1;
                                 for j in &sentence.ids {
                                     held.insert(
                                         resolve(g, *j)?.into(),
-                                        "文字重复但依据或适用范围不同，不能自动合并。".into(),
+                                        "缺少所指对象或仅为版面描述。".into(),
                                     );
                                 }
                                 continue;
+                            }
+                            if repeated(&sentence.text, &written) {
+                                for j in &sentence.ids {
+                                    held.insert(
+                                        resolve(g, *j)?.into(),
+                                        "表述可能重复，依据或适用范围仍需核对。".into(),
+                                    );
+                                }
+                                continue;
+                            }
+                            for part in sentence
+                                .text
+                                .split(['。', '；', '！'])
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                written.insert(clause_key(part));
                             }
                             text.push_str(&sentence.text);
                             claims.extend(items);
@@ -315,6 +406,9 @@ pub(super) fn compile(
             }
         }
     }
+    if changed.len() != ch.profile.section_titles.len() {
+        return Err(integrity("本地标题指定了不存在的小节。"));
+    }
     for (id, aliases) in &ch.aliases {
         if let Some(reason) = held.get(id).cloned() {
             for alias in aliases {
@@ -360,6 +454,9 @@ pub(super) fn compile(
         )
         .unwrap();
     }
+    if !changed.is_empty() {
+        writeln!(guide, "\n{} 个小标题按本地编排调整。", changed.len()).unwrap();
+    }
     guide.push_str("\n[[编排对账]]\n");
     files.insert(GUIDE, guide.into_bytes());
     let counts = format!(
@@ -383,6 +480,7 @@ pub(super) fn compile(
     report["schema_version"] = json!(2);
     report["pin"] = json!(ch.pin);
     report["retained_inputs"] = json!(retained_count);
+    report["edited_titles"] = json!(changed.len());
     report["topics"] = json!(topics.len());
     report["check_failures"] = json!(failures);
     report["audit"] = audit;

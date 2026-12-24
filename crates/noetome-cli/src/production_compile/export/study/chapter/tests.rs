@@ -87,3 +87,79 @@ fn independent_accounting_rejects_resealed_output_and_forged_source_ranges() {
     files.insert(INDEX, encode(&altered).unwrap());
     assert!(audit::reconcile(&input, &files).is_err());
 }
+
+#[test]
+fn compound_units_and_repeated_clauses_preserve_real_differences() {
+    for (a, b) in [
+        ("m/s", "m/min"),
+        ("m/s²", "m/s"),
+        ("W/(m·K)", "W/(cm·K)"),
+        ("L/100km", "L/100m"),
+        ("MB/s", "Mb/s"),
+    ] {
+        let s = format!("图上读数为 2.5 {a}。");
+        let data = case(&s);
+        audit::claim(&data, "x", &s, &s).unwrap();
+        assert!(audit::claim(&data, "x", &s.replace(a, b), &s).is_err());
+    }
+    let prior = BTreeSet::from([
+        "河岸由多种沉积物组成".to_owned(),
+        "上游常出现明显的侵蚀现象".to_owned(),
+    ]);
+    assert!(organize::repeated(
+        "河岸由多种沉积物组成；上游常出现明显的侵蚀现象。",
+        &prior
+    ));
+    assert!(!organize::repeated(
+        "河岸由多种沉积物组成；下游另有岛屿分布。",
+        &prior
+    ));
+    for title in [
+        "P37 第三节",
+        "在哪里生长",
+        "能不能成立",
+        "哪一年提出",
+        "有几种形式",
+    ] {
+        assert!(!audit::heading(title), "{title}");
+    }
+}
+
+#[test]
+fn moved_comma_does_not_repeat_the_same_claim() {
+    let earlier = BTreeSet::from(["研究表明高度影响气温".to_string()]);
+    assert!(organize::repeated("研究表明，高度影响气温。", &earlier));
+    assert!(!organize::repeated("研究表明，高度不影响气温。", &earlier));
+}
+
+#[test]
+fn withheld_rejections_and_orphan_concepts_do_not_copy_descriptions() {
+    let data = json!({"order":["a","b"],"records":{
+        "a":{"atom":{"concept_ids":["kept"]},"decision":{"source_id":"s","page_number":1}},
+        "b":{"atom":{"concept_ids":["removed"]},"decision":{"source_id":"s","page_number":2}}},
+        "concepts":{"kept":{"name":"visible"},"removed":{"name":"private"},"orphan":{"name":"private"}},
+        "rejected":[{"source_id":"s","page_number":2,"detail":"private"}]});
+    let profile = Profile {
+        schema_version: 1,
+        run_id: "abc".into(),
+        ir_revision: 1,
+        title: "地理".into(),
+        mode: Mode::Offline,
+        review_only: vec![("s".into(), 2)],
+        retained_plan_sha256: None,
+        section_titles: BTreeMap::new(),
+    };
+    let ch = Chapter {
+        input: json!({"data":data}),
+        profile,
+        pin: String::new(),
+        groups: Vec::new(),
+        held: BTreeMap::new(),
+        aliases: BTreeMap::new(),
+    };
+    let mut index = json!({"input":data});
+    notes::redact_extra(&ch, &mut index).unwrap();
+    assert!(!index.to_string().contains("private"));
+    assert_eq!(index["input"]["concepts"]["kept"]["name"], "visible");
+    assert_eq!(index["input"]["rejected"][0]["disposition"], "rejected");
+}
