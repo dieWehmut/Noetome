@@ -6853,7 +6853,7 @@
       "id": "B20-R10",
       "title": "从已保存候选离线编译主题样章与独立查证索引",
       "batch": "B20L",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "B20-R09"
       ],
@@ -6881,6 +6881,35 @@
           "note": "先核对旧导出，再从已保存运行离线编译主题样章和独立来源索引，验证覆盖、反查与篡改拒绝。",
           "validation": [],
           "artifacts": []
+        },
+        {
+          "at": "2026-12-24T12:21:26Z",
+          "action": "complete",
+          "from_status": "in_progress",
+          "to_status": "done",
+          "note": "独立学习导出与复验已交付。修订 141 的真实样章含 3 个问题、6 段，11 条各有去向，含别名合并和数值隔离。使用手编离线计划，未外发或代替人工签署。",
+          "validation": [
+            "Windows 全量 2040 通过，最终增量生产编译专项 333 通过；WSL 全量 1880 通过、118 个基线失败逐项同名同断言且 Windows 对应通过，专项 336 通过。fmt、check、前端构建、差异及日志检查通过。",
+            "Python 最终 1829 项含 45 个缺 dist 的错误和 60 跳过，补建后逐名复跑 45 项通过，另补 1 项固定材料，剩余 59 个平台跳过。Windows CLI 重建 5 文件相同，16 引文、5 链接、7 类扫描及 12 拒绝样例通过。两次冻结分别获独立只读 GO。"
+          ],
+          "artifacts": [
+            {
+              "path": "doc/validation/B20-R10.md",
+              "sha256": "576bcbcd5105289063c30bb4311ef95e334ce2ec166d79a894213e8179adad77"
+            },
+            {
+              "path": "doc/technical/STUDY_SAMPLE.md",
+              "sha256": "af1987c5ef0818c73bbe58b89b205c0e38ffa8c3f840029dc04c64fba5a0cc75"
+            },
+            {
+              "path": "crates/noetome-cli/src/production_compile/export/study.rs",
+              "sha256": "7c564c0a0d76aa3a12f949cc0e4e972d1a846c9d382b51ac580abb27160ada8a"
+            },
+            {
+              "path": "crates/noetome-cli/src/production_compile/study_export_tests.rs",
+              "sha256": "9dad56831625fed5096d12e43856b9385cda511384443cf9dcfe75fb4b6a0134"
+            }
+          ]
         }
       ]
     },
