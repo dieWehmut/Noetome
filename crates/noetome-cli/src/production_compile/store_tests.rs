@@ -8131,6 +8131,8 @@ fn precise_bundle_rejects_unknown_bbox_scope() {
     );
 }
 
+#[path = "chapter_tests.rs"]
+mod chapter_tests;
 #[path = "reading_export_tests.rs"]
 mod reading_export_tests;
 #[path = "study_export_tests.rs"]

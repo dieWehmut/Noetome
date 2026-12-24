@@ -87,12 +87,39 @@ fn verify_quote(
 }
 
 pub(super) fn load(project: &Path, run: &str, scope: &Selection) -> Result<Value, ProjectError> {
+    load_inner(project, run, scope, false)
+}
+
+pub(super) fn chapter(project: &Path, run: &str, summary: &RunSummary) -> ResultOf<Value> {
+    let pages = summary
+        .sources
+        .iter()
+        .flat_map(|s| {
+            (1..=s.physical_pages)
+                .filter(|n| s.contains_page(*n))
+                .map(|n| (s.source_id.clone(), n))
+        })
+        .collect();
+    load_inner(
+        project,
+        run,
+        &Selection {
+            schema_version: 1,
+            run_id: run.into(),
+            ir_revision: summary.ir_revision,
+            pages,
+        },
+        true,
+    )
+}
+
+fn load_inner(project: &Path, run: &str, scope: &Selection, chapter: bool) -> ResultOf<Value> {
     let selected: BTreeSet<_> = scope.pages.iter().cloned().collect();
     if scope.schema_version != 1
         || scope.run_id != run
         || selected.is_empty()
         || selected.len() != scope.pages.len()
-        || selected.len() > 32
+        || (!chapter && selected.len() > 32)
     {
         return Err(integrity(
             "样章须指定同一运行中 1 至 32 个不重复的来源和页号。",
@@ -175,6 +202,7 @@ pub(super) fn load(project: &Path, run: &str, scope: &Selection) -> Result<Value
     let mut cache = PageTruthCache::new(project);
     let mut records = BTreeMap::new();
     let mut evidence = BTreeMap::new();
+    let mut order = Vec::new();
     let mut empty = selected.clone();
     let mut evidence_bytes = 0usize;
     for atom in rows(&snapshot, run, "atoms", summary.atoms)? {
@@ -218,14 +246,39 @@ pub(super) fn load(project: &Path, run: &str, scope: &Selection) -> Result<Value
             return Err(integrity("输入缺少支持引文。"));
         }
         empty.remove(&key);
+        order.push(id.clone());
         records.insert(id, json!({"atom":atom,"decision":row}));
     }
     if !decisions.is_empty() || records.is_empty() {
         return Err(integrity("样章没有可用输入或接受记录未对齐。"));
     }
-    let data = json!({"selection":scope,"usage_version":version,"sources":names,
+    let mut data = json!({"selection":scope,"usage_version":version,"sources":names,
         "pages":pages.values().collect::<Vec<_>>(),"no_atoms":empty,"rejected":rejected,
         "records":records,"evidence":evidence});
+    if chapter {
+        let mut concepts = BTreeMap::new();
+        for row in rows(&snapshot, run, "concepts", summary.concepts)? {
+            let key = field_nonempty_str(&row, "concept_id")?.to_owned();
+            if concepts.insert(key, row).is_some() {
+                return Err(integrity("概念身份重复。"));
+            }
+        }
+        let mut ambiguous = BTreeSet::new();
+        let total = field_u64(&snapshot.query(run, "issues", 0, 1, "")?, "total")?;
+        for issue in rows(&snapshot, run, "issues", total)? {
+            if issue["code"] == "CONCEPT_IDENTITY_UNRESOLVED" && issue["resolution"] == "pending" {
+                ambiguous.insert(field_nonempty_str(&issue["detail"], "concept_id")?.to_owned());
+            }
+        }
+        data["order"] = json!(order);
+        data["concepts"] = json!(concepts);
+        data["ambiguous"] = json!(ambiguous);
+        data["strategy"] = json!(summary.request_strategy_version);
+        data["config_sha256"] = json!(sha256(
+            &serde_json::to_vec(&snapshot.config(run)?)
+                .map_err(|_| integrity("编译配置不可读。"))?
+        ));
+    }
     let bytes = serde_json::to_vec(&data).map_err(|_| integrity("选页无法编码。"))?;
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(integrity("选页数据过大，请缩小范围。"));

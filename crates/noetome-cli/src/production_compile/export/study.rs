@@ -1,6 +1,7 @@
 //! Versioned offline study sample. The trusted plan digest lives outside the Vault.
 //! Rebuild from a single read transaction for both publication and verification.
 use super::*;
+pub(in crate::production_compile) mod chapter;
 mod render;
 mod source;
 

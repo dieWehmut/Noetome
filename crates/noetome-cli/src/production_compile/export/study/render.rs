@@ -25,7 +25,7 @@ struct Paragraph {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Claim {
+pub(super) struct Claim {
     atom_id: String,
     phrase: String,
     // Literal checkpoints in the quote and the final prose are paired by the editor.
@@ -42,7 +42,7 @@ struct Pending {
     reason: String,
 }
 
-fn plain(s: &str) -> ResultOf<()> {
+pub(super) fn plain(s: &str) -> ResultOf<()> {
     let lower = s.to_lowercase();
     let invisible = |c: char| {
         c.is_control()
@@ -169,7 +169,7 @@ fn cite(data: &Value, id: &str, source: &mut String, held: bool) -> ResultOf<Str
     Ok(quotes)
 }
 
-fn bind(claim: &Claim, atom: &Value, quotes: &str, text: &str) -> ResultOf<usize> {
+pub(super) fn bind(claim: &Claim, atom: &Value, quotes: &str, text: &str) -> ResultOf<usize> {
     let phrase = &claim.phrase;
     let pos = text
         .find(phrase)

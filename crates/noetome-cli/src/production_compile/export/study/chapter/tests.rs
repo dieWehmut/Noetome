@@ -1,0 +1,89 @@
+//! Synthetic inputs, no credentials or live provider.
+use super::*;
+
+#[test]
+fn headings_are_short_statements_not_questions_or_truncated_predicates() {
+    for heading in [
+        "温度如何影响降水",
+        "温度和降水有关系吗",
+        "什么影响降水？",
+        "地理学包括",
+        "水循环的定义为",
+        "地理学是否重要",
+        "## 标题",
+        "地形与气候之间存在复杂的相互作用而且还会受到其他因素的影响",
+    ] {
+        assert!(!audit::heading(heading), "{heading}");
+    }
+    for title in [
+        "地形影响降水分布",
+        "陆地不是均匀受热的平面",
+        "山区降水具有多种来源",
+    ] {
+        assert!(audit::heading(title), "{title}");
+    }
+}
+
+fn case(text: &str) -> Value {
+    json!({"records":{"x":{"atom":{"atom_id":"x","content":text,"qualifiers":[],
+        "evidence_links":[{"relation":"supports","evidence_id":"e"}]}}},
+        "evidence":{"e":{"start_byte":0,"end_byte":text.len(),"quote":text}}})
+}
+
+#[test]
+fn preserves_units_signs_qualifiers_and_rejects_disconnected_prose() {
+    for (source, wrong) in [
+        ("脉冲为 5 ms。", "脉冲为 5 s。"),
+        ("高度分别为 2 m 和 3 cm。", "高度分别为 2 cm 和 3 m。"),
+        ("温度为 −5℃。", "温度为 5℃。"),
+        ("长度为 10⁻⁶ m。", "长度为 10⁶ m。"),
+        ("山地通常更冷。", "山地更冷。"),
+        ("降雨会影响流量。", "降雨不会影响流量。"),
+        ("草原分布受降水影响。", "地形与气温决定了沙漠的边界。"),
+    ] {
+        let data = case(source);
+        audit::claim(&data, "x", source, source).unwrap();
+        assert!(audit::claim(&data, "x", wrong, source).is_err(), "{wrong}");
+    }
+    let mut data = case("线段长度为 2 cm。");
+    data["records"]["x"]["atom"]["qualifiers"] = json!(["仅限图一"]);
+    assert!(audit::claim(&data, "x", "线段长度为 2 cm。", "线段长度为 2 cm。").is_err());
+}
+
+#[test]
+fn differing_conditions_are_parallel_but_same_conditions_with_different_values_are_held() {
+    let mut data = json!({"order":["a","b","c"]});
+    for (id, value, condition) in [("a", "3", "甲图"), ("b", "5", "甲图"), ("c", "5", "乙图")]
+    {
+        data["records"][id]["atom"] = json!({"content":format!("边长为 {value} cm。"),
+            "qualifiers":[condition,"cm"],"measurement":{"value_status":"known","unit":"cm","value":value,"conditions":[condition]}});
+    }
+    assert_eq!(
+        audit::contradictions(&data).unwrap(),
+        BTreeSet::from(["a".into(), "b".into()])
+    );
+}
+
+#[test]
+fn independent_accounting_rejects_resealed_output_and_forged_source_ranges() {
+    let text = "降水影响流量。";
+    let input = json!({"data":{"records":{"x":{"atom":{"qualifiers":[],"evidence_links":[{"evidence_id":"e","relation":"supports"}]},"decision":{"source_id":"a","page_number":2}}},
+        "evidence":{"e":{}},"order":["x"],"no_atoms":[]}});
+    let index = json!({"coverage":{"x":{"destination":"body","start_byte":0,"end_byte":text.len(),"claim":{"phrase":text}}},
+        "paragraphs":[{"start_byte":0,"end_byte":text.len(),"sha256":sha256(text.as_bytes()),"atom_ids":["x"]}]});
+    let mut files = Files::from([
+        (BODY, text.as_bytes().to_vec()),
+        (INDEX, encode(&index).unwrap()),
+    ]);
+    audit::reconcile(&input, &files).unwrap();
+    let mut altered = index.clone();
+    altered["coverage"]["x"]["start_byte"] = json!(1);
+    files.insert(INDEX, encode(&altered).unwrap());
+    assert!(audit::reconcile(&input, &files).is_err());
+    let mut altered = index.clone();
+    let other = "低温影响流量。";
+    files.insert(BODY, other.as_bytes().to_vec());
+    altered["paragraphs"][0]["sha256"] = json!(sha256(other.as_bytes()));
+    files.insert(INDEX, encode(&altered).unwrap());
+    assert!(audit::reconcile(&input, &files).is_err());
+}

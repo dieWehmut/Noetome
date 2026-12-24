@@ -2,11 +2,18 @@
 [CmdletBinding(DefaultParameterSetName='Compile')]
 param(
     [Parameter(Mandatory=$true,Position=0)][string]$Binary,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')]
     [Parameter(Mandatory=$true,ParameterSetName='Compile',Position=1)][string]$Project,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')]
     [Parameter(Mandatory=$true,ParameterSetName='Compile',Position=2)][string]$RunId,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')]
     [Parameter(Mandatory=$true,ParameterSetName='Compile',Position=3)]
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$CredentialFile,
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][ValidateSet('run','resume')][string]$DraftLive,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')][string]$ChapterProfile,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')][ValidatePattern('^[a-f0-9]{64}$')][string]$ChapterPin,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')][ValidateRange(1,4294967295)][long]$ChapterBatches,
+    [Parameter(Mandatory=$true,ParameterSetName='Chapter')]
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$Work,
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$MainProject,
     [Parameter(Mandatory=$true,ParameterSetName='Draft')][string]$OverlapProject,
@@ -144,6 +151,13 @@ try {
             if ($DraftLive -ne 'resume' -or $PauseRevision -cnotmatch '\A[0-9]{1,19}\z') { throw 'stop' }
             $commandArgs+=@('--pause-revision',[string][long]$PauseRevision)
         }
+    } elseif ($PSCmdlet.ParameterSetName -eq 'Chapter') {
+        $selectedProject=Selected-Path $Project
+        $chapterWork=Selected-Path $Work -External
+        $guards.Add([Noetome.TextInvokeNative]::DirectoryGuard($chapterWork))
+        $chapterFile=Selected-Path $ChapterProfile -External
+        $null=Open-Selected $chapterFile -External
+        $commandArgs=@($Binary,'compile','chapter-write',$selectedProject,$RunId,$chapterFile,$ChapterPin,$chapterWork,[string]$ChapterBatches)
     } else {
         $selectedProject=Selected-Path $Project
         $commandArgs=@($Binary,'compile','run',$selectedProject,$RunId)
