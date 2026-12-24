@@ -74,6 +74,18 @@ fn chapter_profile_limits_fresh_output_and_replays_records() {
     let content = fs::read_to_string(combined.join("主题笔记.md")).unwrap();
     assert_eq!(content.matches("## 河流受到自然条件影响").count(), 1);
     assert!(content.contains("降雨") && content.contains("泥沙"));
+    execute(
+        &f.project,
+        &run,
+        &profile,
+        Action::Publish(
+            joined["pin"].as_str().unwrap().to_owned(),
+            root.into(),
+            combined,
+            true,
+        ),
+    )
+    .unwrap();
     let mut stale = scope.clone();
     stale["title"] = json!("新范围");
     fs::write(&profile, encoded(&stale).unwrap()).unwrap();
@@ -194,6 +206,28 @@ fn chapter_metered_resume_cannot_send_twice() {
     };
     assert_eq!(publish(false).unwrap()["audit"]["cross_page_paragraphs"], 1);
     publish(true).unwrap();
+    // The server has exited. A new presentation pin must reuse the same
+    // recorded batch and settlement, with no opportunity for another send.
+    let mut revised = cfg.clone();
+    revised["section_titles"] = json!({"水流影响泥沙沉积":"水流速度影响沉积"});
+    fs::write(&profile, encoded(&revised).unwrap()).unwrap();
+    let next = execute(&f.project, &run, &profile, Action::Preview).unwrap()["pin"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(next, pin);
+    for verify in [false, true] {
+        let result = execute(
+            &f.project,
+            &run,
+            &profile,
+            Action::Publish(next.clone(), work.clone(), root.join("relabel"), verify),
+        )
+        .unwrap();
+        assert_eq!(result["edited_titles"], 1);
+    }
+    assert_eq!(budget.status().unwrap(), after);
+    fs::write(&profile, encoded(&cfg).unwrap()).unwrap();
     let batch = fs::read_dir(&work).unwrap().next().unwrap().unwrap().path();
     fs::write(batch.join("response.bin"), "{}").unwrap();
     assert!(send().is_err());

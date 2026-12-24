@@ -3,12 +3,15 @@ use super::*;
 
 pub(super) fn heading(s: &str) -> bool {
     let text = s.trim_end_matches(['。', '!', '！', '.']);
-    let prefix = s.trim_start_matches(['P', 'p']);
-    let locator = prefix.len() < s.len()
-        && prefix.starts_with(|c: char| c.is_ascii_digit())
-        && prefix
-            .trim_start_matches(|c: char| c.is_ascii_digit())
-            .starts_with([' ', '.', '：', ':', '、', '-']);
+    // P followed by digits is ambiguous (for example p53 or P2).
+    // Require an explicit section/page indicator after the prefix.
+    let locator = s.strip_prefix(['P', 'p']).is_some_and(|rest| {
+        let suffix = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let label = suffix.trim_start_matches([' ', '.', '：', ':', '、', '-']);
+        suffix.len() != rest.len()
+            && (label.starts_with('页')
+                || label.starts_with('第') && label.contains(['节', '章', '页']))
+    });
     !locator
         && render::plain(s).is_ok()
         && (3..=24).contains(&s.chars().count())
@@ -74,6 +77,37 @@ pub(super) fn heading(s: &str) -> bool {
         .any(|word| text.contains(word))
 }
 
+// Only numeric exponents immediately following a base are normalized.
+// Do not remove arbitrary carets: they may be Obsidian block identifiers.
+pub(in crate::production_compile::export::study) fn display_powers(s: &str) -> String {
+    const UP: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    let mut result = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '^'
+            && result.ends_with(|v: char| v.is_ascii_alphanumeric() || matches!(v, ')' | 'μ' | 'µ'))
+        {
+            let mut probe = chars.clone();
+            let brace = probe.next_if_eq(&'{').is_some();
+            let sign = probe.next_if(|c| matches!(c, '-' | '−' | '－' | '+'));
+            let mut exponent = String::new();
+            while let Some(digit) = probe.next_if(char::is_ascii_digit) {
+                exponent.push(UP[(digit as u8 - b'0') as usize]);
+            }
+            if !exponent.is_empty() && (!brace || probe.next_if_eq(&'}').is_some()) {
+                if let Some(sign) = sign {
+                    result.push(if sign == '+' { '⁺' } else { '⁻' });
+                }
+                result.push_str(&exponent);
+                chars = probe;
+                continue;
+            }
+        }
+        result.push(c);
+    }
+    result
+}
+
 fn canonical_symbol(c: char) -> char {
     match c {
         '−' | '⁻' => '-',
@@ -119,7 +153,7 @@ fn normalize(s: &str) -> String {
 fn numbers(s: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut buf = String::new();
-    let normalized = s.replace('−', "-").replace('⁻', "-");
+    let normalized = display_powers(s).replace('−', "-").replace('⁻', "-");
     let mut chars = normalized.chars().peekable();
     while let Some(c) = chars.next() {
         if c.is_numeric() && (c.is_ascii() || "⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c)) {
@@ -146,24 +180,26 @@ fn numbers(s: &str) -> BTreeSet<String> {
 // Keep the sign attached to a number and the unit attached to its own
 // number. Checking the sets of numbers and units separately misses swaps.
 pub(super) fn quantities(text: &str) -> Vec<String> {
-    let compact = text
+    let compact = display_powers(text)
         .replace('µ', "μ")
         .replace("um", "μm")
-        .replace(['−', '－', '⁻'], "-")
-        .replace('^', "")
+        .replace(['−', '－'], "-")
         .replace('，', " ")
         .replace('、', " ");
     let chars: Vec<char> = compact.chars().collect();
     let mut out = Vec::new();
-    let digit = |c: char| c.is_ascii_digit() || "⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c);
+    let digit = |c: char| c.is_ascii_digit();
     let mut i = 0;
     while i < chars.len() {
-        if !digit(chars[i]) {
+        // Standalone unit definitions can carry an exponent without a
+        // leading measurement. Preserve the base as well as the exponent.
+        let standalone = !digit(chars[i]);
+        if standalone && !chars[i].is_ascii_alphabetic() && chars[i] != 'μ' {
             i += 1;
             continue;
         }
         let mut token = String::new();
-        if i > 0 && matches!(chars[i - 1], '-' | '+') {
+        if !standalone && i > 0 && matches!(chars[i - 1], '-' | '+') {
             token.push(chars[i - 1]);
         }
         while i < chars.len() {
@@ -175,6 +211,10 @@ pub(super) fn quantities(text: &str) -> Vec<String> {
             }
             i += 1;
         }
+        while chars.get(i).is_some_and(|c| "⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹".contains(*c)) {
+            token.push(chars[i]);
+            i += 1;
+        }
         let mut next = i;
         while chars.get(next).is_some_and(|c| c.is_whitespace()) {
             next += 1;
@@ -184,7 +224,7 @@ pub(super) fn quantities(text: &str) -> Vec<String> {
         let mut denominator = false;
         let mut in_unit = false;
         while let Some(&c) = chars.get(next) {
-            let unit = c.is_ascii_alphabetic() || "μ%％℃°‰万亿千倍²³⁻⁰¹⁴⁵⁶⁷⁸⁹".contains(c);
+            let unit = c.is_ascii_alphabetic() || "μ%％℃°‰万亿千倍²³⁻⁺⁰¹⁴⁵⁶⁷⁸⁹".contains(c);
             let joiner = in_unit && "/·⋅".contains(c);
             if joiner {
                 denominator = true;
@@ -200,13 +240,9 @@ pub(super) fn quantities(text: &str) -> Vec<String> {
             next += 1;
         }
         i = next; // A denominator or unit exponent belongs to the same reading.
-        out.push(
-            token
-                .chars()
-                .map(canonical_symbol)
-                .collect::<String>()
-                .replace('％', "%"),
-        );
+        if !standalone || token.chars().any(|c| "⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c)) {
+            out.push(token.replace('％', "%"));
+        }
     }
     out
 }

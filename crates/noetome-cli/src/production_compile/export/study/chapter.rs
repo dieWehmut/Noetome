@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 mod audit;
+pub(super) use audit::display_powers;
 mod author;
 mod notes;
 mod organize;

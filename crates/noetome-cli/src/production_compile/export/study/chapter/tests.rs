@@ -185,7 +185,7 @@ fn compound_denominators_are_not_separate_measurements() {
         audit::quantities("加速度为 2.5 m/s2，时长为 3 s。"),
         ["2.5m/s2", "3s"]
     );
-    assert_eq!(audit::quantities("5.2 W/m²"), ["5.2W/m2"]);
+    assert_eq!(audit::quantities("5.2 W/m²"), ["5.2W/m²"]);
     assert_eq!(audit::quantities("5.2 W/(m·K)"), ["5.2W/(m·K)"]);
     assert_ne!(
         audit::quantities("5.2 W/(m·K)"),
@@ -207,4 +207,39 @@ fn near_repetition_needs_a_recent_match_and_preserves_different_limits() {
         &prior,
         &recent
     ));
+}
+
+#[test]
+fn exponents_preserve_the_base_sign_and_attached_unit() {
+    for (ascii, pretty, wrong) in [
+        ("5 m^2", "5 m²", "5 m 2"),
+        ("5 s^-1", "5 s⁻¹", "5 s¹"),
+        ("5 m/s^2", "5 m/s²", "5 m/s"),
+        ("10^{6} m", "10⁶ m", "106 m"),
+        ("10^-6 m", "10⁻⁶ m", "10⁶ m"),
+    ] {
+        let content = format!("读数为{ascii}。");
+        let phrase = audit::display_powers(&content);
+        assert_eq!(phrase, format!("读数为{pretty}。"));
+        assert_eq!(audit::quantities(ascii), audit::quantities(pretty));
+        assert_eq!(audit::quantities(pretty).len(), 1);
+        assert_ne!(audit::quantities(pretty), audit::quantities(wrong));
+        let data = case(&content);
+        audit::claim(&data, "x", &phrase, &content).unwrap();
+        assert!(audit::claim(&data, "x", &format!("读数为{wrong}。"), &content).is_err());
+    }
+    assert_eq!(audit::quantities("以 Hz/s^2 记录"), ["Hz/s²"]);
+    assert_ne!(
+        audit::quantities("以 m^2 记录"),
+        audit::quantities("以 cm² 记录")
+    );
+    assert_eq!(audit::quantities("单位是 s⁻¹。"), ["s⁻¹"]);
+    let mut d = case("面积为5 m^2。");
+    d["records"]["x"]["atom"]["measurement"] =
+        json!({"value_status":"known","value":"5","unit":"m^2","conditions":[]});
+    audit::claim(&d, "x", "面积为5 m²。", "面积为5 m^2。").unwrap();
+    assert!(!audit::heading("P37 第三节"));
+    assert!(audit::heading("p53 蛋白参与细胞调控"));
+    assert!(audit::heading("P53 基因具有调节作用"));
+    assert_eq!(audit::display_powers("正文 ^nt-01"), "正文 ^nt-01");
 }

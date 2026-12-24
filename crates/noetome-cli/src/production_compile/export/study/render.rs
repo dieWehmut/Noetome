@@ -199,14 +199,14 @@ pub(super) fn bind(claim: &Claim, atom: &Value, quotes: &str, text: &str) -> Res
     if !m.is_null() {
         if m["value_status"] == "known" {
             let value = field_nonempty_str(m, "value")?;
-            let unit = field_nonempty_str(m, "unit")?;
+            let unit = chapter::display_powers(field_nonempty_str(m, "unit")?);
             if !phrase.match_indices(value).any(|(pos, _)| {
                 let prefix = &phrase[..pos];
                 let tail = &phrase[pos + value.len()..];
                 !prefix.ends_with(|c: char| c.is_ascii_digit() || ".-−".contains(c))
                     && tail
                         .trim_start()
-                        .strip_prefix(unit)
+                        .strip_prefix(unit.as_str())
                         .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
             }) {
                 return Err(integrity("量值或单位不一致。"));

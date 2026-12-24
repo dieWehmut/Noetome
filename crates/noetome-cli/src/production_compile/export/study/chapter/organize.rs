@@ -289,11 +289,12 @@ pub(super) fn compile(
             };
             let heading = audit::heading(&title) && title != ch.profile.title;
             let mut paragraphs = Vec::new();
-            for para in section.paragraphs {
+            for mut para in section.paragraphs {
                 let mut text = String::new();
                 let mut claims = Vec::new();
                 let mut accepted = Vec::new();
-                for sentence in &para {
+                for sentence in &mut para {
+                    sentence.text = audit::display_powers(&sentence.text);
                     for index in &sentence.ids {
                         resolve(g, *index)?;
                         if !seen.insert(*index) {
