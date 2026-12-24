@@ -2,6 +2,8 @@
 
 本目录是 Noetome 的需求、技术、设计和执行标准入口。用户已经采纳原需求文档 D01 至 D15 的建议；按已定基线小步执行，不重复询问相同默认策略。
 
+[整章学习笔记](technical/STUDY_CHAPTER.md)复用普通 PDF 任务的保存结果，按主题编排正文，另列证据、待核项和逐项对账。见[真实运行及复验范围](validation/B20-R11.md)。
+
 [离线主题样章](technical/STUDY_SAMPLE.md)从普通编译项目的指定页面读取保存结果。手工计划生成连续正文，按段落在独立索引查证。参见[样章核对结果](validation/B20-R10.md)。
 
 [桌面章节对读](validation/B20-R07.md)支持点段落看原文、搜索主题与按页核对缺口。B20 的 Berg 第 1 章待审草稿可从[阅读和验收结果](validation/B20-R02.md)查看覆盖范围和缺页。新版[按页阅读](validation/B20-T02.md#按页阅读学习稿)从物理页直达主题段落和逐条引文。[手选同段对读](validation/B20-T02.md#手选同段对读的实测)可收起重合解释并逐条返回原文。恢复、停机和隔离导出按[学习草稿契约](technical/STUDY_DRAFT.md)操作。前序记录见 [T01 冻结样本](validation/assets/B20-T01/closure.md)和 [R01 生产链路](validation/B20-R01.md)。

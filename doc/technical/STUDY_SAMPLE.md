@@ -28,7 +28,7 @@ noetome compile verify-study PROJECT RUN plan.json PLAN_SHA256 VAULT
   "input_sha256": "study-input 返回的摘要",
   "title": "读图",
   "topics": [{
-    "title": "如何读出边长？",
+    "title": "图中以厘米标注边长",
     "paragraphs": [{
       "text": "图一的边长为 3 cm。",
       "claims": [{
