@@ -375,3 +375,181 @@ fn chapter_retained_sample_must_recompile_from_the_same_source_before_reuse() {
     fs::write(path, "{}").unwrap();
     assert!(publish(true).is_err());
 }
+
+#[test]
+fn desktop_entry_is_version_bound_and_rejects_manual_edits_and_resealed_pdf() {
+    use crate::production_compile::ChapterReader;
+    let (fixture, run) = chapter_fixture("http://127.0.0.1:1/v1/chat/completions".into());
+    let root = fixture._temp.path();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let config = root.join("profile.json");
+    let profile = json!({"schema_version":1,"run_id":run,"ir_revision":3,"title":"地理","mode":"offline","review_only":[[fixture.scope.source_id,3]]});
+    fs::write(&config, encoded(&profile).unwrap()).unwrap();
+    let call = |action| execute(&fixture.project, &run, &config, action);
+    let pin = call(Action::Preview).unwrap()["pin"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let output = root.join("new");
+    let entry = root.join("read.json");
+    let paid = BudgetAuthority::open(&fixture.config.usage_ledger)
+        .unwrap()
+        .status()
+        .unwrap();
+    call(Action::Publish(
+        pin.clone(),
+        work.clone(),
+        output.clone(),
+        false,
+    ))
+    .unwrap();
+    let make = || {
+        call(Action::Entry(
+            pin.clone(),
+            work.clone(),
+            output.clone(),
+            entry.clone(),
+            false,
+        ))
+    };
+    make().unwrap();
+    assert!(make().is_err());
+    let session = ChapterReader::open(&entry).unwrap();
+    let book = session.view().unwrap();
+    assert!(session.issue_sources(0).is_err()); // body-only
+    assert!(session.issue_sources(2).is_err()); // excluded page
+    assert!(session.issue_passage(999, 0).is_err());
+    assert_eq!(book["pin"], pin);
+    assert_eq!(book["can_attach"], true);
+    assert_eq!(book["paragraphs"].as_array().unwrap().len(), 2);
+    assert_eq!(book["issues"].as_array().unwrap().len(), 2);
+    assert!(!book.to_string().contains("第三张图只有图例"));
+    let ev = session.sources(0).unwrap();
+    assert_eq!(ev[0]["role"], "supports");
+    assert_eq!(
+        session.passage(0, 0).unwrap()["evidence"],
+        ev[0]["evidence"]
+    );
+    assert!(session.passage(1, 999).is_err() && session.sources(999).is_err());
+    let other = root.join("copy");
+    session.export(&other, false).unwrap();
+    call(Action::Publish(
+        pin.clone(),
+        work.clone(),
+        other.clone(),
+        true,
+    ))
+    .unwrap();
+    assert!(!other.join("课件原文.pdf").exists());
+    assert!(session.export(&other, false).is_err());
+    let with = root.join("with");
+    session.export(&with, true).unwrap();
+    call(Action::WithOriginal(
+        pin.clone(),
+        work.clone(),
+        with.clone(),
+        true,
+    ))
+    .unwrap();
+    assert_eq!(
+        fs::read(with.join("主题笔记.md")).unwrap(),
+        fs::read(output.join("主题笔记.md")).unwrap()
+    );
+    let sources = fs::read_to_string(with.join("来源索引.md")).unwrap();
+    assert_eq!(sources.matches(".pdf#page=").count(), 4);
+    assert!(sources.contains("page=4|第 4 页"));
+    let attached = root.join("attached.json");
+    call(Action::Entry(
+        pin.clone(),
+        work.clone(),
+        with.clone(),
+        attached.clone(),
+        true,
+    ))
+    .unwrap();
+    let reopened = ChapterReader::open(&attached).unwrap();
+    let detached = root.join("detached");
+    reopened.export(&detached, false).unwrap();
+    call(Action::Publish(
+        pin.clone(),
+        work.clone(),
+        detached.clone(),
+        true,
+    ))
+    .unwrap();
+    assert!(!detached.join("课件原文.pdf").exists());
+    fs::write(with.join("课件原文.pdf"), "changed").unwrap();
+    assert!(reopened.passage(0, 0).is_err());
+    assert!(call(Action::WithOriginal(pin.clone(), work.clone(), with, true)).is_err());
+    fs::write(&config, "{}").unwrap();
+    assert!(session.passage(0, 0).is_err());
+    fs::write(&config, encoded(&profile).unwrap()).unwrap();
+    let notes = output.join("主题笔记.md");
+    let original = fs::read(&notes).unwrap();
+    fs::write(&notes, "有个人批注").unwrap();
+    assert!(session.sources(0).is_err());
+    assert!(session.recheck().is_err());
+    assert!(session.export(&root.join("outside"), false).is_err());
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "有个人批注");
+    fs::write(&notes, original).unwrap();
+    session.recheck().unwrap();
+    let mut changed: Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+    changed["revision"] = json!(1);
+    fs::write(&entry, encoded(&changed).unwrap()).unwrap();
+    assert!(session.passage(0, 0).is_err());
+    assert!(ChapterReader::open(&entry).is_err());
+    assert_eq!(
+        paid,
+        BudgetAuthority::open(&fixture.config.usage_ledger)
+            .unwrap()
+            .status()
+            .unwrap()
+    );
+}
+
+#[test]
+fn desktop_chapter_partial_range_and_stale_revision_never_attach_original() {
+    use crate::production_compile::ChapterReader;
+    let mut f = Fixture::new(&[
+        ("未选页不应出现。", "text_ready"),
+        ("降雨使河流流量增加。", "text_ready"),
+    ]);
+    f.config.request_strategy_version = Some(INDEXED_REQUEST_STRATEGY);
+    f.scope.scope_schema_version = Some(1);
+    f.scope.page_ranges = Some(vec![crate::production_compile::PageRange {
+        start_page: 2,
+        end_page: 2,
+    }]);
+    let mut budget = f.authority();
+    let (store, run) = f.run();
+    let u = f.unit(2);
+    store
+        .save_page(
+            &run,
+            &f.scope,
+            2,
+            &f.pages[1].2,
+            "text_ready",
+            vec![u.clone()],
+            vec![],
+        )
+        .unwrap();
+    let atom = json!({"concept":"流量","kind":"statement","content":u.text,"qualifiers":[],"evidence":[{"relation":"supports","first":1,"last":1}]});
+    finish_indexed_atoms(&f, &store, &run, &mut budget, &u, vec![atom], true);
+    crate::production_compile::finish_run(&store, &run).unwrap();
+    assert!(ChapterReader::offline(&f.project, &run, 0).is_err());
+    let session = ChapterReader::offline(&f.project, &run, 1).unwrap();
+    assert_eq!(session.view().unwrap()["can_attach"], false);
+    assert_eq!(session.passage(0, 0).unwrap()["evidence"]["page_number"], 2);
+    let dest = f._temp.path().join("partial");
+    assert!(session.export(&dest, true).is_err());
+    assert!(!dest.exists());
+    session.export(&dest, false).unwrap();
+    assert!(!dest.join("课件原文.pdf").exists());
+    assert!(
+        !fs::read_to_string(dest.join("主题笔记.md"))
+            .unwrap()
+            .contains("未选页")
+    );
+}

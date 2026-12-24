@@ -24,14 +24,18 @@ pub(in crate::production_compile) fn input(
     source::load(project, run, &scope)
 }
 
-fn verify_files(root: &Path, files: &Files) -> ResultOf<()> {
+fn verify_files(root: &Path, files: &Files, original: Option<&SourceScope>) -> ResultOf<()> {
     let identity = directory_identity(root)?;
     for entry in fs::read_dir(root).map_err(|e| ProjectError::io(root, e))? {
         let entry = entry.map_err(|e| ProjectError::io(root, e))?;
         let name = entry.file_name();
+        if name == ".obsidian" {
+            directory_identity(&entry.path())?;
+            continue;
+        }
         if !name
             .to_str()
-            .is_some_and(|s| files.contains_key(s) || s == ".obsidian")
+            .is_some_and(|s| files.contains_key(s) || (original.is_some() && s == BOOK_PDF))
         {
             return Err(integrity("样章目录包含计划外文件，不能确认发布内容。"));
         }
@@ -43,10 +47,19 @@ fn verify_files(root: &Path, files: &Files) -> ResultOf<()> {
             )));
         }
     }
+    if let Some(src) = original {
+        hold_reading_original(root, src.byte_length, &src.source_sha256)?;
+    }
     verify_directory_identity_data(root, identity)
 }
 
-fn publish(project: &Path, run: &str, output: &Path, files: &Files) -> ResultOf<()> {
+fn publish(
+    project: &Path,
+    run: &str,
+    output: &Path,
+    files: &Files,
+    original: Option<&SourceScope>,
+) -> ResultOf<()> {
     let dest = project::check_components(output)?;
     crate::extraction_preview::ensure_outside_vault(&dest)?;
     if path_exists(&dest)? || within(&dest, project)? {
@@ -71,7 +84,20 @@ fn publish(project: &Path, run: &str, output: &Path, files: &Files) -> ResultOf<
             verify_directory_identity_data(&staging, staged)?;
             save_artifact(&staging.join(name), bytes)?;
         }
-        verify_files(&staging, files)?;
+        if let Some(src) = original {
+            verify_directory_identity_data(parent, parent_id)?;
+            verify_directory_identity_data(&staging, staged)?;
+            let pin = corpus::copy_original(
+                project,
+                &src.source_id,
+                &staging.join(BOOK_PDF),
+                &src.source_sha256,
+            )?;
+            if pin["byte_length"] != src.byte_length || pin["sha256"] != src.source_sha256 {
+                return Err(integrity("随附原件与运行版本不符。"));
+            }
+        }
+        verify_files(&staging, files, original)?;
         publish_checked(
             &staging,
             &dest,
@@ -83,7 +109,7 @@ fn publish(project: &Path, run: &str, output: &Path, files: &Files) -> ResultOf<
     };
     prepare().map_err(|e| record_failed_staging(&staging, run, e, Some(staged)))?;
     verify_directory_identity_data(&dest, staged)?;
-    verify_files(&dest, files)
+    verify_files(&dest, files, original)
 }
 
 pub(in crate::production_compile) fn execute(
@@ -103,9 +129,9 @@ pub(in crate::production_compile) fn execute(
     let input = source::load(project, run, &plan.selection)?;
     let (files, mut report) = render::compile(&plan, &input, &sha256(&bytes))?;
     if verify {
-        verify_files(&project::check_components(output)?, &files)?;
+        verify_files(&project::check_components(output)?, &files, None)?;
     } else {
-        publish(project, run, output, &files)?;
+        publish(project, run, output, &files, None)?;
     }
     report["operation"] = json!(if verify { "verified" } else { "exported" });
     Ok(report)

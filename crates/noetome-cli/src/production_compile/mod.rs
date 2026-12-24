@@ -25,6 +25,7 @@ mod sentence_segments;
 #[cfg(test)]
 mod sentence_tests;
 mod store;
+pub use export::study::chapter::reader::ChapterReader;
 pub use export::{
     export, export_reading, export_reading_at, export_reading_with_original, hold_reading_original,
 };

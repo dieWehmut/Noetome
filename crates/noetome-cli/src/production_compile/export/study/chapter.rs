@@ -8,6 +8,7 @@ pub(super) use audit::display_powers;
 mod author;
 mod notes;
 mod organize;
+pub(in crate::production_compile) mod reader;
 mod retain;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,8 @@ pub enum Action {
     Preview,
     Write(String, PathBuf, u32),
     Publish(String, PathBuf, PathBuf, bool),
+    WithOriginal(String, PathBuf, PathBuf, bool),
+    Entry(String, PathBuf, PathBuf, PathBuf, bool),
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +225,68 @@ pub(in crate::production_compile) fn execute(
     let profile: Profile =
         serde_json::from_value(strict_json(&read_artifact(path, 128 * 1024)?, "章节配置")?)
             .map_err(|_| integrity("章节编排配置无效。"))?;
+    let (store, _lease, summary, config, chapter) = prepare(project, run, profile)?;
+    let preview = json!({"schema_version":1,"pin":chapter.pin,"mode":chapter.profile.mode,
+        "ir_revision":summary.ir_revision,"usage_version":chapter.input["data"]["usage_version"],
+        "atoms":summary.atoms,"evidence":summary.evidence,"selected_pages":summary.selected_pages,
+        "groups":chapter.groups.len(),"review_only":chapter.held.len(),"provider":summary.bound_provider,
+        "duplicates":chapter.aliases.values().map(Vec::len).sum::<usize>()});
+    let (pin, work) = match &action {
+        Action::Preview => return Ok(preview),
+        Action::Write(pin, work, _)
+        | Action::Publish(pin, work, _, _)
+        | Action::WithOriginal(pin, work, _, _)
+        | Action::Entry(pin, work, _, _, _) => (pin, work),
+    };
+    if pin != &chapter.pin {
+        return Err(integrity("编排输入、模型或策略发生变化，需重新核对。"));
+    }
+    let limit = match &action {
+        Action::Write(_, _, n) if *n > 0 => *n,
+        Action::Write(..) => return Err(integrity("批次数必须为正数。")),
+        _ => 0,
+    };
+    let retained = retain::read(project, run, work, &chapter)?;
+    let answers = match chapter.profile.mode {
+        Mode::Assisted => author::run(project, &store, &config, &summary, &chapter, work, limit)?,
+        Mode::Offline if limit == 0 => Vec::new(),
+        Mode::Offline => return Err(integrity("离线编排不发送请求。")),
+    };
+    let (out, verify, attach, entry) = match &action {
+        Action::Publish(_, _, out, v) => (out, *v, false, None),
+        Action::WithOriginal(_, _, out, v) => (out, *v, true, None),
+        Action::Entry(_, _, out, dest, attached) => (out, true, *attached, Some(dest)),
+        _ => {
+            return Ok(
+                json!({"pin":chapter.pin,"ready":answers.len(),"groups":chapter.groups.len()}),
+            );
+        }
+    };
+    let (files, report) = organize::compile(&chapter, &answers, retained)?;
+
+    let mut result = reader::deliver(project, &summary, files, report, out, verify, attach)?;
+    if let Some(dest) = entry {
+        reader::Binding::new(
+            project,
+            &summary,
+            store.project_id(),
+            path,
+            work,
+            out,
+            pin,
+            attach,
+        )?
+        .save(dest)?;
+        result["operation"] = json!("entry");
+    }
+    Ok(result)
+}
+
+fn prepare(
+    project: &Path,
+    run: &str,
+    profile: Profile,
+) -> ResultOf<(Store, File, RunSummary, CompileConfig, Chapter)> {
     let store = required(project)?;
     let _lease = store.lease(run)?;
     let snapshot = store.read_snapshot()?;
@@ -247,38 +312,5 @@ pub(in crate::production_compile) fn execute(
         return Err(integrity("来源配置发生变化。"));
     }
     let chapter = plan(profile, input, &config)?;
-    let preview = json!({"schema_version":1,"pin":chapter.pin,"mode":chapter.profile.mode,
-        "ir_revision":summary.ir_revision,"usage_version":chapter.input["data"]["usage_version"],
-        "atoms":summary.atoms,"evidence":summary.evidence,"selected_pages":summary.selected_pages,
-        "groups":chapter.groups.len(),"review_only":chapter.held.len(),"provider":summary.bound_provider,
-        "duplicates":chapter.aliases.values().map(Vec::len).sum::<usize>()});
-    let (pin, work) = match &action {
-        Action::Preview => return Ok(preview),
-        Action::Write(pin, work, _) | Action::Publish(pin, work, _, _) => (pin, work),
-    };
-    if pin != &chapter.pin {
-        return Err(integrity("编排输入、模型或策略发生变化，需重新核对。"));
-    }
-    let limit = match &action {
-        Action::Write(_, _, n) if *n > 0 => *n,
-        Action::Write(..) => return Err(integrity("批次数必须为正数。")),
-        _ => 0,
-    };
-    let retained = retain::read(project, run, work, &chapter)?;
-    let answers = match chapter.profile.mode {
-        Mode::Assisted => author::run(project, &store, &config, &summary, &chapter, work, limit)?,
-        Mode::Offline if limit == 0 => Vec::new(),
-        Mode::Offline => return Err(integrity("离线编排不发送请求。")),
-    };
-    let Action::Publish(_, _, out, verify) = action else {
-        return Ok(json!({"pin":chapter.pin,"ready":answers.len(),"groups":chapter.groups.len()}));
-    };
-    let (files, mut report) = organize::compile(&chapter, &answers, retained)?;
-    if verify {
-        verify_files(&project::check_components(&out)?, &files)?;
-    } else {
-        publish(project, run, &out, &files)?;
-    }
-    report["operation"] = json!(if verify { "verified" } else { "exported" });
-    Ok(report)
+    Ok((store, _lease, summary, config, chapter))
 }
