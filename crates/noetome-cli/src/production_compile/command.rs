@@ -1,7 +1,7 @@
 use super::*;
 use std::{ffi::OsString, path::PathBuf};
 
-pub const HELP: &str = "Noetome 真实来源持久编译\n\ncompile create <项目> <来源ID数组.json> <编译配置.json> [--scope <物理页范围.json>]\ncompile run <项目> <run-id>\ncompile list <项目>\ncompile status <项目> <run-id>\ncompile control <项目> <run-id> <pause|cancel|retry|retry:片段ID:请求ID>\ncompile query <项目> <run-id> <concepts|atoms|evidence|issues|dispositions|pages|units|failed_units> [offset] [limit] [search]\ncompile evidence <项目> <run-id> <evidence-id>\ncompile export <项目> <run-id> <不存在的新Vault>\ncompile export-reading <项目> <run-id> <不存在的新Vault> [--include-original]\ncompile budget <migrate|status> <原累计账本.json>\n\n省略--scope时选择全部物理页；范围文件schema_version=1，按source_id指定page_ranges的start_page/end_page（一基含端点）。范围创建后固定，生产整理按实际用量记账，服务端决定输出长度。已保存候选为未核验草稿。pages与units范围分页不接受正文搜索。恢复不重置累计预算，来源包和知识笔记分别导出。\n";
+pub const HELP: &str = "Noetome 真实来源持久编译\n\ncompile create <项目> <来源ID数组.json> <编译配置.json> [--scope <物理页范围.json>]\ncompile run <项目> <run-id>\ncompile list <项目>\ncompile status <项目> <run-id>\ncompile control <项目> <run-id> <pause|cancel|retry|retry:片段ID:请求ID>\ncompile query <项目> <run-id> <concepts|atoms|evidence|issues|dispositions|pages|units|failed_units> [offset] [limit] [search]\ncompile evidence <项目> <run-id> <evidence-id>\ncompile export <项目> <run-id> <不存在的新Vault>\ncompile export-reading <项目> <run-id> <不存在的新Vault> [--include-original]\ncompile study-input <项目> <run-id> <选页.json>\ncompile export-study <项目> <run-id> <离线计划.json> <计划SHA256> <不存在的新Vault>\ncompile verify-study <项目> <run-id> <离线计划.json> <计划SHA256> <样章Vault>\ncompile budget <migrate|status> <原累计账本.json>\n\n省略--scope时选择全部物理页；范围文件schema_version=1，按source_id指定page_ranges的start_page/end_page（一基含端点）。范围创建后固定，生产整理按实际用量记账，服务端决定输出长度。已保存候选为未核验草稿。pages与units范围分页不接受正文搜索。恢复不重置累计预算，来源包和知识笔记分别导出。\n";
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -16,6 +16,8 @@ pub enum Command {
     Export(PathBuf, String, PathBuf),
     ExportReading(PathBuf, String, PathBuf),
     ExportWithOriginal(PathBuf, String, PathBuf),
+    StudyInput(PathBuf, String, PathBuf),
+    Study(PathBuf, String, PathBuf, String, PathBuf, bool),
     Budget(String, PathBuf),
 }
 pub fn parse(args: &[OsString]) -> Result<Command, &'static str> {
@@ -72,6 +74,15 @@ pub fn parse(args: &[OsString]) -> Result<Command, &'static str> {
         ("export-reading", 4) if rest[3] == "--include-original" => {
             Ok(Command::ExportWithOriginal(path(0)?, text(1)?, path(2)?))
         }
+        ("study-input", 3) => Ok(Command::StudyInput(path(0)?, text(1)?, path(2)?)),
+        ("export-study" | "verify-study", 5) => Ok(Command::Study(
+            path(0)?,
+            text(1)?,
+            path(2)?,
+            text(3)?,
+            path(4)?,
+            verb == "verify-study",
+        )),
         ("budget", 2) => Ok(Command::Budget(text(0)?, path(1)?)),
         _ => Err(bad),
     }
@@ -125,6 +136,10 @@ pub fn execute(command: Command) -> Result<String, ProjectError> {
         Command::ExportWithOriginal(project, id, output) => Ok(
             super::export_reading_with_original(&project, &id, &output, None)?,
         ),
+        Command::StudyInput(project, id, scope) => Ok(export::study::input(&project, &id, &scope)?),
+        Command::Study(project, id, plan, digest, output, verify) => Ok(export::study::execute(
+            &project, &id, &plan, &digest, &output, verify,
+        )?),
         Command::Budget(action, ledger) => {
             let mut authority = match action.as_str() {
                 "migrate" => BudgetAuthority::migrate(&ledger)?,

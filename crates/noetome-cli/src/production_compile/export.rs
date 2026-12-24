@@ -2,6 +2,7 @@ use super::*;
 mod by_concept;
 mod overview;
 mod reading_layout;
+pub(super) mod study;
 use reading_layout::ReadingLayout;
 
 const LEGACY_OVERVIEW: &str = "# 学习笔记\n\n以下笔记来自所选资料的已保存知识候选，仍待核验。未识别页、失败片段和未结清请求保留在处理范围报告中。\n\n";

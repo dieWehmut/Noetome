@@ -8133,3 +8133,5 @@ fn precise_bundle_rejects_unknown_bbox_scope() {
 
 #[path = "reading_export_tests.rs"]
 mod reading_export_tests;
+#[path = "study_export_tests.rs"]
+mod study_export_tests;

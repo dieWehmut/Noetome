@@ -1,0 +1,24 @@
+import unittest
+
+from scripts.check_study_markdown import scan
+
+
+class StudyMarkdownTests(unittest.TestCase):
+    def test_legacy_source_navigation_and_template_fields_fail(self):
+        legacy = """## 讲义.pdf · 物理页 5
+[[讲义.pdf#page=5|查看原页]]
+- 例子。[查看原文](知识/例子.md#^nt-7) ^nt-7
+  - 限定条件：晴天。
+  - 数值：20。
+  - 测量条件：室内。
+"""
+        counts = scan(legacy)
+        self.assertEqual(counts["source_headings"], 1)
+        self.assertEqual(counts["blocks"], 1)
+        self.assertEqual(counts["labels"], 3)
+        self.assertEqual(counts["pdf_links"], 1)
+        self.assertGreater(counts["technical"], 0)
+        self.assertGreater(scan("<!-- ^nt-x -->")["technical"], 0)
+
+    def test_legitimate_numbers_math_and_knowledge_links_pass(self):
+        self.assertFalse(any(scan("## 第 2 章\n2026 年，$10^{-6}$ m。[[长度单位]]").values()))

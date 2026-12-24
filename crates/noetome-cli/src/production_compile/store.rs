@@ -179,6 +179,16 @@ fn budget_version(
     run_id: &str,
     authority: &mut BudgetAuthority,
 ) -> Result<(String, bool), ProjectError> {
+    version_for_attempts(connection, run_id, |attempt| {
+        super::recovery_record(run_id, attempt, authority)
+    })
+}
+
+fn version_for_attempts(
+    connection: &Connection,
+    run_id: &str,
+    mut recovery: impl FnMut(&Attempt) -> Result<(Option<super::BudgetAttempt>, bool), ProjectError>,
+) -> Result<(String, bool), ProjectError> {
     let progress: (i64,i64,i64) = connection.query_row(
         "SELECT ir_revision, (SELECT count(*) FROM pages WHERE run_id=?1),
          (SELECT count(*) FROM units WHERE run_id=?1 AND status='failed') FROM runs WHERE run_id=?1",
@@ -193,7 +203,7 @@ fn budget_version(
     ).map_err(db)?;
     for row in query.query_map([run_id], read_attempt).map_err(db)? {
         let attempt = row.map_err(db)?;
-        let (pending, matches) = super::recovery_record(run_id, &attempt, authority)?;
+        let (pending, matches) = recovery(&attempt)?;
         recoverable |= matches;
         hash.update(encoded(&(
             attempt.request_id,
@@ -412,6 +422,17 @@ impl ReadSnapshot<'_> {
     /// probing the same lock again (which the lease itself would block).
     pub(super) fn summary_with_lease(&self, run_id: &str) -> Result<RunSummary, ProjectError> {
         self.store.summary_in(self, run_id, true)
+    }
+    // A study sample can only use terminal attempts. Reproduce the existing
+    // version without opening the external ledger or pinning a new export.
+    pub(super) fn settled_version(&self, run_id: &str) -> Result<String, ProjectError> {
+        version_for_attempts(self.connection(), run_id, |attempt| {
+            match attempt.state.as_str() {
+                "accepted" | "failed" | "no_request" => Ok((None, false)),
+                _ => Err(invalid("存在尚未结束的尝试，不能冻结学习样章。")),
+            }
+        })
+        .map(|(version, _)| version)
     }
     pub(super) fn export_budget(&self, run_id: &str) -> Result<ExportBudget, ProjectError> {
         let mut authority = BudgetAuthority::open(&self.config(run_id)?.usage_ledger)?;
