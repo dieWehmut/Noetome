@@ -11,10 +11,10 @@ import { runRange } from "./guideRange";
 
 interface Props {
   c: CompileWorkbench; run: CompileRun; project: string; visible: boolean;
-  onRead: () => void; onExport: () => void; onDetails: () => void; onModel: () => void;
+  onChapter: () => void; onRead: () => void; onExport: () => void; onDetails: () => void; onModel: () => void;
 }
 
-export default function GuideRun({ c, run, project, visible, onRead, onExport, onDetails, onModel }: Props) {
+export default function GuideRun({ c, run, project, visible, onChapter, onRead, onExport, onDetails, onModel }: Props) {
   const active = isCompileActive(run) || c.runningIds.includes(run.run_id);
   const cancelled = run.status === "cancelled";
   const stopped = isCompileBudgetStopped(run);
@@ -32,7 +32,7 @@ export default function GuideRun({ c, run, project, visible, onRead, onExport, o
 
   const stoppedAfterLast = stoppedWithDraft(run);
   const resultFirst = !active && run.atoms > 0 && (finished || stoppedAfterLast || stopped || cancelled);
-  const result = !active && hasResult && <GuideResult run={run} onRead={onRead} onExport={onExport}
+  const result = !active && hasResult && <GuideResult run={run} onChapter={onChapter} onRead={onRead} onExport={onExport}
     onDetails={onDetails} busy={!!c.busy} />;
 
   return <>

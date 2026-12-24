@@ -76,6 +76,7 @@ fn runtime_info() -> RuntimeInfo {
             "compile.export",
             "compile.policy",
             "compile.read_export",
+            "chapter.read",
             "study_export.open",
         ],
         cli_help: noetome_cli::HELP,
@@ -248,6 +249,15 @@ async fn compile_evidence(
     })
     .await
 }
+#[tauri::command]
+async fn chapter_action(
+    request: workbench::chapter::Request,
+    state: tauri::State<'_, workbench::WorkbenchState>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    workbench_blocking(move || state.chapter_action(request)).await
+}
+
 #[tauri::command]
 async fn compile_read_export(
     project: String,
@@ -758,7 +768,7 @@ fn main() {
             corpus_pages, corpus_process, corpus_pause, corpus_retry,
             compile_create, compile_run, compile_list, compile_status, compile_control,
             compile_query, compile_evidence, compile_export, compile_policy,
-            compile_read_export, open_study_export
+            chapter_action, compile_read_export, open_study_export
         ])
         .on_window_event(handle_window_event)
         .setup(move |app| {
@@ -779,7 +789,12 @@ fn main() {
             app.manage(preferences);
             for window in &windows {
                 if let Err(error) = tauri::WebviewWindowBuilder::from_config(app, window)
-                    .and_then(|builder| builder.build())
+                    .and_then(|builder| {
+                        let builder=if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--chapter")) {
+                            builder.initialization_script("window.__NOETOME_CHAPTER__=true;")
+                        }else{builder};
+                        builder.build()
+                    })
                 {
                     let data_directory = app
                         .path()
@@ -894,6 +909,7 @@ mod tests {
                 "compile.export",
                 "compile.policy",
                 "compile.read_export",
+                "chapter.read",
                 "study_export.open",
             ]
         );

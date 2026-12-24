@@ -3,7 +3,7 @@ import AppIcon from "./AppIcon";
 
 type CopyState = "idle" | "copied" | "failed";
 
-export default function GuideReceipt({ path, busy, onOpen }: { path: string; busy: boolean; onOpen: (action: "folder" | "choose" | "obsidian") => void }) {
+export default function GuideReceipt({ path, busy, onOpen, chapter=false }: { chapter?: boolean; path: string; busy: boolean; onOpen: (action: "folder" | "choose" | "obsidian") => void }) {
   const [copyState, setCopyState] = useState<CopyState>("idle");
 
   async function copyPath() {
@@ -25,7 +25,7 @@ export default function GuideReceipt({ path, busy, onOpen }: { path: string; bus
         <span className="g-tag">全新目录</span>
       </div>
       <div className="g-stack">
-        <p className="g-muted">打开仓库后，从「学习笔记.md」开始阅读。</p>
+        <p className="g-muted">打开仓库后，从「{chapter?"章节导读.md":"学习笔记.md"}」开始阅读。</p>
         <div className="g-fill">
           <label className="g-label" htmlFor="guide-receipt-path">完整目录路径</label>
           <div className="g-row">
@@ -46,7 +46,7 @@ export default function GuideReceipt({ path, busy, onOpen }: { path: string; bus
         {copyState === "copied" && <p className="g-muted" role="status">路径已复制，可粘贴到 Obsidian。</p>}
         {copyState === "failed" && <p className="g-error" role="alert">复制失败，请在上方路径框中手动选中并复制。</p>}
         <h3>在 Obsidian 中打开</h3>
-        <p className="g-muted">首次打开请先复制路径，再点「选择本地仓库」。在 Obsidian 选「打开本地仓库」，粘贴路径并打开「学习笔记.md」。</p>
+        <p className="g-muted">首次打开请先复制路径，再点「选择本地仓库」。在 Obsidian 选「打开本地仓库」，粘贴路径并打开「{chapter?"章节导读.md":"学习笔记.md"}」。</p>
         <p className="g-muted">如果没弹出选择窗口，点 Obsidian 左下角的仓库名 → 管理仓库（Manage vaults）→ 打开本地仓库。</p>
         <p className="g-muted">
           此前已打开过此仓库？可直接{" "}

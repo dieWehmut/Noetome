@@ -2,7 +2,7 @@ import {useLayoutEffect, useRef} from "react";
 import AppIcon from "./AppIcon";
 import type {Passage} from "./guideEvidence";
 
-export default function GuidePassage({passage, onClose}: {passage: Passage; onClose: () => void}) {
+export default function GuidePassage({passage, onClose, embedded=false}: {passage: Passage; embedded?:boolean; onClose: () => void}) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const markRef = useRef<HTMLElement | null>(null);
 
@@ -24,9 +24,9 @@ export default function GuidePassage({passage, onClose}: {passage: Passage; onCl
           </h2>
           <p className="g-muted">物理页 {passage.page}</p>
         </div>
-        <button type="button" className="g-button" onClick={onClose}>
+        {!embedded&&<button type="button" className="g-button" onClick={onClose}>
           关闭
-        </button>
+        </button>}
       </header>
       <div
         className="g-page-text"

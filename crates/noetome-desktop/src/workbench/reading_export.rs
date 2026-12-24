@@ -8,8 +8,10 @@ use std::fs::File;
 const CHANGED: &str = "导出目录或笔记已改变，请手动检查文件。";
 const BUSY: &str = "正在处理上一次导出，请稍候。";
 const ENTRY: &str = "学习笔记.md";
+const CHAPTER_ENTRY: &str = "章节导读.md";
 
 pub(super) struct Receipt {
+    chapter: Option<String>,
     project: PathBuf,
     run_id: String,
     root: PathBuf,
@@ -18,13 +20,41 @@ pub(super) struct Receipt {
     fingerprint: String,
 }
 
-fn inspect(root: &Path, held: &mut Vec<File>) -> Result<(Handle, String), String> {
+fn inspect(
+    root: &Path,
+    held: &mut Vec<File>,
+    chapter: bool,
+    expected: Option<&Value>,
+) -> Result<(Handle, String), String> {
     let directory = Handle::from_file(study_draft::guard(root, true, false)?).map_err(io_error)?;
     let mut digests = Vec::new();
-    for (name, mb) in [(ENTRY, 16), ("export-manifest.json", 64)] {
+    let members: &[(&str, u64)] = if chapter {
+        &[
+            (CHAPTER_ENTRY, 16),
+            ("主题笔记.md", 16),
+            ("来源索引.md", 16),
+            ("待核对.md", 16),
+            ("编排对账.md", 16),
+            (".noetome-study.json", 64),
+        ]
+    } else {
+        &[(ENTRY, 16), ("export-manifest.json", 64)]
+    };
+    for &(name, mb) in members {
         let data = study_draft::read_member(&root.join(name), mb * 1024 * 1024, held)
             .map_err(|_| CHANGED.to_owned())?;
-        digests.push(sha256(&data));
+        let hash = sha256(&data);
+        if let Some(report) = expected {
+            let pinned = if name == ".noetome-study.json" {
+                &report["index_sha256"]
+            } else {
+                &report["files"][name]
+            };
+            if *pinned != hash {
+                return Err(CHANGED.into());
+            }
+        }
+        digests.push(hash);
     }
     Ok((
         directory,
@@ -43,7 +73,7 @@ impl Receipt {
         if self.project != project || self.run_id != run_id || self.fingerprint != receipt {
             return Err("导出记录与当前任务不一致。".into());
         }
-        let (directory, fingerprint) = inspect(&self.root, held)?;
+        let (directory, fingerprint) = inspect(&self.root, held, self.chapter.is_some(), None)?;
         if let Some((length, digest)) = &self.original {
             held.push(
                 noetome_cli::production_compile::hold_reading_original(&self.root, *length, digest)
@@ -92,12 +122,13 @@ impl WorkbenchState {
         if report["run_id"] != run_id || report["summary"]["ir_revision"] != revision {
             return Err(CHANGED.into());
         }
-        let (directory, fingerprint) = inspect(&root, &mut Vec::new()).map_err(|_| {
-            format!(
-                "文件已生成，但无法再次确认目录。请手动检查 {}",
-                root.display()
-            )
-        })?;
+        let (directory, fingerprint) =
+            inspect(&root, &mut Vec::new(), false, None).map_err(|_| {
+                format!(
+                    "文件已生成，但无法再次确认目录。请手动检查 {}",
+                    root.display()
+                )
+            })?;
         let original = if include_original {
             let source = &report["summary"]["sources"][0];
             Some((
@@ -109,8 +140,50 @@ impl WorkbenchState {
         };
         let result = json!({"run_id":run_id, "revision":revision, "path":root, "receipt":fingerprint,"raw_pdf_included":include_original});
         *slot = Some(Receipt {
+            chapter: None,
             project: project.to_owned(),
             run_id: run_id.to_owned(),
+            root,
+            directory,
+            original,
+            fingerprint,
+        });
+        Ok(result)
+    }
+
+    pub(super) fn publish_chapter(
+        &self,
+        reader: &noetome_cli::production_compile::ChapterReader,
+        parent: &str,
+        name: &str,
+        include: bool,
+    ) -> Result<Value, String> {
+        project_entry::validate_name(name)?;
+        let parent = PathBuf::from(crate::external_path::normalize(parent)?);
+        ensure_plain_ancestors(&parent)?;
+        let root = parent.join(name);
+        let mut slot = self.inner.reading.try_lock().map_err(|_| BUSY.to_owned())?;
+        let report = reader.export(&root, include).map_err(|e| e.to_string())?;
+        let mut held = Vec::new();
+        let (directory, fingerprint) = inspect(&root, &mut held, true, Some(&report))?;
+        let original = if include {
+            let src = &report["original"];
+            let size = src["bytes"].as_u64().ok_or(CHANGED)?;
+            let digest = src["sha256"].as_str().ok_or(CHANGED)?;
+            held.push(
+                noetome_cli::production_compile::hold_reading_original(&root, size, digest)
+                    .map_err(|_| CHANGED.to_owned())?,
+            );
+            Some((size, digest.to_owned()))
+        } else {
+            None
+        };
+        let run = reader.run();
+        let result = json!({"run_id":run.run_id,"revision":run.ir_revision,"path":root,"receipt":fingerprint,"raw_pdf_included":include,"pin":report["pin"],"files":report["files"]});
+        *slot = Some(Receipt {
+            chapter: Some(reader.token().to_owned()),
+            project: reader.project().into(),
+            run_id: run.run_id.clone(),
             root,
             directory,
             original,
@@ -130,10 +203,24 @@ impl WorkbenchState {
         let saved = slot.as_ref().ok_or("当前窗口还没有成功导出的草稿。")?;
         let mut held = Vec::new();
         saved.check(project, run_id, receipt, &mut held)?;
+        if let Some(token) = &saved.chapter {
+            let current = self.inner.chapter.try_lock().map_err(|_| BUSY.to_owned())?;
+            let reader = current
+                .as_ref()
+                .filter(|r| r.token() == token)
+                .ok_or(CHANGED)?;
+            reader.current().map_err(|_| CHANGED.to_owned())?;
+        }
         let target = match action {
             "folder" => crate::external_path::argument(&saved.root)?,
             "choose" => OsString::from("obsidian://choose-vault"),
-            "obsidian" => OsString::from(reading_uri::note_uri(&saved.root.join(ENTRY))?),
+            "obsidian" => OsString::from(reading_uri::note_uri(&saved.root.join(
+                if saved.chapter.is_some() {
+                    CHAPTER_ENTRY
+                } else {
+                    ENTRY
+                },
+            ))?),
             _ => return Err("没有这个打开方式。".into()),
         };
         open_target(target)
@@ -182,8 +269,9 @@ mod tests {
         for name in [ENTRY, "export-manifest.json"] {
             fs::write(root.join(name), "v1").unwrap();
         }
-        let (directory, fingerprint) = inspect(&root, &mut Vec::new()).unwrap();
+        let (directory, fingerprint) = inspect(&root, &mut Vec::new(), false, None).unwrap();
         let saved = Receipt {
+            chapter: None,
             project: root.clone(),
             run_id: "saved".into(),
             root: root.clone(),

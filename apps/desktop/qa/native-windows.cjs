@@ -16,7 +16,7 @@ let browser, page, fakeServer, fakeRequests = 0;
 const expectedCapabilities = ["help", "version", "project.create", "project.open", "task.read", "source.pick", "project.create_in_parent", "source.import", "source.choices", "source.units", "source.extract", "source.preview_export", "model.status", "model.credential_store", "model.budget_restore", "desktop.self_test", "source.cancel",
   "source.saved", "corpus.pick", "corpus.preflight", "corpus.import", "corpus.list", "corpus.status", "corpus.pages", "corpus.process", "corpus.pause", "corpus.retry",
   "compile.create", "compile.run", "compile.list", "compile.status", "compile.control", "compile.query", "compile.evidence", "compile.export", "compile.policy",
-  "compile.read_export", "study_export.open"];
+  "compile.read_export", "chapter.read", "study_export.open"];
 const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 const save = (name, value) => fs.writeFileSync(path.join(evidence, name), JSON.stringify(value, null, 2) + "\n");
 const fingerprint = file => { const bytes = fs.readFileSync(file); return { sha256: sha(bytes), byte_length: bytes.length }; };

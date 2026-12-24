@@ -312,7 +312,7 @@ class PackagingTest(unittest.TestCase):
         path = self.root / V.MAIN_RS
         original = path.read_text(encoding="utf-8")
         start = original.index("generate_handler![")
-        for command in ("compile_policy", "compile_read_export", "open_study_export"):
+        for command in ("compile_policy", "chapter_action", "compile_read_export", "open_study_export"):
             with self.subTest(command=command):
                 changed = original[:start] + original[start:].replace(command, "", 1)
                 path.write_text(changed, encoding="utf-8", newline="\n")

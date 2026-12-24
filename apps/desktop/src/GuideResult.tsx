@@ -1,8 +1,10 @@
 import AppIcon from "./AppIcon";
 import { draftStatusLabel, stoppedWithDraft, type CompileRun } from "./compileTypes";
 
-export default function GuideResult({ run, onRead, onExport, onDetails, busy }: { run: CompileRun; onRead: () => void; onExport: () => void; onDetails: () => void; busy: boolean }) {
+export default function GuideResult({ run, onChapter, onRead, onExport, onDetails, busy }: { run: CompileRun; onChapter: () => void; onRead: () => void; onExport: () => void; onDetails: () => void; busy: boolean }) {
   const hasDrafts = run.atoms > 0;
+  const canChapter = hasDrafts && run.evidence > 0 && run.unprepared_pages === 0 &&
+    run.request_strategy_version === 6 && ["needs_review","completed","failed"].includes(run.status);
   const rejected = run.rejected_candidates ?? 0;
   const flagged = run.unresolved_pages ?? 0;
   const failedUnits = run.units_failed ?? 0;
@@ -41,7 +43,10 @@ export default function GuideResult({ run, onRead, onExport, onDetails, busy }: 
         </div>}
         {hasDrafts && exportReason && <p className="g-muted" id="guide-result-export-hint">{exportReason}</p>}
         <div className="g-actions">
-          <button type="button" className="g-button g-primary" onClick={onRead} disabled={busy || !hasDrafts} aria-describedby={hasDrafts ? undefined : "guide-result-no-draft"}>
+          {canChapter&&<button type="button" className="g-button g-primary" onClick={onChapter} disabled={busy}>
+            <AppIcon name="book" /> 阅读学习笔记
+          </button>}
+          <button type="button" className={canChapter?"g-button":"g-button g-primary"} onClick={onRead} disabled={busy || !hasDrafts} aria-describedby={hasDrafts ? undefined : "guide-result-no-draft"}>
             <AppIcon name="book" /> 阅读草稿
           </button>
           <button type="button" className="g-button" onClick={onExport} disabled={busy || !hasDrafts || !!exportReason} aria-describedby={!hasDrafts ? "guide-result-no-draft" : exportReason ? "guide-result-export-hint" : undefined}>
@@ -51,6 +56,7 @@ export default function GuideResult({ run, onRead, onExport, onDetails, busy }: 
             <AppIcon name="info" /> 查看处理明细
           </button>
         </div>
+        {canChapter&&<p className="g-muted">学习笔记在本机按主题摘编。阅读草稿与导出到 Obsidian 保留逐条候选格式。</p>}
         {busy && <p className="g-muted" role="status">正在处理，请稍候。</p>}
       </div>
     </section>

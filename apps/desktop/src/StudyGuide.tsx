@@ -20,6 +20,8 @@ import GuideRun from "./GuideRun";
 import { copyRunScope } from "./guideRange";
 import GuideReader from "./GuideReader";
 import GuideExport from "./GuideExport";
+import ChapterReader from "./ChapterReader";
+import {chapter,validateBook,type Book} from "./chapterModel";
 
 type FileChoice = { path: string; info: CorpusPreflight };
 type View = { step: "home" } | { step: "import"; file: FileChoice } |
@@ -36,6 +38,8 @@ function projectKey(project: ProjectSummary | null) {
 
 export default function StudyGuide({ target, visible, workbench: w, corpus, compile: c, navigate }: Props) {
   const consumed = useRef<GuideTarget | null>(null);
+  const [reading,setReading]=useState<{book:Book;owner:string;runId?:string}|null>(null);
+  const startup=useRef(false);
   const [view, setView] = useState<View>(home);
   const [error, setError] = useState("");
   const [action, setAction] = useState("");
@@ -91,6 +95,36 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
     catch (cause) { setError(localError(cause)); }
     finally { lock.current = false; setAction(""); }
   }
+  function openChapter(kind:"pick"|"launch"|"offline"){
+    const expected=kind==="offline"?run:null;
+    if(kind==="offline"&&!expected)return;
+    void operate("正在从原项目核对学习笔记和引文…",async()=>{
+      const result=await chapter<Book|null>(expected?
+        {kind,project:w.project!.path,run_id:expected.run_id,revision:expected.ir_revision}:{kind});
+      if(result){
+        const book=validateBook(result);
+        if(expected&&(book.run.run_id!==expected.run_id||book.run.ir_revision!==expected.ir_revision))throw Error("项目或版本已变更。");
+        setReading({book,owner,runId:expected?.run_id});
+      }
+    });
+  }
+  useEffect(()=>{
+    if(!startup.current&&"__NOETOME_CHAPTER__" in window){
+      startup.current=true;openChapter("launch");
+    }
+  },[]);
+  const validBook=reading&&reading.owner===owner&&(!reading.runId||
+    (reading.runId===run?.run_id&&reading.book.run.ir_revision===run.ir_revision&&!isCompileActive(run)));
+  useEffect(()=>{
+    if(reading&&!validBook){
+      void chapter({kind:"close",token:reading.book.token}).catch(()=>{});
+      setReading(null);
+    }
+  },[reading,validBook]);
+  function closeChapter(){
+    if(reading)void chapter({kind:"close",token:reading.book.token}).catch(()=>{});
+    setReading(null);
+  }
   function pick(path?: string) {
     void operate("正在检查本地 PDF…", async () => {
       const selection = path ?? await invoke<string | null>("corpus_pick");
@@ -144,6 +178,9 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
   function goHome() {
     setView(home); setError(""); header.current?.closest("main")?.scrollTo({top:0});
   }
+  if(reading&&validBook)return <div className="guide g-wide" hidden={!visible} data-view="chapter">
+    <ChapterReader book={reading.book} key={reading.book.token} visible={visible} back={closeChapter}/>
+  </div>;
   const atHome = activeView.step === "home";
   const file = activeView.step === "import" ? activeView.file : null;
   const messages = new Set([error, ...(!run ? [corpus.error, corpus.listError, c.error, form.error] : [])].filter(Boolean));
@@ -158,6 +195,10 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
     {action && <p className="g-muted" role="status">{action}</p>}
     {[...messages].map(message => <p role="alert" className="g-error" key={message}>{message}</p>)}
     {atHome && <>
+      <div className="g-between ch-open">
+        <button type="button" className="g-button g-primary" disabled={busy} onClick={()=>openChapter("pick")}>打开学习笔记</button>
+        <span className="g-muted">选择可信的本地阅读入口，直接阅读已编排的主题。</span>
+      </div>
       <GuidePick onPick={pick} busy={busy} />
       <GuideHistory runs={c.runs} sources={corpus.sources} disabled={busy} onRun={selectRun}
         onSource={sourceId => { corpus.selectSource(sourceId); setView({step:"scope", sourceId, owner}); setError(""); }}
@@ -186,7 +227,7 @@ export default function StudyGuide({ target, visible, workbench: w, corpus, comp
       onCreate={create} onInspect={() => navigate("sources")} />}
     {!atHome && !file && !run && !source && <p role="status" className="g-warn">当前选择已变更或尚未载入，请回工作台重新选择。</p>}
     {run && (activeView.step === "run" || runBusy) && <GuideRun key={owner + run.run_id} run={run} c={c}
-      visible={visible} project={w.project!.path} onRead={onRead} onExport={onExport}
+      visible={visible} project={w.project!.path} onChapter={()=>openChapter("offline")} onRead={onRead} onExport={onExport}
       onDetails={() => navigate("tasks")} onModel={() => navigate("model")} />}
     {run && !runBusy && activeView.step === "run" && !run.bound_provider?.metered && run.status !== "cancelled" &&
       <details className="g-panel" key={run.run_id}>

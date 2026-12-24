@@ -1,5 +1,6 @@
 //! Explicit desktop operations over the existing Core and trusted CLI resources.
 use crate::project_entry::{self, ProjectSummary};
+pub mod chapter;
 mod local_probe;
 mod preview_policy;
 mod reading_export;
@@ -93,6 +94,7 @@ struct Inner {
     operation: Mutex<Option<Arc<AtomicBool>>>,
     draft: Mutex<Option<study_draft::Session>>,
     reading: Mutex<Option<reading_export::Receipt>>,
+    chapter: Mutex<Option<noetome_cli::production_compile::ChapterReader>>,
 }
 struct Operation {
     inner: Arc<Inner>,
@@ -118,6 +120,7 @@ impl WorkbenchState {
                 operation: Mutex::new(None),
                 draft: Mutex::new(None),
                 reading: Mutex::new(None),
+                chapter: Mutex::new(None),
             }),
         }
     }
