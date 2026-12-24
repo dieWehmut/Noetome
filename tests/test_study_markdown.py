@@ -20,5 +20,10 @@ class StudyMarkdownTests(unittest.TestCase):
         self.assertGreater(counts["technical"], 0)
         self.assertGreater(scan("<!-- ^nt-x -->")["technical"], 0)
 
+    def test_chinese_pages_and_filenames_next_to_chinese_text(self):
+        self.assertEqual(scan("第九至十一页")["physical_pages"], 1)
+        self.assertEqual(scan("图.JPEG和笔记.markdown及资料.html")["technical"], 3)
+        self.assertFalse(any(scan("front-end 和 count-based").values()))
+
     def test_legitimate_numbers_math_and_knowledge_links_pass(self):
         self.assertFalse(any(scan("## 第 2 章\n2026 年，$10^{-6}$ m。[[长度单位]]").values()))

@@ -5,6 +5,10 @@ fn rejects_hidden_markers_and_preserves_real_units() {
     for text in [
         "第 17 页",
         "A.PDF",
+        "第九至十一页",
+        "图.jpeg中的符号",
+        "参考.HTML",
+        "草稿.markdown",
         "<!-- note -->",
         "%%fold%%",
         "^nt-123",
@@ -17,6 +21,7 @@ fn rejects_hidden_markers_and_preserves_real_units() {
     ] {
         assert!(plain(text).is_err(), "{text}");
     }
+    plain("front-end 和 count-based 都是普通英文写法。").unwrap();
     plain("2024 年的示例中，1 μm 等于 10⁻⁶ m。").unwrap();
 }
 

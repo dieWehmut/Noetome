@@ -64,23 +64,43 @@ fn plain(s: &str) -> ResultOf<()> {
         "测量条件",
         "数值：",
         "数值:",
-        ".pdf",
-        ".md",
-        ".json",
-        ".ppt",
-        ".doc",
-        ".png",
-        ".jpg",
-        ".txt",
-        "nt-",
         "://",
         "mailto:",
     ];
+    // Check the full ASCII suffix. A hyphenated word such as "front-end"
+    // is valid prose; block references are already excluded by the caret.
+    let filename = lower.split('.').skip(1).any(|suffix| {
+        matches!(
+            suffix.split(|c: char| !c.is_ascii_alphanumeric()).next(),
+            Some(
+                "pdf"
+                    | "md"
+                    | "markdown"
+                    | "json"
+                    | "ppt"
+                    | "pptx"
+                    | "doc"
+                    | "docx"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "txt"
+                    | "htm"
+                    | "html"
+                    | "svg"
+                    | "webp"
+                    | "epub"
+                    | "xlsx"
+                    | "csv"
+            )
+        )
+    });
     let list = s.trim_start_matches(|c: char| c.is_ascii_digit());
     if s.trim() != s
         || s.is_empty()
         || s.len() > 8192
         || page
+        || filename
         || s.chars().any(invisible)
         || s.contains(
             &[

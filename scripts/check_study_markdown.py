@@ -7,11 +7,14 @@ from pathlib import Path
 
 PATTERNS = {
     "source_headings": r"^## +.*\.pdf\b",
-    "physical_pages": r"物理页|第\s*[0-9]+\s*页",
+    "physical_pages": r"物理页|第[ \t\d一二三四五六七八九十百千两零〇、至–-]+页",
     "pdf_links": r"\.pdf#page=",
     "source_links": r"查看原文|查看原页",
     "blocks": r"(?<!\S)\^nt-",
-    "technical": r"\.pdf\b|\.md\b|#page=|\^nt-|\[\^|<!--|%%|<[^>]+>|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}",
+    "technical": (
+        r"\.(?:pdf|md|markdown|json|pptx?|docx?|png|jpe?g|txt|html?|svg|webp|epub|xlsx|csv)(?![a-z0-9])"
+        r"|#page=|\^nt-|\[\^|<!--|%%|<[^>]+>|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
+    ),
     "labels": r"^\s*(?:[-*] +)?(?:限定条件|测量条件|数值)\s*[:：]",
 }
 
