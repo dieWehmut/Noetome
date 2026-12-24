@@ -108,11 +108,13 @@ fn compound_units_and_repeated_clauses_preserve_real_differences() {
     ]);
     assert!(organize::repeated(
         "河岸由多种沉积物组成；上游常出现明显的侵蚀现象。",
-        &prior
+        &prior,
+        &Default::default()
     ));
     assert!(!organize::repeated(
         "河岸由多种沉积物组成；下游另有岛屿分布。",
-        &prior
+        &prior,
+        &Default::default()
     ));
     for title in [
         "P37 第三节",
@@ -128,16 +130,24 @@ fn compound_units_and_repeated_clauses_preserve_real_differences() {
 #[test]
 fn moved_comma_does_not_repeat_the_same_claim() {
     let earlier = BTreeSet::from(["研究表明高度影响气温".to_string()]);
-    assert!(organize::repeated("研究表明，高度影响气温。", &earlier));
-    assert!(!organize::repeated("研究表明，高度不影响气温。", &earlier));
+    assert!(organize::repeated(
+        "研究表明，高度影响气温。",
+        &earlier,
+        &Default::default()
+    ));
+    assert!(!organize::repeated(
+        "研究表明，高度不影响气温。",
+        &earlier,
+        &Default::default()
+    ));
 }
 
 #[test]
 fn withheld_rejections_and_orphan_concepts_do_not_copy_descriptions() {
     let data = json!({"order":["a","b"],"records":{
-        "a":{"atom":{"concept_ids":["kept"]},"decision":{"source_id":"s","page_number":1}},
-        "b":{"atom":{"concept_ids":["removed"]},"decision":{"source_id":"s","page_number":2}}},
-        "concepts":{"kept":{"name":"visible"},"removed":{"name":"private"},"orphan":{"name":"private"}},
+        "a":{"atom":{"concept_ids":["kept","shared"]},"decision":{"source_id":"s","page_number":1}},
+        "b":{"atom":{"concept_ids":["removed","shared"]},"decision":{"source_id":"s","page_number":2}}},
+        "concepts":{"shared":{"name":"shared term"},"kept":{"name":"visible"},"removed":{"name":"private"},"orphan":{"name":"private"}},
         "rejected":[{"source_id":"s","page_number":2,"detail":"private"}]});
     let profile = Profile {
         schema_version: 1,
@@ -160,6 +170,41 @@ fn withheld_rejections_and_orphan_concepts_do_not_copy_descriptions() {
     let mut index = json!({"input":data});
     notes::redact_extra(&ch, &mut index).unwrap();
     assert!(!index.to_string().contains("private"));
+    assert_eq!(index["input"]["concepts"]["shared"]["name"], "shared term");
     assert_eq!(index["input"]["concepts"]["kept"]["name"], "visible");
     assert_eq!(index["input"]["rejected"][0]["disposition"], "rejected");
+}
+
+#[test]
+fn compound_denominators_are_not_separate_measurements() {
+    assert_eq!(
+        audit::quantities("车辆油耗为 2.5 L/100km。"),
+        ["2.5L/100km"]
+    );
+    assert_eq!(
+        audit::quantities("加速度为 2.5 m/s2，时长为 3 s。"),
+        ["2.5m/s2", "3s"]
+    );
+    assert_eq!(audit::quantities("5.2 W/m²"), ["5.2W/m2"]);
+    assert_eq!(audit::quantities("5.2 W/(m·K)"), ["5.2W/(m·K)"]);
+    assert_ne!(
+        audit::quantities("5.2 W/(m·K)"),
+        audit::quantities("5.2 W/m·K")
+    );
+}
+
+#[test]
+fn near_repetition_needs_a_recent_match_and_preserves_different_limits() {
+    let a = "河岸由多种沉积物组成";
+    let b = "上游常出现明显的侵蚀现象并且水流速度超过3米每秒";
+    let prior = BTreeSet::from([a.to_owned(), b.to_owned()]);
+    let recent = std::collections::VecDeque::from([a.to_owned(), b.to_owned()]);
+    let text = format!("{a}；{}。", b.replace("常", "常常"));
+    assert!(organize::repeated(&text, &prior, &recent));
+    assert!(!organize::repeated(&text, &prior, &Default::default()));
+    assert!(!organize::repeated(
+        &text.replace('3', "4"),
+        &prior,
+        &recent
+    ));
 }

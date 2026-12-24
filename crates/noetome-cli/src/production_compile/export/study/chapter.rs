@@ -112,7 +112,9 @@ fn plan(profile: Profile, input: Value, config: &CompileConfig) -> ResultOf<Chap
     render::plain(&profile.title)?;
     for (original, title) in &profile.section_titles {
         if original.is_empty() || !audit::heading(title) || *title == profile.title {
-            return Err(integrity("本地小标题须为唯一、简短的陈述句。"));
+            return Err(integrity(
+                "小标题须为简短陈述句并与章名区分，同名小节会归拢。",
+            ));
         }
     }
     let data = &input["data"];

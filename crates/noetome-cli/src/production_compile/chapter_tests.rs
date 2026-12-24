@@ -52,6 +52,28 @@ fn chapter_profile_limits_fresh_output_and_replays_records() {
     assert_eq!(report["tokens"], 0);
     assert!(publish(false).is_err());
     publish(true).unwrap();
+    let mut linked = scope.clone();
+    linked["section_titles"] = json!({"降雨使河流流量增加":"河流受到自然条件影响","流速下降时泥沙沉积":"河流受到自然条件影响"});
+    fs::write(&profile, encoded(&linked).unwrap()).unwrap();
+    let joined = execute(&f.project, &run, &profile, Action::Preview).unwrap();
+    let combined = root.join("combined");
+    let merged = execute(
+        &f.project,
+        &run,
+        &profile,
+        Action::Publish(
+            joined["pin"].as_str().unwrap().to_owned(),
+            root.into(),
+            combined.clone(),
+            false,
+        ),
+    )
+    .unwrap();
+    assert_eq!(merged["topics"], 1);
+    assert_eq!(merged["audit"]["adopted"], 2);
+    let content = fs::read_to_string(combined.join("主题笔记.md")).unwrap();
+    assert_eq!(content.matches("## 河流受到自然条件影响").count(), 1);
+    assert!(content.contains("降雨") && content.contains("泥沙"));
     let mut stale = scope.clone();
     stale["title"] = json!("新范围");
     fs::write(&profile, encoded(&stale).unwrap()).unwrap();

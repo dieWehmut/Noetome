@@ -161,7 +161,11 @@ fn clause_key(s: &str) -> String {
 
 // This gate can defer a possible repetition but cannot conflate its sources.
 // Changed conditions and additional material remain independently traceable.
-pub(super) fn repeated(text: &str, written: &BTreeSet<String>) -> bool {
+pub(super) fn repeated(
+    text: &str,
+    written: &BTreeSet<String>,
+    recent: &std::collections::VecDeque<String>,
+) -> bool {
     let clauses: Vec<_> = text
         .split(['。', '；', '！'])
         .map(clause_key)
@@ -183,7 +187,14 @@ pub(super) fn repeated(text: &str, written: &BTreeSet<String>) -> bool {
             }
             let a = terms(s);
             a.len() >= 8
-                && written.iter().any(|p| {
+                && recent.iter().rev().take(8).any(|p| {
+                    if audit::quantities(s) != audit::quantities(p)
+                        || ["不", "未", "仅", "可能", "除非"]
+                            .iter()
+                            .any(|w| s.contains(w) != p.contains(w))
+                    {
+                        return false;
+                    }
                     let b = terms(p);
                     a.intersection(&b).count() * 5 >= 4 * a.len().max(b.len())
                 })
@@ -241,6 +252,7 @@ pub(super) fn compile(
         return Err(integrity("保留段落与待核量值冲突。"));
     }
     let mut written = BTreeSet::new();
+    let mut recent = std::collections::VecDeque::new();
     let mut changed = BTreeSet::new();
     let mut topics = Vec::<Value>::new();
     let mut positions = BTreeMap::<String, usize>::new();
@@ -339,7 +351,7 @@ pub(super) fn compile(
                                 }
                                 continue;
                             }
-                            if repeated(&sentence.text, &written) {
+                            if repeated(&sentence.text, &written, &recent) {
                                 for j in &sentence.ids {
                                     held.insert(
                                         resolve(g, *j)?.into(),
@@ -354,7 +366,13 @@ pub(super) fn compile(
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
-                                written.insert(clause_key(part));
+                                let key = clause_key(part);
+                                if written.insert(key.clone()) {
+                                    recent.push_back(key);
+                                    if recent.len() > 8 {
+                                        recent.pop_front();
+                                    }
+                                }
                             }
                             text.push_str(&sentence.text);
                             claims.extend(items);
@@ -390,6 +408,7 @@ pub(super) fn compile(
             if paragraphs.is_empty() {
                 continue;
             }
+            // An explicit many-to-one title map appends to ONE canonical section.
             let pos = *positions.entry(title.to_lowercase()).or_insert_with(|| {
                 topics.push(json!({"title":title,"paragraphs":[]}));
                 topics.len() - 1

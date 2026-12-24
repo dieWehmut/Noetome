@@ -74,6 +74,24 @@ pub(super) fn heading(s: &str) -> bool {
         .any(|word| text.contains(word))
 }
 
+fn canonical_symbol(c: char) -> char {
+    match c {
+        '−' | '⁻' => '-',
+        '⁰' => '0',
+        '¹' => '1',
+        '²' => '2',
+        '³' => '3',
+        '⁴' => '4',
+        '⁵' => '5',
+        '⁶' => '6',
+        '⁷' => '7',
+        '⁸' => '8',
+        '⁹' => '9',
+        'µ' => 'μ',
+        _ => c,
+    }
+}
+
 fn normalize(s: &str) -> String {
     s.chars()
         .filter(|c| {
@@ -94,21 +112,7 @@ fn normalize(s: &str) -> String {
                         | '^'
                 )
         })
-        .map(|c| match c {
-            '−' | '⁻' => '-',
-            '⁰' => '0',
-            '¹' => '1',
-            '²' => '2',
-            '³' => '3',
-            '⁴' => '4',
-            '⁵' => '5',
-            '⁶' => '6',
-            '⁷' => '7',
-            '⁸' => '8',
-            '⁹' => '9',
-            'µ' => 'μ',
-            _ => c,
-        })
+        .map(canonical_symbol)
         .collect::<String>()
         .replace("um", "μm")
 }
@@ -141,7 +145,7 @@ fn numbers(s: &str) -> BTreeSet<String> {
 }
 // Keep the sign attached to a number and the unit attached to its own
 // number. Checking the sets of numbers and units separately misses swaps.
-fn quantities(text: &str) -> Vec<String> {
+pub(super) fn quantities(text: &str) -> Vec<String> {
     let compact = text
         .replace('µ', "μ")
         .replace("um", "μm")
@@ -195,7 +199,14 @@ fn quantities(text: &str) -> Vec<String> {
             in_unit = true;
             next += 1;
         }
-        out.push(normalize(&token).replace('％', "%"));
+        i = next; // A denominator or unit exponent belongs to the same reading.
+        out.push(
+            token
+                .chars()
+                .map(canonical_symbol)
+                .collect::<String>()
+                .replace('％', "%"),
+        );
     }
     out
 }
